@@ -166,6 +166,10 @@ Useful files:
 
 `EventQueue` is the application-visible dispatch path for lifecycle, window, input, timer, and custom events. It has a fixed bucket order and drains pending events until all buckets are empty. See [Event Queue](EVENTS.md).
 
+## Exception Boundaries
+
+Exceptions from user code are in contract at mount, layout, and render preparation boundaries. LambdaUI keeps those boundaries survivable with the basic guarantee: partially built or partially migrated UI state is disposed and left consistent, but the framework does not attempt to restore the previous tree after a throw.
+
 ## Platform Backends
 
 Backend selection is controlled by `LAMBDAUI_PLATFORM`.

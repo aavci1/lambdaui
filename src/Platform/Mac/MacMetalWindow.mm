@@ -31,6 +31,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace lambdaui {
@@ -39,6 +41,23 @@ class MacPopoverSurface;
 class Window;
 ::lambdaui::Window* lambdaWindowForPlatform(MacMetalWindow* platform);
 CVReturn lambdaHandleDisplayLinkTick(MacMetalWindow* platform);
+
+namespace {
+bool liveResizeDispatchFilter(Event const& event) {
+  return std::visit(
+      [](auto const& value) -> bool {
+        using EventType = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<EventType, FrameEvent>) {
+          return true;
+        } else if constexpr (std::is_same_v<EventType, WindowEvent>) {
+          return value.kind == WindowEvent::Kind::Resize;
+        } else {
+          return false;
+        }
+      },
+      event);
+}
+} // namespace
 } // namespace lambdaui
 
 /// Private AppKit class methods; stable in practice for diagonal window-resize cursors.
@@ -1219,7 +1238,7 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
       lambdaui::WindowEvent{lambdaui::WindowEvent::Kind::Resize, fw->handle(), currentSize, 1.0f});
   // Live resize runs in NSEventTrackingRunLoopMode; our main loop waits in NSDefaultRunLoopMode, so it does not
   // run the redraw pass until tracking ends. Dispatch + flush presents immediately during the drag.
-  lambdaui::Application::instance().eventQueue().dispatch();
+  lambdaui::Application::instance().eventQueue().dispatch(lambdaui::liveResizeDispatchFilter);
   // `flushRedraw` only presents when `requestRedraw` has been set. Declarative windows get this from
   // `Runtime`'s resize subscription; imperative apps must not rely on that — always request here.
   lambdaui::Application::instance().requestRedraw();
@@ -1968,7 +1987,6 @@ void MacMetalWindow::wakeEventLoop() {
   if ([NSThread isMainThread]) {
     postWakeEvent();
   } else {
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, postWakeEvent);
     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, postWakeEvent);
   }
   CFRunLoopWakeUp(CFRunLoopGetMain());

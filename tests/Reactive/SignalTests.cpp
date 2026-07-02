@@ -6,6 +6,7 @@
 #include <array>
 #include <doctest/doctest.h>
 #include <functional>
+#include <stdexcept>
 
 using namespace lambdaui::Reactive;
 
@@ -80,4 +81,105 @@ TEST_CASE("Reactive SmallFn treats empty std::function as empty") {
   std::function<void(int)> movedEmpty;
   SmallFn<void(int)> moved(std::move(movedEmpty));
   CHECK_FALSE(moved);
+}
+
+namespace {
+
+struct ThrowingInlineCallable {
+  inline static bool throwOnCopy = false;
+  inline static int live = 0;
+  inline static int destroyed = 0;
+
+  ThrowingInlineCallable() { ++live; }
+  ThrowingInlineCallable(ThrowingInlineCallable const&) {
+    if (throwOnCopy) {
+      throw std::runtime_error("copy failed");
+    }
+    ++live;
+  }
+  ThrowingInlineCallable(ThrowingInlineCallable&&) noexcept { ++live; }
+  ThrowingInlineCallable& operator=(ThrowingInlineCallable const&) = delete;
+  ThrowingInlineCallable& operator=(ThrowingInlineCallable&&) = delete;
+  ~ThrowingInlineCallable() {
+    --live;
+    ++destroyed;
+  }
+  void operator()() {}
+};
+
+struct ThrowingHeapCallable {
+  inline static bool throwOnCopy = false;
+
+  std::array<int, 16> payload{};
+
+  ThrowingHeapCallable() = default;
+  ThrowingHeapCallable(ThrowingHeapCallable const&) {
+    if (throwOnCopy) {
+      throw std::runtime_error("copy failed");
+    }
+  }
+  ThrowingHeapCallable(ThrowingHeapCallable&&) noexcept = default;
+  ThrowingHeapCallable& operator=(ThrowingHeapCallable const&) = delete;
+  ThrowingHeapCallable& operator=(ThrowingHeapCallable&&) = delete;
+  void operator()() {}
+};
+
+struct TrackedCallable {
+  inline static int destroyed = 0;
+
+  TrackedCallable() = default;
+  TrackedCallable(TrackedCallable const&) = default;
+  TrackedCallable(TrackedCallable&&) noexcept = default;
+  TrackedCallable& operator=(TrackedCallable const&) = delete;
+  TrackedCallable& operator=(TrackedCallable&&) = delete;
+  ~TrackedCallable() { ++destroyed; }
+  void operator()() {}
+};
+
+} // namespace
+
+TEST_CASE("Reactive SmallFn copy leaves target empty when inline target copy throws") {
+  ThrowingInlineCallable::throwOnCopy = false;
+  ThrowingInlineCallable::live = 0;
+  ThrowingInlineCallable::destroyed = 0;
+
+  SmallFn<void()> source(ThrowingInlineCallable{});
+  CHECK(ThrowingInlineCallable::live == 1);
+
+  SmallFn<void()> target;
+  ThrowingInlineCallable::throwOnCopy = true;
+  CHECK_THROWS_AS(target = source, std::runtime_error);
+  CHECK_FALSE(target);
+  CHECK(ThrowingInlineCallable::live == 1);
+
+  ThrowingInlineCallable::throwOnCopy = false;
+}
+
+TEST_CASE("Reactive SmallFn copy releases heap allocation when target copy throws") {
+  ThrowingHeapCallable::throwOnCopy = false;
+  SmallFn<void()> source(ThrowingHeapCallable{});
+  CHECK(source.usesHeapStorage());
+
+  SmallFn<void()> target;
+  ThrowingHeapCallable::throwOnCopy = true;
+  CHECK_THROWS_AS(target = source, std::runtime_error);
+  CHECK_FALSE(target);
+
+  ThrowingHeapCallable::throwOnCopy = false;
+}
+
+TEST_CASE("Reactive SmallFn copy assignment destroys old target once when source copy throws") {
+  ThrowingInlineCallable::throwOnCopy = false;
+  TrackedCallable::destroyed = 0;
+
+  SmallFn<void()> source(ThrowingInlineCallable{});
+  SmallFn<void()> target(TrackedCallable{});
+  int const destroyedAfterConstruction = TrackedCallable::destroyed;
+
+  ThrowingInlineCallable::throwOnCopy = true;
+  CHECK_THROWS_AS(target = source, std::runtime_error);
+  CHECK_FALSE(target);
+  CHECK(TrackedCallable::destroyed == destroyedAfterConstruction + 1);
+
+  ThrowingInlineCallable::throwOnCopy = false;
 }

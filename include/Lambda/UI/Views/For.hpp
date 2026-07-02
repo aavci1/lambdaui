@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Lambda/Reactive/Profile.hpp>
 #include <Lambda/Reactive/SmallFn.hpp>
 
 /// \file Lambda/UI/Views/For.hpp
@@ -12,6 +13,9 @@
 #include <Lambda/UI/Views/ControlFlowDetail.hpp>
 
 #include <algorithm>
+#if LAMBDAUI_PROFILE_REACTIVE
+#include <atomic>
+#endif
 #include <concepts>
 #include <cmath>
 #include <cstddef>
@@ -20,10 +24,33 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace lambdaui {
+
+namespace detail {
+
+#if LAMBDAUI_PROFILE_REACTIVE
+inline std::atomic_size_t gForMatcherLookups = 0;
+#endif
+
+inline std::size_t debugForMatcherLookupCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  return gForMatcherLookups.load(std::memory_order_relaxed);
+#else
+  return 0;
+#endif
+}
+
+inline void debugResetForMatcherLookupCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  gForMatcherLookups.store(0, std::memory_order_relaxed);
+#endif
+}
+
+} // namespace detail
 
 enum class ForLayout {
   VerticalStack,
@@ -40,6 +67,10 @@ public:
 
   static_assert(std::equality_comparable<Key>,
                 "For keys must be equality-comparable so rows can be reconciled.");
+  static_assert(requires(Key const& key) {
+                  { std::hash<Key>{}(key) } -> std::convertible_to<std::size_t>;
+                },
+                "For keys must be hashable with std::hash<Key> so rows can be reconciled.");
 
 private:
   struct State;
@@ -195,64 +226,86 @@ private:
       std::vector<std::unique_ptr<scenegraph::SceneNode>> oldNodes = group.releaseChildren();
       std::vector<Row> oldRows = std::move(rows);
       std::vector<bool> used(oldRows.size(), false);
+      RowMatcher matcher{oldRows};
+      std::vector<Key> nextKeys;
+      std::vector<std::optional<std::size_t>> matches;
       std::vector<Row> nextRows;
       std::vector<std::unique_ptr<scenegraph::SceneNode>> nextNodes;
+      nextKeys.reserve(nextItems.size());
+      matches.reserve(nextItems.size());
       nextRows.reserve(nextItems.size());
       nextNodes.reserve(nextItems.size());
 
       LayoutConstraints const childConstraints = rowConstraints(constraints);
       LayoutHints const childHints = rowHints();
 
-      for (std::size_t index = 0; index < nextItems.size(); ++index) {
-        T const& item = nextItems[index];
-        Key key = std::invoke(keyFn, item);
-        std::optional<std::size_t> match = findUnused(oldRows, used, key);
-        if (match) {
-          std::size_t const oldIndex = *match;
-          used[oldIndex] = true;
-          Row row = std::move(oldRows[oldIndex]);
-          bool const indexChanged = row.index.peek() != index;
-          row.index.set(index);
-          if (indexChanged) {
-            row.hasCachedSize = false;
+      try {
+        for (std::size_t index = 0; index < nextItems.size(); ++index) {
+          T const& item = nextItems[index];
+          Key key = std::invoke(keyFn, item);
+          std::optional<std::size_t> match = matcher.take(key);
+          if (match) {
+            used[*match] = true;
           }
-          std::unique_ptr<scenegraph::SceneNode> node;
-          if (oldIndex < oldNodes.size()) {
-            node = std::move(oldNodes[oldIndex]);
-          }
-          if (node) {
-            relayoutMountedRow(row, *node, childConstraints, childHints);
-          } else {
-            ensureMeasured(row, environment, *textSystem,
-                           childConstraints, childHints);
-            node = mountRowNode(row, childHints);
+          matches.push_back(match);
+          nextKeys.push_back(std::move(key));
+        }
+
+        for (std::size_t index = 0; index < nextItems.size(); ++index) {
+          T const& item = nextItems[index];
+          std::optional<std::size_t> match = matches[index];
+          if (match) {
+            std::size_t const oldIndex = *match;
+            Row& row = oldRows[oldIndex];
+            bool const indexChanged = row.index.peek() != index;
+            row.index.set(index);
+            if (indexChanged) {
+              row.hasCachedSize = false;
+            }
+            std::unique_ptr<scenegraph::SceneNode> node;
+            if (oldIndex < oldNodes.size()) {
+              node = std::move(oldNodes[oldIndex]);
+            }
             if (node) {
               relayoutMountedRow(row, *node, childConstraints, childHints);
+            } else {
+              ensureMeasured(row, environment, *textSystem,
+                             childConstraints, childHints);
+              node = mountRowNode(row, childHints);
+              if (node) {
+                relayoutMountedRow(row, *node, childConstraints, childHints);
+              }
             }
+            nextRows.push_back(std::move(oldRows[oldIndex]));
+            nextNodes.push_back(std::move(node));
+          } else {
+            Row row = createRow(item, index, std::move(nextKeys[index]), environment);
+            nextRows.push_back(std::move(row));
+            Row& mountedRow = nextRows.back();
+            ensureMeasured(mountedRow, environment, *textSystem,
+                           childConstraints, childHints);
+            auto node = mountRowNode(mountedRow, childHints);
+            if (node) {
+              relayoutMountedRow(mountedRow, *node, childConstraints, childHints);
+            }
+            nextNodes.push_back(std::move(node));
           }
-          nextRows.push_back(std::move(row));
-          nextNodes.push_back(std::move(node));
-        } else {
-          Row row = createRow(item, index, std::move(key), environment);
-          ensureMeasured(row, environment, *textSystem,
-                         childConstraints, childHints);
-          auto node = mountRowNode(row, childHints);
-          if (node) {
-            relayoutMountedRow(row, *node, childConstraints, childHints);
+        }
+
+        for (std::size_t i = 0; i < oldRows.size(); ++i) {
+          if (!used[i] && oldRows[i].scope) {
+            oldRows[i].scope->dispose();
           }
-          nextNodes.push_back(std::move(node));
-          nextRows.push_back(std::move(row));
         }
-      }
 
-      for (std::size_t i = 0; i < oldRows.size(); ++i) {
-        if (!used[i] && oldRows[i].scope) {
-          oldRows[i].scope->dispose();
-        }
+        group.replaceChildren(std::move(nextNodes));
+        rows = std::move(nextRows);
+      } catch (...) {
+        disposeRows(nextRows);
+        disposeRows(oldRows);
+        rows.clear();
+        throw;
       }
-
-      rows = std::move(nextRows);
-      group.replaceChildren(std::move(nextNodes));
       applyGroupLayout(group, Size{});
       detail::controlPropagateLayoutChange(group, oldSize);
       if (requestRedraw) {
@@ -264,44 +317,67 @@ private:
       if (!textSystem) {
         return;
       }
-      std::vector<bool> used(rows.size(), false);
+      std::vector<Row> oldRows = std::move(rows);
+      std::vector<bool> used(oldRows.size(), false);
+      RowMatcher matcher{oldRows};
+      std::vector<Key> nextKeys;
+      std::vector<std::optional<std::size_t>> matches;
       std::vector<Row> nextRows;
+      nextKeys.reserve(nextItems.size());
+      matches.reserve(nextItems.size());
       nextRows.reserve(nextItems.size());
 
       LayoutConstraints const childConstraints = rowConstraints(constraints);
       LayoutHints const childHints = rowHints();
 
-      for (std::size_t index = 0; index < nextItems.size(); ++index) {
-        T const& item = nextItems[index];
-        Key key = std::invoke(keyFn, item);
-        std::optional<std::size_t> match = findUnused(rows, used, key);
-        if (match) {
-          std::size_t const oldIndex = *match;
-          used[oldIndex] = true;
-          Row row = std::move(rows[oldIndex]);
-          bool const indexChanged = row.index.peek() != index;
-          row.index.set(index);
-          if (indexChanged) {
-            row.hasCachedSize = false;
+      try {
+        for (std::size_t index = 0; index < nextItems.size(); ++index) {
+          T const& item = nextItems[index];
+          Key key = std::invoke(keyFn, item);
+          std::optional<std::size_t> match = matcher.take(key);
+          if (match) {
+            used[*match] = true;
           }
-          ensureMeasured(row, environment, *textSystem,
-                         childConstraints, childHints);
-          nextRows.push_back(std::move(row));
-        } else {
-          Row row = createRow(item, index, std::move(key), environment);
-          ensureMeasured(row, environment, *textSystem,
-                         childConstraints, childHints);
-          nextRows.push_back(std::move(row));
+          matches.push_back(match);
+          nextKeys.push_back(std::move(key));
         }
-      }
 
-      for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (!used[i] && rows[i].scope) {
-          rows[i].scope->dispose();
+        for (std::size_t index = 0; index < nextItems.size(); ++index) {
+          T const& item = nextItems[index];
+          std::optional<std::size_t> match = matches[index];
+          if (match) {
+            std::size_t const oldIndex = *match;
+            Row& row = oldRows[oldIndex];
+            bool const indexChanged = row.index.peek() != index;
+            row.index.set(index);
+            if (indexChanged) {
+              row.hasCachedSize = false;
+            }
+            ensureMeasured(row, environment, *textSystem,
+                           childConstraints, childHints);
+            nextRows.push_back(std::move(oldRows[oldIndex]));
+          } else {
+            Row row = createRow(item, index, std::move(nextKeys[index]), environment);
+            nextRows.push_back(std::move(row));
+            Row& measuredRow = nextRows.back();
+            ensureMeasured(measuredRow, environment, *textSystem,
+                           childConstraints, childHints);
+          }
         }
-      }
 
-      rows = std::move(nextRows);
+        for (std::size_t i = 0; i < oldRows.size(); ++i) {
+          if (!used[i] && oldRows[i].scope) {
+            oldRows[i].scope->dispose();
+          }
+        }
+
+        rows = std::move(nextRows);
+      } catch (...) {
+        disposeRows(nextRows);
+        disposeRows(oldRows);
+        rows.clear();
+        throw;
+      }
     }
 
     void relayout(scenegraph::SceneNode& group, LayoutConstraints const& nextConstraints) {
@@ -341,17 +417,6 @@ private:
       rowsToDispose.clear();
     }
 
-    std::optional<std::size_t> findUnused(std::vector<Row> const& candidates,
-                                          std::vector<bool> const& used,
-                                          Key const& key) const {
-      for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (!used[i] && candidates[i].key == key) {
-          return i;
-        }
-      }
-      return std::nullopt;
-    }
-
     Row createRow(T const& item, std::size_t index, Key key,
                   EnvironmentBinding const& rowEnvironment) {
       return Reactive::untrack([&] {
@@ -374,6 +439,55 @@ private:
                    std::move(element)};
       });
     }
+
+    struct RowMatcher {
+      struct KeyRef {
+        Key const* key = nullptr;
+      };
+
+      struct KeyRefHash {
+        std::size_t operator()(KeyRef ref) const {
+          return std::hash<Key>{}(*ref.key);
+        }
+      };
+
+      struct KeyRefEqual {
+        bool operator()(KeyRef lhs, KeyRef rhs) const {
+          return *lhs.key == *rhs.key;
+        }
+      };
+
+      struct Bucket {
+        std::vector<std::size_t> indices;
+        std::size_t next = 0;
+      };
+
+      explicit RowMatcher(std::vector<Row> const& oldRows) {
+        index.reserve(oldRows.size());
+        for (std::size_t i = 0; i < oldRows.size(); ++i) {
+          auto [it, inserted] = index.try_emplace(KeyRef{&oldRows[i].key});
+          (void)inserted;
+          it->second.indices.push_back(i);
+        }
+      }
+
+      std::optional<std::size_t> take(Key const& key) {
+#if LAMBDAUI_PROFILE_REACTIVE
+        detail::gForMatcherLookups.fetch_add(1, std::memory_order_relaxed);
+#endif
+        auto it = index.find(KeyRef{&key});
+        if (it == index.end()) {
+          return std::nullopt;
+        }
+        Bucket& bucket = it->second;
+        if (bucket.next >= bucket.indices.size()) {
+          return std::nullopt;
+        }
+        return bucket.indices[bucket.next++];
+      }
+
+      std::unordered_map<KeyRef, Bucket, KeyRefHash, KeyRefEqual> index;
+    };
 
     std::unique_ptr<scenegraph::SceneNode> mountRowNode(Row& row,
                                                        LayoutHints const& childHints) {
@@ -501,6 +615,9 @@ private:
 };
 
 template<typename T, typename KeyFn, typename Factory>
+/// Reactive keyed list view. Keys produced by \p keyFn must be equality-comparable
+/// and hashable with `std::hash<Key>`; duplicate keys retain first-match encounter
+/// order during reconciliation.
 ForView<T, std::decay_t<KeyFn>, std::decay_t<Factory>>
 For(Reactive::Signal<std::vector<T>> items, KeyFn&& keyFn, Factory&& factory,
     float spacing = 0.f, Alignment alignment = Alignment::Start,

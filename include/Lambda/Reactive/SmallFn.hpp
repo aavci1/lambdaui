@@ -182,14 +182,22 @@ private:
     if (!other.table_) {
       return;
     }
-    table_ = other.table_;
-    heap_ = other.heap_;
-    if (heap_) {
-      storage_.heap = ::operator new(table_->size, std::align_val_t{table_->align});
-      other.table_->copy(other.ptr(), storage_.heap);
+    if (other.heap_) {
+      void* heap = ::operator new(other.table_->size,
+                                  std::align_val_t{other.table_->align});
+      try {
+        other.table_->copy(other.ptr(), heap);
+      } catch (...) {
+        ::operator delete(heap, std::align_val_t{other.table_->align});
+        throw;
+      }
+      storage_.heap = heap;
+      heap_ = true;
     } else {
       other.table_->copy(other.ptr(), storage_.inlineBytes);
+      heap_ = false;
     }
+    table_ = other.table_;
   }
 
   void moveFrom(SmallFn&& other) noexcept {

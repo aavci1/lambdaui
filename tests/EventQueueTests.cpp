@@ -7,8 +7,10 @@
 #include <atomic>
 #include <chrono>
 #include <poll.h>
+#include <string>
 #include <thread>
 #include <unistd.h>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -202,4 +204,51 @@ TEST_CASE("EventQueue supports unsubscribe during dispatch") {
 
   second.reset();
   CHECK(lambdaui::detail::EventQueueImplAccess::liveHandlerCountForTesting(queue) == baseline);
+}
+
+TEST_CASE("EventQueue filtered dispatch retains nonmatching events") {
+  lambdaui::Application app;
+  lambdaui::EventQueue& queue = app.eventQueue();
+
+  std::vector<std::string> handled;
+  bool postedDuringResize = false;
+  auto inputSub = queue.on<lambdaui::InputEvent>([&](lambdaui::InputEvent const&) {
+    handled.push_back("input");
+  });
+  auto windowSub = queue.on<lambdaui::WindowEvent>([&](lambdaui::WindowEvent const& event) {
+    if (event.kind == lambdaui::WindowEvent::Kind::Resize) {
+      handled.push_back("resize");
+      if (!postedDuringResize) {
+        postedDuringResize = true;
+        queue.post(lambdaui::FrameEvent{.deadlineNanos = 20});
+        queue.post(lambdaui::WindowEvent{
+            .kind = lambdaui::WindowEvent::Kind::CloseRequest,
+            .handle = 99,
+        });
+      }
+    } else if (event.kind == lambdaui::WindowEvent::Kind::CloseRequest) {
+      handled.push_back("close");
+    }
+  });
+  auto frameSub = queue.on<lambdaui::FrameEvent>([&](lambdaui::FrameEvent const&) {
+    handled.push_back("frame");
+  });
+
+  queue.post(lambdaui::InputEvent{.kind = lambdaui::InputEvent::Kind::KeyDown});
+  queue.post(lambdaui::WindowEvent{.kind = lambdaui::WindowEvent::Kind::Resize});
+  queue.post(lambdaui::WindowEvent{.kind = lambdaui::WindowEvent::Kind::CloseRequest});
+  queue.post(lambdaui::FrameEvent{.deadlineNanos = 10});
+
+  queue.dispatch([](lambdaui::Event const& event) {
+    if (auto const* window = std::get_if<lambdaui::WindowEvent>(&event)) {
+      return window->kind == lambdaui::WindowEvent::Kind::Resize;
+    }
+    return std::holds_alternative<lambdaui::FrameEvent>(event);
+  });
+
+  CHECK(handled == std::vector<std::string>{"resize", "frame", "frame"});
+
+  handled.clear();
+  queue.dispatch();
+  CHECK(handled == std::vector<std::string>{"close", "close", "input"});
 }

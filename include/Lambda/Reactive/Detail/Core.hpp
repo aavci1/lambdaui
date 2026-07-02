@@ -8,7 +8,9 @@
 #include <cassert>
 #include <concepts>
 #include <cstdint>
+#include <exception>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -190,6 +192,7 @@ inline thread_local Computation* sCurrentObserver = nullptr;
 inline thread_local ScopeState* sCurrentOwner = nullptr;
 inline thread_local int sBatchDepth = 0;
 inline thread_local bool sFlushingEffects = false;
+inline thread_local bool sInComputedRecompute = false;
 inline thread_local std::vector<EffectQueueEntry> sEffectQueue;
 inline thread_local std::vector<EffectQueueEntry> sEffectFlushQueue;
 inline constexpr std::size_t kDefaultMaxEffectFlushIterations = 10000;
@@ -245,6 +248,19 @@ struct OwnerContext {
 
   ~OwnerContext() {
     sCurrentOwner = previous;
+  }
+};
+
+struct ComputedRecomputeContext {
+  bool previous = false;
+
+  ComputedRecomputeContext()
+      : previous(sInComputedRecompute) {
+    sInComputedRecompute = true;
+  }
+
+  ~ComputedRecomputeContext() {
+    sInComputedRecompute = previous;
   }
 };
 
@@ -453,7 +469,10 @@ inline void Computation::dispose() {
 }
 
 inline std::uint16_t Computation::observerDepthContribution() const {
-  return static_cast<std::uint16_t>(depth + 1u);
+  // Depth is an ordering heuristic; saturate instead of wrapping at the limit.
+  return depth == std::numeric_limits<std::uint16_t>::max()
+             ? depth
+             : static_cast<std::uint16_t>(depth + 1u);
 }
 
 inline bool Computation::pollSourcesChanged() {
@@ -591,9 +610,9 @@ struct BatchGuard {
     ++sBatchDepth;
   }
 
-  ~BatchGuard() {
+  ~BatchGuard() noexcept(false) {
     --sBatchDepth;
-    if (sBatchDepth == 0) {
+    if (sBatchDepth == 0 && std::uncaught_exceptions() == 0) {
       flushEffects();
     }
   }
@@ -672,6 +691,8 @@ struct SignalState final : detail::Observable {
 
   void set(T next) {
     assert(!disposed() && "writing to a disposed Signal");
+    assert(!detail::sInComputedRecompute &&
+           "Signal written from inside a Computed body");
     if constexpr (detail::EqualityComparable<T>) {
       if (value == next) {
         return;
@@ -805,6 +826,7 @@ struct ComputedState final : detail::Computation {
     assert(!disposed() && "recomputing a disposed Computed");
     beginTrackingRun();
     auto next = [&] {
+      detail::ComputedRecomputeContext computedContext;
       detail::ObserverContext context(this);
       return fn();
     }();
@@ -950,6 +972,9 @@ inline void flushEffects() {
     return;
   }
   sFlushingEffects = true;
+  struct FlushScope {
+    ~FlushScope() { sFlushingEffects = false; }
+  } flushScope;
   [[maybe_unused]] profile::ScopedTimer timer{profile::Bucket::FlushEffects};
   std::size_t flushIterations = 0;
   while (!sEffectQueue.empty()) {
@@ -991,7 +1016,6 @@ inline void flushEffects() {
       }
     }
   }
-  sFlushingEffects = false;
 }
 
 } // namespace detail
@@ -1004,6 +1028,7 @@ public:
   explicit Effect(Fn&& fn)
       : state_(std::make_shared<EffectState>(std::forward<Fn>(fn))) {
     detail::ownNode(state_);
+    detail::BatchGuard batch;
     state_->run();
   }
 

@@ -6,6 +6,14 @@
 
 #include <doctest/doctest.h>
 
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <vector>
 
 using namespace lambdaui::Reactive;
@@ -224,6 +232,89 @@ TEST_CASE("Reactive Effect flush survives signal writes from a running effect") 
     CHECK(runs == 3);
   }
 }
+
+TEST_CASE("Reactive Effect constructor self-write keeps pre and post-write dependencies") {
+  Signal<int> a(0);
+  Signal<int> b(0);
+  int runs = 0;
+  int observedA = -1;
+  int observedB = -1;
+
+  Effect effect([&] {
+    ++runs;
+    observedA = a.get();
+    if (observedA == 0) {
+      a.set(1);
+    }
+    observedB = b.get();
+  });
+
+  CHECK(runs == 2);
+  CHECK(observedA == 1);
+  CHECK(observedB == 0);
+
+  a.set(2);
+  CHECK(runs == 3);
+  CHECK(observedA == 2);
+
+  b.set(3);
+  CHECK(runs == 4);
+  CHECK(observedB == 3);
+}
+
+TEST_CASE("Reactive Effect constructor self-write reruns after the outer body returns") {
+  Signal<int> source(0);
+  bool inBody = false;
+  int reentrantRuns = 0;
+  int runs = 0;
+
+  Effect effect([&] {
+    if (inBody) {
+      ++reentrantRuns;
+    }
+    inBody = true;
+    int const value = source.get();
+    ++runs;
+    if (value == 0) {
+      source.set(1);
+    }
+    inBody = false;
+  });
+
+  CHECK(runs == 2);
+  CHECK(reentrantRuns == 0);
+  CHECK(source.peek() == 1);
+}
+
+#if !defined(NDEBUG) && !defined(_WIN32)
+TEST_CASE("Reactive Computed asserts when its body writes a signal") {
+  std::fflush(stdout);
+  std::fflush(stderr);
+  pid_t const child = fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    std::signal(SIGABRT, SIG_DFL);
+    std::fflush(stderr);
+    int const nullFd = open("/dev/null", O_WRONLY);
+    if (nullFd >= 0) {
+      (void)dup2(nullFd, STDERR_FILENO);
+      close(nullFd);
+    }
+    Signal<int> source(0);
+    Computed<int> invalid([&] {
+      source.set(1);
+      return source.get();
+    });
+    (void)invalid;
+    std::_Exit(0);
+  }
+
+  int status = 0;
+  REQUIRE(waitpid(child, &status, 0) == child);
+  CHECK(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGABRT);
+}
+#endif
 
 TEST_CASE("Reactive Effect flush skips queued effect freed by another effect") {
   Signal<int> source(0);

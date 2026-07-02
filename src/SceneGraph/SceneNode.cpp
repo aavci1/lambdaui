@@ -52,6 +52,16 @@ struct TransientRelayoutScope {
     bool enabled_ = false;
 };
 
+struct RelayoutDepthScope {
+    RelayoutDepthScope() noexcept {
+        ++gRelayoutDepth;
+    }
+
+    ~RelayoutDepthScope() {
+        --gRelayoutDepth;
+    }
+};
+
 } // namespace
 
 namespace detail {
@@ -59,6 +69,12 @@ namespace detail {
 bool isTransientRelayout() noexcept {
     return gTransientRelayoutDepth > 0;
 }
+
+#if defined(LAMBDAUI_TESTING)
+int relayoutDepthForTesting() noexcept {
+    return gRelayoutDepth;
+}
+#endif
 
 } // namespace detail
 
@@ -220,10 +236,11 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
         setLayoutConstraints(constraints);
     }
     bool const shouldDump = ::lambdaui::layoutDebugEnabled() && gRelayoutDepth == 0;
-    ++gRelayoutDepth;
-    TransientRelayoutScope const transientScope{!storeConstraints};
-    (*relayout_)(constraints);
-    --gRelayoutDepth;
+    {
+        RelayoutDepthScope const depthScope;
+        TransientRelayoutScope const transientScope{!storeConstraints};
+        (*relayout_)(constraints);
+    }
     if (shouldDump && gRelayoutDepth == 0) {
         layoutDebugDumpAttached(storeConstraints ? "scene-node-relayout"
                                                 : "scene-node-transient-relayout");

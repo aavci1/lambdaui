@@ -1,6 +1,7 @@
 #include <Lambda/Reactive/Effect.hpp>
 #include <Lambda/Reactive/Scope.hpp>
 #include <Lambda/Reactive/Signal.hpp>
+#include <Lambda/UI/Hooks.hpp>
 
 #include <doctest/doctest.h>
 #include <vector>
@@ -49,4 +50,29 @@ TEST_CASE("Reactive withOwner explicitly owns created signals") {
   CHECK(ownedSignal.get() == 42);
   owner.dispose();
   CHECK(ownedSignal.disposed());
+}
+
+TEST_CASE("UI hook owner side tables are erased when scopes dispose") {
+  for (int i = 0; i < 128; ++i) {
+    Scope scope;
+    Signal<bool> hover = withOwner(scope, [] {
+      return lambdaui::useHover();
+    });
+    auto* state = scope.state();
+    REQUIRE(lambdaui::detail::ownerInteractionSignals().find(state) !=
+            lambdaui::detail::ownerInteractionSignals().end());
+
+    hover.set(true);
+    CHECK(hover.peek());
+    scope.dispose();
+    CHECK(lambdaui::detail::ownerInteractionSignals().find(state) ==
+          lambdaui::detail::ownerInteractionSignals().end());
+
+    Scope freshScope;
+    Signal<bool> freshHover = withOwner(freshScope, [] {
+      return lambdaui::useHover();
+    });
+    CHECK_FALSE(freshHover.peek());
+    freshScope.dispose();
+  }
 }

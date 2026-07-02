@@ -7,6 +7,7 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <typeindex>
 #include <unordered_map>
@@ -218,7 +219,17 @@ void EventQueue::dispatch() {
   if (d->dispatching_) {
     return;
   }
-  d->dispatching_ = true;
+  struct DispatchScope {
+    Impl& impl;
+    explicit DispatchScope(Impl& implIn)
+        : impl(implIn) {
+      impl.dispatching_ = true;
+    }
+    ~DispatchScope() {
+      impl.dispatching_ = false;
+      impl.compactRemovedHandlers();
+    }
+  } dispatchScope{*d};
   bool progress = true;
   while (progress) {
     progress = false;
@@ -238,8 +249,58 @@ void EventQueue::dispatch() {
       }
     }
   }
-  d->dispatching_ = false;
-  d->compactRemovedHandlers();
+}
+
+void EventQueue::dispatch(DispatchFilter filter) {
+  if (!filter) {
+    dispatch();
+    return;
+  }
+  if (d->dispatching_) {
+    return;
+  }
+  struct DispatchScope {
+    Impl& impl;
+    explicit DispatchScope(Impl& implIn)
+        : impl(implIn) {
+      impl.dispatching_ = true;
+    }
+    ~DispatchScope() {
+      impl.dispatching_ = false;
+      impl.compactRemovedHandlers();
+    }
+  } dispatchScope{*d};
+  bool progress = true;
+  while (progress) {
+    progress = false;
+    for (auto& bucket : d->buckets_) {
+      std::deque<Event> retained;
+      while (true) {
+        Event e;
+        {
+          std::lock_guard lock(d->mutex_);
+          if (bucket.empty()) {
+            break;
+          }
+          e = std::move(bucket.front());
+          bucket.pop_front();
+        }
+        if (filter(e)) {
+          detail::EventQueueImplAccess::dispatchOne(*this, e);
+          progress = true;
+        } else {
+          retained.push_back(std::move(e));
+        }
+      }
+      if (!retained.empty()) {
+        std::lock_guard lock(d->mutex_);
+        retained.insert(retained.end(),
+                        std::make_move_iterator(bucket.begin()),
+                        std::make_move_iterator(bucket.end()));
+        bucket = std::move(retained);
+      }
+    }
+  }
 }
 
 void EventQueue::post(Event event) {

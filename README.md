@@ -120,6 +120,12 @@ docs/                 Project documentation
 
 The build uses CMake `FetchContent` for `libtess2`, and for `doctest` when tests are enabled.
 
+## Contributing
+
+Source formatting is defined by `.clang-format`. Before sending broad formatting-only changes,
+run `clang-format --dry-run --Werror` over `src include tests demos bench` and keep any
+format-only revision in `.git-blame-ignore-revs` after it lands.
+
 ## License
 
 LambdaUI is available under the [MIT license](LICENCE.md).

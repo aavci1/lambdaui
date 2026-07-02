@@ -46,12 +46,10 @@ struct InteractionSignalBundle {
 
 struct OwnerInteractionSignals {
   InteractionSignalBundle signals;
-  bool cleanupRegistered = false;
 };
 
 struct OwnerInteractionScopeKey {
   ComponentKey key;
-  bool cleanupRegistered = false;
 };
 
 #ifndef NDEBUG
@@ -74,10 +72,13 @@ struct UseStateDebugKeyHash {
 
 struct OwnerUseStateDebugInfo {
   std::unordered_set<UseStateDebugKey, UseStateDebugKeyHash> callSites;
-  bool cleanupRegistered = false;
 };
 #endif
 
+// These side tables are keyed by raw ScopeState pointers. Every insertion must
+// register cleanup on that exact scope before the pointer can be destroyed;
+// otherwise allocator address reuse could make a fresh scope observe stale hook
+// state from a previous owner.
 inline std::unordered_map<Reactive::detail::ScopeState*, OwnerInteractionSignals>&
 ownerInteractionSignals() {
   static thread_local std::unordered_map<Reactive::detail::ScopeState*, OwnerInteractionSignals> signals;
@@ -97,6 +98,22 @@ ownerUseStateDebugInfo() {
   return info;
 }
 #endif
+
+template<typename Map, typename MakeEntry>
+auto& ownerEntry(Map& map, Reactive::detail::ScopeState* owner, MakeEntry make) {
+  assert(owner && "hook side-table entry requires an owner scope");
+  assert(!owner->disposed && "cannot create hook side-table entry for a disposed scope");
+  auto it = map.find(owner);
+  if (it == map.end()) {
+    auto [inserted, didInsert] = map.emplace(owner, make());
+    assert(didInsert);
+    it = inserted;
+    owner->onCleanup([owner, &map] {
+      map.erase(owner);
+    });
+  }
+  return it->second;
+}
 
 inline std::vector<InteractionSignalBundle const*>& interactionSignalMountStack() {
   static thread_local std::vector<InteractionSignalBundle const*> stack;
@@ -195,15 +212,10 @@ class HookInteractionSignalScope {
 public:
   explicit HookInteractionSignalScope(Reactive::Scope& owner)
       : scopeKey_(makeMountedInteractionScopeKey(owner.state())) {
-    auto& keyEntry = ownerInteractionScopeKeys()[owner.state()];
+    auto& keyEntry = ownerEntry(ownerInteractionScopeKeys(), owner.state(), [] {
+      return OwnerInteractionScopeKey{};
+    });
     keyEntry.key = scopeKey_;
-    if (!keyEntry.cleanupRegistered) {
-      keyEntry.cleanupRegistered = true;
-      Reactive::detail::ScopeState* ownerState = owner.state();
-      owner.onCleanup([ownerState] {
-        ownerInteractionScopeKeys().erase(ownerState);
-      });
-    }
     auto const it = ownerInteractionSignals().find(owner.state());
     if (it != ownerInteractionSignals().end()) {
       signals_ = &it->second.signals;
@@ -286,13 +298,9 @@ inline Reactive::Signal<bool> useInteractionSignal(InteractionSignalKind kind) {
     return Reactive::Signal<bool>{false};
   }
 
-  auto& entry = ownerInteractionSignals()[owner];
-  if (!entry.cleanupRegistered) {
-    entry.cleanupRegistered = true;
-    Reactive::onCleanup([owner] {
-      ownerInteractionSignals().erase(owner);
-    });
-  }
+  auto& entry = ownerEntry(ownerInteractionSignals(), owner, [] {
+    return OwnerInteractionSignals{};
+  });
   return signalSlot(entry.signals, kind);
 }
 
@@ -303,7 +311,9 @@ inline void debugRegisterUseState(std::source_location location) {
     return;
   }
 
-  auto& entry = ownerUseStateDebugInfo()[owner];
+  auto& entry = ownerEntry(ownerUseStateDebugInfo(), owner, [] {
+    return OwnerUseStateDebugInfo{};
+  });
   UseStateDebugKey const key{
       .file = location.file_name(),
       .line = location.line(),
@@ -311,12 +321,6 @@ inline void debugRegisterUseState(std::source_location location) {
   };
   bool const inserted = entry.callSites.insert(key).second;
   assert(inserted && "useState call site was evaluated more than once in the same mount scope");
-  if (!entry.cleanupRegistered) {
-    entry.cleanupRegistered = true;
-    Reactive::onCleanup([owner] {
-      ownerUseStateDebugInfo().erase(owner);
-    });
-  }
 }
 #endif
 

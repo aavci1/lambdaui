@@ -26,7 +26,23 @@
 #include <functional>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <vector>
+
+#ifndef LAMBDAUI_TEST_ADDRESS_SANITIZER
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define LAMBDAUI_TEST_ADDRESS_SANITIZER 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#define LAMBDAUI_TEST_ADDRESS_SANITIZER 1
+#endif
+#endif
+
+#ifndef LAMBDAUI_TEST_ADDRESS_SANITIZER
+#define LAMBDAUI_TEST_ADDRESS_SANITIZER 0
+#endif
 
 namespace {
 
@@ -302,6 +318,10 @@ class CountingBoundsNode final : public SceneNode {
 
 class DpiOnlyCanvas final : public Canvas {
   public:
+    struct DummyRecordedOps final : public RecordedOps {
+        Backend backend() const noexcept override { return Backend::Vulkan; }
+    };
+
     Backend backend() const noexcept override { return Backend::Vulkan; }
     unsigned int windowHandle() const override { return 0; }
     void resize(int, int) override {}
@@ -337,18 +357,26 @@ class DpiOnlyCanvas final : public Canvas {
     void* gpuDevice() const override { return nullptr; }
     bool requestNextFrameCapture() override { return false; }
     bool takeCapturedFrame(std::vector<std::uint8_t>&, std::uint32_t&, std::uint32_t&) override { return false; }
-    std::unique_ptr<RecordedOps> beginRecordedOpsCapture() override { return nullptr; }
-    void endRecordedOpsCapture() override {}
+    std::unique_ptr<RecordedOps> beginRecordedOpsCapture() override {
+        if (captureActive_) {
+            return nullptr;
+        }
+        captureActive_ = true;
+        return std::make_unique<DummyRecordedOps>();
+    }
+    void endRecordedOpsCapture() override { captureActive_ = false; }
     std::unique_ptr<scenegraph::PreparedRenderOps> finalizeRecordedOps(
         std::unique_ptr<RecordedOps>) override { return nullptr; }
     bool replayRecordedOps(RecordedOps const&, RecordedOpsReplaySlice const* = nullptr) override { return false; }
     bool replayRecordedLocalOps(RecordedOps const&, RecordedOpsReplaySlice const* = nullptr) override { return false; }
     void clear(Color) override {}
+    bool captureActive() const noexcept { return captureActive_; }
 
   private:
     float dpiScale_ = 1.f;
     float opacity_ = 1.f;
     BlendMode blendMode_ = BlendMode::Normal;
+    bool captureActive_ = false;
 };
 
 class RecordingRenderer final : public Renderer {
@@ -486,6 +514,19 @@ class PreparedCountingRenderer final : public Renderer {
     std::vector<Mat3> transforms_ {Mat3::identity()};
 };
 
+class ThrowingPreparedNode final : public SceneNode {
+  public:
+    ThrowingPreparedNode() : SceneNode(SceneNodeKind::Render, Rect {0.f, 0.f, 20.f, 20.f}) {}
+
+    void render(Renderer &) const override {
+        throw std::runtime_error("render failed");
+    }
+
+    bool canPrepareRenderOps() const noexcept override {
+        return true;
+    }
+};
+
 TEST_CASE("RectNode local bounds keep strokes inside and expand for shadows") {
     RectNode stroked(Rect {0.f, 0.f, 20.f, 10.f},
                      FillStyle::none(),
@@ -524,9 +565,57 @@ TEST_CASE("SceneNode relayout storage stays off leaf nodes") {
         setRelayoutAllocations = allocations.count();
     }
 
+#if LAMBDAUI_TEST_ADDRESS_SANITIZER
+    CHECK(setRelayoutAllocations <= 1);
+#else
     CHECK(setRelayoutAllocations == 1);
+#endif
     CHECK(group.relayout(LayoutConstraints {}));
     CHECK(relayoutCalled);
+}
+
+TEST_CASE("SceneNode relayout scopes unwind after relayout throws") {
+    SceneNode node;
+    node.setRelayout([](LayoutConstraints const&) {
+        CHECK(lambdaui::scenegraph::detail::relayoutDepthForTesting() == 1);
+        CHECK_FALSE(lambdaui::scenegraph::detail::isTransientRelayout());
+        throw std::runtime_error("relayout failed");
+    });
+
+    CHECK_THROWS_AS(node.relayout(LayoutConstraints {}), std::runtime_error);
+    CHECK(lambdaui::scenegraph::detail::relayoutDepthForTesting() == 0);
+    CHECK_FALSE(lambdaui::scenegraph::detail::isTransientRelayout());
+
+    node.setRelayout([](LayoutConstraints const&) {
+        CHECK(lambdaui::scenegraph::detail::relayoutDepthForTesting() == 1);
+    });
+    CHECK(node.relayout(LayoutConstraints {.maxWidth = 1.f}));
+    CHECK(lambdaui::scenegraph::detail::relayoutDepthForTesting() == 0);
+
+    node.setRelayout([](LayoutConstraints const&) {
+        CHECK(lambdaui::scenegraph::detail::isTransientRelayout());
+        throw std::runtime_error("transient relayout failed");
+    });
+    CHECK_THROWS_AS(node.relayout(LayoutConstraints {.maxWidth = 2.f}, false), std::runtime_error);
+    CHECK(lambdaui::scenegraph::detail::relayoutDepthForTesting() == 0);
+    CHECK_FALSE(lambdaui::scenegraph::detail::isTransientRelayout());
+}
+
+TEST_CASE("SceneRenderer ends recorded-ops capture when prepare render throws") {
+    auto root = std::make_unique<SceneNode>(Rect {0.f, 0.f, 100.f, 100.f});
+    root->appendChild(std::make_unique<ThrowingPreparedNode>());
+
+    SceneGraph graph {std::move(root)};
+    DpiOnlyCanvas canvas;
+    SceneRenderer sceneRenderer {canvas};
+
+    CHECK_THROWS_AS(sceneRenderer.render(graph), std::runtime_error);
+    CHECK_FALSE(canvas.captureActive());
+
+    std::unique_ptr<RecordedOps> recorded = canvas.beginRecordedOpsCapture();
+    REQUIRE(recorded);
+    canvas.endRecordedOpsCapture();
+    CHECK_FALSE(canvas.captureActive());
 }
 
 TEST_CASE("SceneRenderer accumulates parent-space bounds as local translations") {

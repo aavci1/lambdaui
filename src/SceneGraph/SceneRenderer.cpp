@@ -142,7 +142,12 @@ std::unique_ptr<PreparedRenderOps> captureCanvasPreparedOps(Canvas* canvas,
     if (!recorded) {
         return nullptr;
     }
-    renderBody();
+    try {
+        renderBody();
+    } catch (...) {
+        canvas->endRecordedOpsCapture();
+        throw;
+    }
     canvas->endRecordedOpsCapture();
     return canvas->finalizeRecordedOps(std::move(recorded));
 }

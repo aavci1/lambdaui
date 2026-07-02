@@ -16,8 +16,34 @@
 #include <Lambda/UI/Views/VStack.hpp>
 
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
+
+namespace lambdaui::tests {
+
+struct CountingKey {
+  int value = 0;
+  inline static std::size_t equalityComparisons = 0;
+
+  friend bool operator==(CountingKey const& lhs, CountingKey const& rhs) {
+    ++equalityComparisons;
+    return lhs.value == rhs.value;
+  }
+};
+
+} // namespace lambdaui::tests
+
+namespace std {
+
+template<>
+struct hash<lambdaui::tests::CountingKey> {
+  std::size_t operator()(lambdaui::tests::CountingKey key) const noexcept {
+    return std::hash<int>{}(key.value);
+  }
+};
+
+} // namespace std
 
 namespace {
 
@@ -151,6 +177,157 @@ TEST_CASE("For preserves row scopes and scene nodes across reorder") {
 
   root.unmount(sceneGraph);
   CHECK(disposed == 5);
+}
+
+TEST_CASE("For duplicate keys retain encounter-order row pairing") {
+  struct Item {
+    int key = 0;
+    int value = 0;
+
+    bool operator==(Item const&) const = default;
+  };
+
+  struct Root {
+    lambdaui::Reactive::Signal<std::vector<Item>> items;
+
+    lambdaui::Element body() const {
+      return lambdaui::For(
+          items,
+          [](Item const& item) { return item.key; },
+          [](Item const&) {
+            return lambdaui::Element{lambdaui::Rectangle{}}
+                .size(20.f, 8.f)
+                .fill(lambdaui::Colors::blue);
+          });
+    }
+  };
+
+  lambdaui::Reactive::Signal<std::vector<Item>> items{{{1, 10}, {1, 20}, {2, 30}}};
+  FakeTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(std::in_place, Root{items}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{240.f, 160.f},
+  };
+
+  root.mount(sceneGraph);
+
+  auto const& initial = rootGroup(sceneGraph);
+  REQUIRE(initial.children().size() == 3);
+  auto* firstDuplicate = initial.children()[0].get();
+  auto* secondDuplicate = initial.children()[1].get();
+  auto* unique = initial.children()[2].get();
+
+  items.set({{1, 20}, {1, 10}, {2, 30}});
+
+  auto const& reordered = rootGroup(sceneGraph);
+  REQUIRE(reordered.children().size() == 3);
+  CHECK(reordered.children()[0].get() == firstDuplicate);
+  CHECK(reordered.children()[1].get() == secondDuplicate);
+  CHECK(reordered.children()[2].get() == unique);
+}
+
+TEST_CASE("For keyed reconciliation performs linear key comparisons") {
+  constexpr std::size_t kCount = 1024;
+
+  struct Root {
+    lambdaui::Reactive::Signal<std::vector<int>> items;
+
+    lambdaui::Element body() const {
+      return lambdaui::For(
+          items,
+          [](int value) {
+            return lambdaui::tests::CountingKey{.value = value};
+          },
+          [](int) {
+            return lambdaui::Element{lambdaui::Rectangle{}}
+                .size(20.f, 8.f)
+                .fill(lambdaui::Colors::blue);
+          });
+    }
+  };
+
+  std::vector<int> initialItems;
+  initialItems.reserve(kCount);
+  for (std::size_t i = 0; i < kCount; ++i) {
+    initialItems.push_back(static_cast<int>(i));
+  }
+
+  lambdaui::Reactive::Signal<std::vector<int>> items{initialItems};
+  FakeTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(std::in_place, Root{items}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{240.f, 160.f},
+  };
+  root.mount(sceneGraph);
+
+  std::vector<int> prepended;
+  prepended.reserve(kCount + 1);
+  prepended.push_back(-1);
+  prepended.insert(prepended.end(), initialItems.begin(), initialItems.end());
+
+  lambdaui::tests::CountingKey::equalityComparisons = 0;
+#if LAMBDAUI_PROFILE_REACTIVE
+  lambdaui::detail::debugResetForMatcherLookupCount();
+#endif
+  items.set(prepended);
+
+  CHECK(lambdaui::tests::CountingKey::equalityComparisons <= 4 * kCount);
+#if LAMBDAUI_PROFILE_REACTIVE
+  CHECK(lambdaui::detail::debugForMatcherLookupCount() <= 4 * kCount);
+#endif
+}
+
+TEST_CASE("For clears partial row state when row construction throws") {
+  struct Root {
+    lambdaui::Reactive::Signal<std::vector<int>> items;
+    bool* throwOnOne = nullptr;
+
+    lambdaui::Element body() const {
+      return lambdaui::For(
+          items,
+          [](int value) { return value; },
+          [throwOnOne = throwOnOne](int value) {
+            if (throwOnOne && *throwOnOne && value == 1) {
+              throw std::runtime_error("row failed");
+            }
+            return lambdaui::Element{lambdaui::Rectangle{}}
+                .size(20.f, 8.f)
+                .fill(lambdaui::Colors::blue);
+          });
+    }
+  };
+
+  bool throwOnOne = true;
+  lambdaui::Reactive::Signal<std::vector<int>> items{{}};
+  FakeTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(
+          std::in_place, Root{items, &throwOnOne}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{240.f, 160.f},
+  };
+
+  root.mount(sceneGraph);
+  CHECK(rootGroup(sceneGraph).children().empty());
+
+  CHECK_THROWS_AS(items.set({1}), std::runtime_error);
+  CHECK(rootGroup(sceneGraph).children().empty());
+
+  throwOnOne = false;
+  items.set({1, 2});
+
+  auto const& rebuilt = rootGroup(sceneGraph);
+  REQUIRE(rebuilt.children().size() == 2);
+
+  root.unmount(sceneGraph);
 }
 
 TEST_CASE("For empty stack child stays mounted and lays out inserted rows") {

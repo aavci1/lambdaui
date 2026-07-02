@@ -78,6 +78,8 @@ private:
 /// `post`, `dispatch`, and `on` are main-thread-only by contract (not enforced at runtime).
 class EventQueue {
 public:
+  using DispatchFilter = Reactive::SmallFn<bool(Event const&)>;
+
   ~EventQueue();
 
   EventQueue(const EventQueue&) = delete;
@@ -107,6 +109,7 @@ public:
   [[nodiscard]] EventSubscription on(Reactive::SmallFn<void(T const&)> handler);
 
   void dispatch();
+  void dispatch(DispatchFilter filter);
 
 private:
   friend class Application;

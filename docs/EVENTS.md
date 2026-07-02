@@ -25,6 +25,7 @@ WindowLifecycleEvent
 WindowEvent
 InputEvent
 TimerEvent
+FrameEvent
 CustomEvent
 ```
 
@@ -42,6 +43,7 @@ template<typename T>
 void on(std::function<void(T const&)> handler);
 
 void dispatch();
+void dispatch(EventQueue::DispatchFilter filter);
 ```
 
 Only `Application` constructs the queue.
@@ -56,9 +58,14 @@ Pending events drain in this bucket order:
 | 2 | `WindowEvent` |
 | 3 | `InputEvent` |
 | 4 | `TimerEvent` |
-| 5 | `CustomEvent` |
+| 5 | `FrameEvent` |
+| 6 | `CustomEvent` |
 
 Within each bucket, order is FIFO.
+
+`dispatch(filter)` uses the same bucket order but only delivers events accepted by the predicate.
+Non-matching events remain queued in FIFO order within their buckets, and matching events posted by
+a handler are eligible to run before the filtered dispatch returns.
 
 ## Threading
 

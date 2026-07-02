@@ -26,5 +26,9 @@ struct SceneNodeAccess {
     static std::unique_ptr<PreparedRenderOps>& preparedRenderOps(SceneNode const &node) noexcept;
 };
 
+#if defined(LAMBDAUI_TESTING)
+int relayoutDepthForTesting() noexcept;
+#endif
+
 } // namespace detail
 } // namespace lambdaui::scenegraph
