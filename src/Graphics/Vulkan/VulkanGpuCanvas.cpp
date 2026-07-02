@@ -24,40 +24,31 @@
 #include <cassert>
 #include <vulkan/vulkan.h>
 
-#if !defined(VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
-#if defined(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)
+// Older Vulkan headers (e.g. Ubuntu 24.04's 1.3.275) predate the KHR promotion of
+// the maintenance1 surface/swapchain extensions. Detection must key on the
+// per-extension guard macros (VK_KHR_*/VK_EXT_*, lowercase): extension *name*
+// macros and structure-type values are enumerators or absent, so `#if defined`
+// on them does not work.
+#if !defined(VK_KHR_surface_maintenance1)
+#if defined(VK_EXT_surface_maintenance1)
 #define VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME
 #else
 #error "LambdaUI Vulkan backend requires headers with VK_KHR_surface_maintenance1 or VK_EXT_surface_maintenance1."
 #endif
 #endif
 
-#if !defined(VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)
-#if defined(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)
+#if !defined(VK_KHR_swapchain_maintenance1)
+#if defined(VK_EXT_swapchain_maintenance1)
 #define VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME
-#else
-#error "LambdaUI Vulkan backend requires headers with VK_KHR_swapchain_maintenance1 or VK_EXT_swapchain_maintenance1."
-#endif
-#endif
-
-#if !defined(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR)
-#if defined(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT)
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR \
   VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT
-using VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR =
-    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT;
-#else
-#error "LambdaUI Vulkan backend requires headers with swapchain_maintenance1 feature structs."
-#endif
-#endif
-
-#if !defined(VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR)
-#if defined(VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT)
 #define VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR \
   VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT
+using VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR =
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT;
 using VkSwapchainPresentFenceInfoKHR = VkSwapchainPresentFenceInfoEXT;
 #else
-#error "LambdaUI Vulkan backend requires headers with swapchain present fence structs."
+#error "LambdaUI Vulkan backend requires headers with VK_KHR_swapchain_maintenance1 or VK_EXT_swapchain_maintenance1."
 #endif
 #endif
 
