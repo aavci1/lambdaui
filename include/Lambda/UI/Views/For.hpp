@@ -440,6 +440,8 @@ private:
       });
     }
 
+    // RowMatcher borrows keys from oldRows. All take() calls must complete before
+    // any Row is moved out of oldRows, because moving a Row moves its key.
     struct RowMatcher {
       struct KeyRef {
         Key const* key = nullptr;
@@ -614,10 +616,10 @@ private:
   std::shared_ptr<State> state_;
 };
 
-template<typename T, typename KeyFn, typename Factory>
 /// Reactive keyed list view. Keys produced by \p keyFn must be equality-comparable
 /// and hashable with `std::hash<Key>`; duplicate keys retain first-match encounter
 /// order during reconciliation.
+template<typename T, typename KeyFn, typename Factory>
 ForView<T, std::decay_t<KeyFn>, std::decay_t<Factory>>
 For(Reactive::Signal<std::vector<T>> items, KeyFn&& keyFn, Factory&& factory,
     float spacing = 0.f, Alignment alignment = Alignment::Start,

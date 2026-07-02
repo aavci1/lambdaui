@@ -66,6 +66,20 @@ struct EventQueue::Impl {
 
   bool dispatching_ = false;
 
+  struct DispatchScope {
+    Impl& impl;
+
+    explicit DispatchScope(Impl& implIn)
+        : impl(implIn) {
+      impl.dispatching_ = true;
+    }
+
+    ~DispatchScope() {
+      impl.dispatching_ = false;
+      impl.compactRemovedHandlers();
+    }
+  };
+
   std::uint64_t nextHandlerId() noexcept {
     std::uint64_t const id = nextHandlerId_++;
     if (nextHandlerId_ == 0) {
@@ -219,17 +233,7 @@ void EventQueue::dispatch() {
   if (d->dispatching_) {
     return;
   }
-  struct DispatchScope {
-    Impl& impl;
-    explicit DispatchScope(Impl& implIn)
-        : impl(implIn) {
-      impl.dispatching_ = true;
-    }
-    ~DispatchScope() {
-      impl.dispatching_ = false;
-      impl.compactRemovedHandlers();
-    }
-  } dispatchScope{*d};
+  Impl::DispatchScope dispatchScope{*d};
   bool progress = true;
   while (progress) {
     progress = false;
@@ -259,17 +263,7 @@ void EventQueue::dispatch(DispatchFilter filter) {
   if (d->dispatching_) {
     return;
   }
-  struct DispatchScope {
-    Impl& impl;
-    explicit DispatchScope(Impl& implIn)
-        : impl(implIn) {
-      impl.dispatching_ = true;
-    }
-    ~DispatchScope() {
-      impl.dispatching_ = false;
-      impl.compactRemovedHandlers();
-    }
-  } dispatchScope{*d};
+  Impl::DispatchScope dispatchScope{*d};
   bool progress = true;
   while (progress) {
     progress = false;
