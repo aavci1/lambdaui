@@ -65,7 +65,7 @@ vec4 sampleStops(RectInstance r, float t) {
   t = clamp(t, 0.0, 1.0);
   vec4 colors[4] = vec4[](r.fill0, r.fill1, r.fill2, r.fill3);
   float stops[4] = float[](r.stops.x, r.stops.y, r.stops.z, r.stops.w);
-  int count = int(r.params.y + 0.5);
+  int count = clamp(int(r.params.y + 0.5), 1, 4);
   if (count <= 1 || t <= stops[0]) {
     return colors[0];
   }

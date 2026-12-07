@@ -708,8 +708,17 @@ std::uint16_t internRoundedClip(MetalFrameRecorder& recorder, MetalRoundedClipSt
       return static_cast<std::uint16_t>(i + 1);
     }
   }
+  if (recorder.roundedClips.size() >= std::numeric_limits<std::uint16_t>::max()) {
+    return static_cast<std::uint16_t>(recorder.roundedClips.size());
+  }
   recorder.roundedClips.push_back(clip);
   return static_cast<std::uint16_t>(recorder.roundedClips.size());
+}
+
+inline bool sameBlendModeForBatch(BlendMode a, BlendMode b) noexcept {
+  if (a == BlendMode::SrcOver) a = BlendMode::Normal;
+  if (b == BlendMode::SrcOver) b = BlendMode::Normal;
+  return a == b;
 }
 
 template <typename T>
@@ -890,8 +899,7 @@ public:
       , requestRedraw_(std::move(requestRedraw)) {
     glyphAtlas_ = std::make_unique<GlyphAtlas>(metal_.device(), textSystem_, metal_.queue());
     glyphAtlas_->setBeforeGrowCallback([this]() {
-      MetalFrameRecorder const& recorder = activeRecorder();
-      return recorder.glyphOps.empty() && recorder.glyphVertexCount == 0;
+      return !suppressAtlasGrow_ && frame_.glyphOps.empty() && frame_.glyphVertexCount == 0;
     });
     frameSem_ = dispatch_semaphore_create(static_cast<int>(kFramesInFlight));
     frameSampleCount_ = chooseLiveFrameSampleCount(metal_.device());
@@ -908,8 +916,7 @@ public:
     }
     glyphAtlas_ = std::make_unique<GlyphAtlas>(metal_.device(), textSystem_, metal_.queue());
     glyphAtlas_->setBeforeGrowCallback([this]() {
-      MetalFrameRecorder const& recorder = activeRecorder();
-      return recorder.glyphOps.empty() && recorder.glyphVertexCount == 0;
+      return !suppressAtlasGrow_ && frame_.glyphOps.empty() && frame_.glyphVertexCount == 0;
     });
     frameSem_ = dispatch_semaphore_create(static_cast<int>(kFramesInFlight));
     frameSampleCount_ = 1;
@@ -1255,8 +1262,19 @@ public:
     if (!fill.hasFill && !hasStroke && shadow.isNone()) {
       return;
     }
-    if (quickReject(rect)) {
-      return;
+    {
+      float pad = hasStroke ? ss.width * 0.5f : 0.f;
+      if (!shadow.isNone()) {
+        float const shadowExtent =
+            shadow.radius + std::max(std::abs(shadow.offset.x), std::abs(shadow.offset.y));
+        pad = std::max(pad, shadowExtent);
+      }
+      Rect const cullRect =
+          pad > 0.f ? Rect::sharp(rect.x - pad, rect.y - pad, rect.width + pad * 2.f, rect.height + pad * 2.f)
+                    : rect;
+      if (quickReject(cullRect)) {
+        return;
+      }
     }
     const float op = effectiveOpacity();
     Mat3 const& M = currentState().transform;
@@ -1297,7 +1315,6 @@ public:
     float shadowR = 0.f;
     if (!shadow.isNone()) {
       shadowC = shadow.color;
-      shadowC.a *= op;
       shadowOx = shadow.offset.x * dpiScaleX_ * transformScale;
       shadowOy = shadow.offset.y * dpiScaleY_ * transformScale;
       shadowR = shadow.radius * s;
@@ -1383,18 +1400,13 @@ public:
         return;
       }
       const bool circlePrim = cv.type == Path::CommandType::Circle && cv.dataCount >= 3;
-      const bool ellipsePrim = cv.type == Path::CommandType::Ellipse && cv.dataCount >= 4;
-      if ((circlePrim || ellipsePrim) && !fs.isNone()) {
-        if (circlePrim) {
-          float const rad = cv.data[2];
-          Rect r{cv.data[0] - rad, cv.data[1] - rad, rad * 2.f, rad * 2.f};
-          drawRect(r, CornerRadius::pill(r), fs, ss, shadow);
-        } else {
-          float const rx = cv.data[2];
-          float const ry = cv.data[3];
-          Rect r{cv.data[0] - rx, cv.data[1] - ry, rx * 2.f, ry * 2.f};
-          drawRect(r, CornerRadius::pill(r), fs, ss, shadow);
-        }
+      const bool circularEllipsePrim =
+          cv.type == Path::CommandType::Ellipse && cv.dataCount >= 4 &&
+          std::abs(cv.data[2] - cv.data[3]) <= 1e-4f;
+      if ((circlePrim || circularEllipsePrim) && !fs.isNone()) {
+        float const rad = cv.data[2];
+        Rect r{cv.data[0] - rad, cv.data[1] - rad, rad * 2.f, rad * 2.f};
+        drawRect(r, CornerRadius::pill(r), fs, ss, shadow);
         return;
       }
     }
@@ -1479,11 +1491,13 @@ public:
     }
 
     const float s = dpiScale_ * transformScale;
+    CornerRadius crEffective = corners;
+    clampRoundRectCornerRadii(dst.width, dst.height, crEffective);
     CornerRadius cr{};
-    cr.topLeft = corners.topLeft * s;
-    cr.topRight = corners.topRight * s;
-    cr.bottomRight = corners.bottomRight * s;
-    cr.bottomLeft = corners.bottomLeft * s;
+    cr.topLeft = crEffective.topLeft * s;
+    cr.topRight = crEffective.topRight * s;
+    cr.bottomRight = crEffective.bottomRight * s;
+    cr.bottomLeft = crEffective.bottomLeft * s;
     Rect device = Rect::sharp(mapped.x * dpiScaleX_, mapped.y * dpiScaleY_, mapped.width * dpiScaleX_,
                               mapped.height * dpiScaleY_);
 
@@ -1542,16 +1556,20 @@ public:
     }
 
     const float s = dpiScale_ * transformScale;
+    CornerRadius crEffective = corners;
+    clampRoundRectCornerRadii(dst.width, dst.height, crEffective);
     CornerRadius cr{};
-    cr.topLeft = corners.topLeft * s;
-    cr.topRight = corners.topRight * s;
-    cr.bottomRight = corners.bottomRight * s;
-    cr.bottomLeft = corners.bottomLeft * s;
+    cr.topLeft = crEffective.topLeft * s;
+    cr.topRight = crEffective.topRight * s;
+    cr.bottomRight = crEffective.bottomRight * s;
+    cr.bottomLeft = crEffective.bottomLeft * s;
     Rect device = Rect::sharp(mapped.x * dpiScaleX_, mapped.y * dpiScaleY_, mapped.width * dpiScaleX_,
                               mapped.height * dpiScaleY_);
 
     const float op = effectiveOpacity() * opacity;
-    vector_float2 const texInv = simd_make_float2(1.f / sz.width, 1.f / sz.height);
+    float const tileWDevice = std::max(1e-4f, sz.width * dpiScaleX_ * transformScale);
+    float const tileHDevice = std::max(1e-4f, sz.height * dpiScaleY_ * transformScale);
+    vector_float2 const texInv = simd_make_float2(1.f / tileWDevice, 1.f / tileHDevice);
     emitImage(mh->texture(), device, cr, simd_make_float4(0.f, 0.f, 0.f, 0.f), texInv, 1.f, op, rotationRad, true,
               image.premultipliedAlpha());
   }
@@ -1579,7 +1597,14 @@ public:
     }
 
     bool emittedBackgrounds = false;
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    bool const translationOnly = M.isTranslationOnly();
+    float const tx = M.m[6];
+    float const ty = M.m[7];
+    float boundsMinX = std::numeric_limits<float>::infinity();
+    float boundsMinY = std::numeric_limits<float>::infinity();
+    float boundsMaxX = -std::numeric_limits<float>::infinity();
+    float boundsMaxY = -std::numeric_limits<float>::infinity();
+    for (int attempt = 0; attempt < 4; ++attempt) {
       std::uint64_t const startGen = glyphAtlas_->generation();
       float const aw = static_cast<float>(glyphAtlas_->atlasPixelWidth());
       float const ah = static_cast<float>(glyphAtlas_->atlasPixelHeight());
@@ -1591,6 +1616,10 @@ public:
       float const invDpiX = 1.f / dpiScaleX_;
       float const invDpiY = 1.f / dpiScaleY_;
       recorder.glyphVerts.resize(ownedGlyphStart);
+      boundsMinX = std::numeric_limits<float>::infinity();
+      boundsMinY = std::numeric_limits<float>::infinity();
+      boundsMaxX = -std::numeric_limits<float>::infinity();
+      boundsMaxY = -std::numeric_limits<float>::infinity();
 
       bool atlasGrew = false;
       for (auto const& placed : layout.runs) {
@@ -1637,12 +1666,32 @@ public:
           float const vLo = static_cast<float>(entry.v) * invAh;
           float const vHi = static_cast<float>(entry.v + entry.height) * invAh;
 
-          Point const ink = {x + text.positions[i].x, baselineY + text.positions[i].y};
-          Point const tl = {ink.x - entry.bearing.x * invDpiX, ink.y - entry.bearing.y * invDpiY};
-          float const gw = static_cast<float>(entry.width) * invDpiX;
-          float const gh = static_cast<float>(entry.height) * invDpiY;
-
-          appendGlyphQuad(recorder.glyphVerts, M, dpiScaleX_, dpiScaleY_, tl, gw, gh, u0, vLo, u1, vHi, premul);
+          if (translationOnly) {
+            float const x0 = (x + text.positions[i].x + tx) * dpiScaleX_ - entry.bearing.x;
+            float const y0 = (baselineY + text.positions[i].y + ty) * dpiScaleY_ - entry.bearing.y;
+            float const x1 = x0 + static_cast<float>(entry.width);
+            float const y1 = y0 + static_cast<float>(entry.height);
+            if (x0 < boundsMinX) boundsMinX = x0;
+            if (x1 > boundsMaxX) boundsMaxX = x1;
+            if (y0 < boundsMinY) boundsMinY = y0;
+            if (y1 > boundsMaxY) boundsMaxY = y1;
+            vector_float2 const uv0 = simd_make_float2(u0, vLo);
+            vector_float2 const uv1 = simd_make_float2(u1, vLo);
+            vector_float2 const uv2 = simd_make_float2(u0, vHi);
+            vector_float2 const uv3 = simd_make_float2(u1, vHi);
+            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x0, y0), uv0, premul});
+            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x1, y0), uv1, premul});
+            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x0, y1), uv2, premul});
+            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x1, y0), uv1, premul});
+            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x1, y1), uv3, premul});
+            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x0, y1), uv2, premul});
+          } else {
+            Point const ink = {x + text.positions[i].x, baselineY + text.positions[i].y};
+            Point const tl = {ink.x - entry.bearing.x * invDpiX, ink.y - entry.bearing.y * invDpiY};
+            float const gw = static_cast<float>(entry.width) * invDpiX;
+            float const gh = static_cast<float>(entry.height) * invDpiY;
+            appendGlyphQuad(recorder.glyphVerts, M, dpiScaleX_, dpiScaleY_, tl, gw, gh, u0, vLo, u1, vHi, premul);
+          }
         }
       }
       emittedBackgrounds = true;
@@ -1661,7 +1710,14 @@ public:
       op.glyphVertexCount = vertCount;
       op.ownedVertexStart = ownedGlyphStart;
       op.blendMode = blend;
-      computeGlyphOpBounds(op, recorder.glyphVerts, ownedGlyphStart, vertCount);
+      if (translationOnly) {
+        op.boundsMinX = boundsMinX;
+        op.boundsMinY = boundsMinY;
+        op.boundsMaxX = boundsMaxX;
+        op.boundsMaxY = boundsMaxY;
+      } else {
+        computeGlyphOpBounds(op, recorder.glyphVerts, ownedGlyphStart, vertCount);
+      }
       pushGlyphOp(std::move(op));
     }
   }
@@ -1703,6 +1759,7 @@ private:
   bool captureNextFrame_{false};
   bool inFrame_{false};
   bool syncPresent_{false};
+  bool suppressAtlasGrow_{false};
   std::uint32_t frameSampleCount_{1};
   id<MTLSharedEvent> renderTargetCompletionEvent_{nil};
   std::uint64_t renderTargetCompletionValue_{0};
@@ -2239,7 +2296,8 @@ private:
           std::uint32_t const nextInstanceIndex =
               o2.externalInstanceBuffer ? o2.externalInstanceIndex : o2.arenaInstanceIndex;
           if (o2.externalInstanceBuffer != op.externalInstanceBuffer ||
-              o2.isLine != op.isLine || o2.blendMode != op.blendMode || !sameScissorForBatch(op, o2) ||
+              o2.isLine != op.isLine || !sameBlendModeForBatch(op.blendMode, o2.blendMode) ||
+              !sameScissorForBatch(op, o2) ||
               !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
               nextInstanceIndex != prevInstanceIndex + 1) {
             break;
@@ -2281,7 +2339,7 @@ private:
           }
           MetalGlyphOp const& o2 = recorder.glyphOps[nextRef.index];
           if (o2.externalVertexBuffer != op.externalVertexBuffer ||
-              o2.blendMode != op.blendMode || !sameScissorForBatch(op, o2) ||
+              !sameBlendModeForBatch(op.blendMode, o2.blendMode) || !sameScissorForBatch(op, o2) ||
               !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
               o2.glyphStart != runStart + runVerts) {
             break;
@@ -2328,7 +2386,7 @@ private:
               o2.externalInstanceBuffer ? o2.externalInstanceIndex : o2.arenaInstanceIndex;
           if (o2.texture != op.texture || o2.repeatSampler != op.repeatSampler ||
               o2.externalInstanceBuffer != op.externalInstanceBuffer ||
-              o2.blendMode != op.blendMode || !sameScissorForBatch(op, o2) ||
+              !sameBlendModeForBatch(op.blendMode, o2.blendMode) || !sameScissorForBatch(op, o2) ||
               !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
               nextInstanceIndex != prevInstanceIndex + 1) {
             break;
@@ -2375,7 +2433,7 @@ private:
           }
           MetalPathOp const& o2 = recorder.pathOps[nextRef.index];
           if (o2.pathCount == 0 || o2.externalVertexBuffer != op.externalVertexBuffer ||
-              o2.blendMode != op.blendMode || !sameScissorForBatch(op, o2) ||
+              !sameBlendModeForBatch(op.blendMode, o2.blendMode) || !sameScissorForBatch(op, o2) ||
               !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
               o2.pathStart != runStart + runVerts) {
             break;
@@ -2621,63 +2679,94 @@ public:
       }
     };
 
-    SavedCanvasState saved{*this};
-    frame_.clear();
-    captureRecorder_ = nullptr;
-    stateStack_.clear();
-    stateStack_.push_back(GpuState{});
-    logicalW_ = static_cast<int>(std::ceil(logicalSize.width));
-    logicalH_ = static_cast<int>(std::ceil(logicalSize.height));
-    dpiScaleX_ = dpiScale;
-    dpiScaleY_ = dpiScale;
-    dpiScale_ = dpiScale;
-    frameDrawableSize_ = CGSizeMake(static_cast<CGFloat>(pixelW), static_cast<CGFloat>(pixelH));
-    frameDrawableW_ = static_cast<float>(pixelW);
-    frameDrawableH_ = static_cast<float>(pixelH);
-    frameDrawablePixelsW_ = pixelW;
-    frameDrawablePixelsH_ = pixelH;
-    clearColor_ = Colors::transparent;
-    inFrame_ = true;
-    updateClipScissor();
-
-    draw(*this, Rect::sharp(0.f, 0.f, logicalSize.width, logicalSize.height));
-
-    uploadRecorder(frame_, /*recordPerf=*/false);
-
-    id<MTLCommandBuffer> offCmdBuf = [metal_.queue() commandBuffer];
-    if (!offCmdBuf) {
-      return nullptr;
-    }
-    glyphAtlas_->flushUploads(offCmdBuf);
-
-    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].clearColor =
-        MTLClearColorMake(clearColor_.r, clearColor_.g, clearColor_.b, clearColor_.a);
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-    id<MTLRenderCommandEncoder> enc = [offCmdBuf renderCommandEncoderWithDescriptor:pass];
-    if (enc) {
-      MTLViewport vp = {0, 0, frameDrawableSize_.width, frameDrawableSize_.height, 0.0, 1.0};
-      [enc setViewport:vp];
-      encodeRecorderOps(frame_, enc, frameDrawableW_, frameDrawableH_, frameDrawablePixelsW_,
-                        frameDrawablePixelsH_);
-      [enc endEncoding];
+    bool const acquiredStandaloneSlot = !inFrame_;
+    struct StandaloneSlotGuard {
+      MetalCanvas& self;
+      bool acquired;
+      ~StandaloneSlotGuard() {
+        if (acquired && !self.targetMode_) {
+          dispatch_semaphore_signal(self.frameSem_);
+        }
+      }
+    } slotGuard{*this, acquiredStandaloneSlot};
+    if (acquiredStandaloneSlot) {
+      if (!targetMode_) {
+        dispatch_semaphore_wait(frameSem_, DISPATCH_TIME_FOREVER);
+      }
+      metal_.advanceFrame();
     }
 
-    id<MTLSharedEvent> signalEvent = internalRenderTargetCompletionEvent();
-    std::uint64_t signalValue = 0;
-    if (signalEvent) {
-      signalValue = ++renderTargetCompletionValue_;
-      [offCmdBuf encodeSignalEvent:signalEvent value:signalValue];
+    {
+      SavedCanvasState saved{*this};
+      bool const prevSuppressAtlasGrow = suppressAtlasGrow_;
+      if (!saved.frame.glyphOps.empty() || saved.frame.glyphVertexCount > 0) {
+        suppressAtlasGrow_ = true;
+      }
+      struct RestoreSuppressGrow {
+        bool& flag;
+        bool prev;
+        ~RestoreSuppressGrow() { flag = prev; }
+      } suppressGuard{suppressAtlasGrow_, prevSuppressAtlasGrow};
+
+      frame_.clear();
+      captureRecorder_ = nullptr;
+      stateStack_.clear();
+      stateStack_.push_back(GpuState{});
+      logicalW_ = static_cast<int>(std::ceil(logicalSize.width));
+      logicalH_ = static_cast<int>(std::ceil(logicalSize.height));
+      dpiScaleX_ = dpiScale;
+      dpiScaleY_ = dpiScale;
+      dpiScale_ = dpiScale;
+      frameDrawableSize_ = CGSizeMake(static_cast<CGFloat>(pixelW), static_cast<CGFloat>(pixelH));
+      frameDrawableW_ = static_cast<float>(pixelW);
+      frameDrawableH_ = static_cast<float>(pixelH);
+      frameDrawablePixelsW_ = pixelW;
+      frameDrawablePixelsH_ = pixelH;
+      clearColor_ = Colors::transparent;
+      inFrame_ = true;
+      updateClipScissor();
+
+      draw(*this, Rect::sharp(0.f, 0.f, logicalSize.width, logicalSize.height));
+
+      uploadRecorder(frame_, /*recordPerf=*/false);
+
+      id<MTLCommandBuffer> offCmdBuf = [metal_.queue() commandBuffer];
+      if (!offCmdBuf) {
+        return nullptr;
+      }
+      glyphAtlas_->flushUploads(offCmdBuf);
+
+      MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+      pass.colorAttachments[0].texture = texture;
+      pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+      pass.colorAttachments[0].clearColor =
+          MTLClearColorMake(clearColor_.r, clearColor_.g, clearColor_.b, clearColor_.a);
+      pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+      id<MTLRenderCommandEncoder> enc = [offCmdBuf renderCommandEncoderWithDescriptor:pass];
+      if (enc) {
+        MTLViewport vp = {0, 0, frameDrawableSize_.width, frameDrawableSize_.height, 0.0, 1.0};
+        [enc setViewport:vp];
+        encodeRecorderOps(frame_, enc, frameDrawableW_, frameDrawableH_, frameDrawablePixelsW_,
+                          frameDrawablePixelsH_);
+        [enc endEncoding];
+      }
+
+      id<MTLSharedEvent> signalEvent = internalRenderTargetCompletionEvent();
+      std::uint64_t signalValue = 0;
+      if (signalEvent) {
+        signalValue = ++renderTargetCompletionValue_;
+        [offCmdBuf encodeSignalEvent:signalEvent value:signalValue];
+      }
+      [offCmdBuf commit];
+      if (signalEvent) {
+        (void)waitForSharedEvent(signalEvent, signalValue);
+      } else {
+        [offCmdBuf waitUntilCompleted];
+      }
     }
-    [offCmdBuf commit];
-    if (signalEvent) {
-      (void)waitForSharedEvent(signalEvent, signalValue);
-    } else {
-      [offCmdBuf waitUntilCompleted];
-    }
+    // Run after SavedCanvasState restores the outer frame_, so beforeGrow_ accurately sees
+    // whether the outer frame still has live glyph UVs referencing the current atlas.
     glyphAtlas_->afterPresent();
 
     return std::make_shared<MetalImage>(texture, static_cast<std::uint32_t>(pixelW),
@@ -2793,7 +2882,7 @@ public:
     if (!recordedGlyphAtlasCurrent(recorded, slice)) {
       return;
     }
-    MetalFrameRecorder& frame = frame_;
+    MetalFrameRecorder& frame = activeRecorder();
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(frame);
     void* const externalRectBuffer = slice.rectCount > 0 ? preparedRectInstanceBuffer(recorded) : nullptr;
     void* const externalImageBuffer = slice.imageCount > 0 ? preparedImageInstanceBuffer(recorded) : nullptr;
@@ -2953,9 +3042,8 @@ public:
     float const dx = (currentState().transform.m[6] + extraTranslation.x) * dpiScaleX_;
     float const dy = (currentState().transform.m[7] + extraTranslation.y) * dpiScaleY_;
     vector_float2 const translation = simd_make_float2(dx, dy);
-    float const opacityScale =
-        (extraOpacity != 1.f) ? std::clamp(extraOpacity, 0.f, 1.f) : currentState().opacity;
-    MetalFrameRecorder& frame = frame_;
+    float const opacityScale = std::clamp(currentState().opacity * extraOpacity, 0.f, 1.f);
+    MetalFrameRecorder& frame = activeRecorder();
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(frame);
     // For small per-node rect/glyph prepared slices, bake translation directly into the shared frame arena
     // instead of allocating dedicated page-aligned MTLBuffers that break instanced draw batching.
@@ -3233,6 +3321,7 @@ public:
     if (!captureBuffer_ || captureWidth_ == 0 || captureHeight_ == 0) {
       return false;
     }
+    waitForLastPresentComplete();
     std::size_t const size = static_cast<std::size_t>(captureBytesPerRow_) * captureHeight_;
     out.resize(size);
     std::memcpy(out.data(), [captureBuffer_ contents], size);

@@ -18,7 +18,12 @@ namespace {
 
 constexpr NSUInteger kQuadStripCount = 4;
 
-std::uint32_t blendModeKey(BlendMode m) { return static_cast<std::uint32_t>(static_cast<int>(m)); }
+std::uint32_t blendModeKey(BlendMode m) {
+  if (m == BlendMode::SrcOver) {
+    m = BlendMode::Normal;
+  }
+  return static_cast<std::uint32_t>(static_cast<int>(m));
+}
 
 std::uint32_t normalizedSampleCount(std::uint32_t sampleCount) { return std::max(sampleCount, 1u); }
 
@@ -180,8 +185,6 @@ id<MTLRenderPipelineState> makePathPipeline(id<MTLDevice> device, id<MTLLibrary>
 
 id<MTLRenderPipelineState> makeGlyphPipeline(id<MTLDevice> device, id<MTLLibrary> lib, MTLPixelFormat colorFormat, BlendMode blendMode,
                                              std::uint32_t sampleCount) {
-  (void)blendMode;
-
   id<MTLFunction> vf = [lib newFunctionWithName:@"glyph_vert"];
   id<MTLFunction> ff = [lib newFunctionWithName:@"glyph_frag"];
   if (!vf || !ff) {
@@ -208,16 +211,7 @@ id<MTLRenderPipelineState> makeGlyphPipeline(id<MTLDevice> device, id<MTLLibrary
   d.vertexDescriptor = vd;
   setPipelineSampleCount(d, sampleCount);
   d.colorAttachments[0].pixelFormat = colorFormat;
-  // Glyphs are composited as premultiplied alpha: source rgb is already multiplied by alpha,
-  // so use (One, OneMinusSrcAlpha) rather than the straight-alpha (SourceAlpha, OneMinusSrcAlpha).
-  auto* att = d.colorAttachments[0];
-  att.blendingEnabled = YES;
-  att.rgbBlendOperation = MTLBlendOperationAdd;
-  att.alphaBlendOperation = MTLBlendOperationAdd;
-  att.sourceRGBBlendFactor = MTLBlendFactorOne;
-  att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-  att.sourceAlphaBlendFactor = MTLBlendFactorOne;
-  att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+  applyBlendModeToAttachment(d.colorAttachments[0], blendMode);
   NSError* err = nil;
   id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:d error:&err];
   if (!pso && err) {
@@ -370,8 +364,12 @@ void MetalDeviceResources::MetalRingArena::ensureCapacity(id<MTLDevice> device,
   }
   std::size_t const newCap =
       capacities[frameIdx] == 0 ? requiredBytes : std::max(requiredBytes, capacities[frameIdx] * 2);
-  buffers[frameIdx] = [device newBufferWithLength:static_cast<NSUInteger>(newCap)
+  id<MTLBuffer> buf = [device newBufferWithLength:static_cast<NSUInteger>(newCap)
                                           options:MTLResourceStorageModeShared];
+  if (!buf) {
+    throw std::runtime_error("MetalDeviceResources: failed to allocate ring buffer");
+  }
+  buffers[frameIdx] = buf;
   capacities[frameIdx] = newCap;
 }
 

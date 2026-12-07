@@ -114,10 +114,10 @@ static void clampCornerRadii(float w, float h, CornerRadius& r) {
     return;
   }
   const float maxR = std::min(w, h) * 0.5f;
-  r.topLeft = std::min(r.topLeft, maxR);
-  r.topRight = std::min(r.topRight, maxR);
-  r.bottomRight = std::min(r.bottomRight, maxR);
-  r.bottomLeft = std::min(r.bottomLeft, maxR);
+  r.topLeft = std::clamp(r.topLeft, 0.0f, maxR);
+  r.topRight = std::clamp(r.topRight, 0.0f, maxR);
+  r.bottomRight = std::clamp(r.bottomRight, 0.0f, maxR);
+  r.bottomLeft = std::clamp(r.bottomLeft, 0.0f, maxR);
   auto fixEdge = [](float& a, float& b, float len) {
     if (a + b > len && len > 0.0f) {
       const float s = len / (a + b);

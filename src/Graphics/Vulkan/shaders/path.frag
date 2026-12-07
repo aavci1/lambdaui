@@ -45,7 +45,7 @@ vec4 sampleStops(float t) {
   t = clamp(t, 0.0, 1.0);
   vec4 colors[4] = vec4[](vFill0, vFill1, vFill2, vFill3);
   float stops[4] = float[](vStops.x, vStops.y, vStops.z, vStops.w);
-  int count = int(vParams.y + 0.5);
+  int count = clamp(int(vParams.y + 0.5), 1, 4);
   if (count <= 1 || t <= stops[0]) {
     return colors[0];
   }

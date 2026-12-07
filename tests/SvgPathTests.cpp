@@ -79,3 +79,15 @@ TEST_CASE("parseSvgPath returns partial path and error on malformed input") {
   CHECK(error.position > 0);
   CHECK_FALSE(error.message.empty());
 }
+
+TEST_CASE("parseSvgPath parses compact arc flags without separators") {
+  SvgPathParseError error;
+  Path path = parseSvgPath("M0 0 A10 10 0 0110 10", &error);
+
+  CHECK(error.message.empty());
+  REQUIRE(path.commandCount() == 2);
+  CHECK(path.command(1).type == Path::CommandType::BezierTo);
+  REQUIRE(path.command(1).dataCount == 6);
+  CHECK(path.command(1).data[4] == doctest::Approx(10.f));
+  CHECK(path.command(1).data[5] == doctest::Approx(10.f));
+}

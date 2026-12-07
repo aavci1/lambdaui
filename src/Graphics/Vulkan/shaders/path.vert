@@ -34,7 +34,8 @@ layout(location = 11) flat out vec4 vClipEntries[8];
 
 void main() {
   vec2 pos = inPos + pc.translation;
-  vec2 clip = vec2((pos.x / inViewport.x) * 2.0 - 1.0, (pos.y / inViewport.y) * 2.0 - 1.0);
+  vec2 vp = (pc.viewport.x > 0.0 && pc.viewport.y > 0.0) ? pc.viewport : inViewport;
+  vec2 clip = vec2((pos.x / vp.x) * 2.0 - 1.0, (pos.y / vp.y) * 2.0 - 1.0);
   gl_Position = vec4(clip, 0.0, 1.0);
   vColor = inColor;
   vLocal = inLocal;

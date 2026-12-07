@@ -150,15 +150,70 @@ bool GlyphAtlas::grow() {
     return false;
   }
   std::optional<GlyphAtlasSize> const nextSize = allocator_.nextDoubledSize();
-  if (!nextSize) {
-    throw std::runtime_error("GlyphAtlas: atlas exceeds maximum size");
-  }
 
   std::uint32_t const oldWidth = allocator_.width();
   std::uint32_t const oldHeight = allocator_.height();
+  id<MTLTexture> oldTexture = texture_;
+
+  if (!nextSize) {
+    // At maximum atlas dimensions: evict the oldest quarter of glyphs and repack into a fresh texture.
+    id<MTLTexture> newTex = createTexture(oldWidth, oldHeight);
+    if (!newTex) {
+      throw std::runtime_error("GlyphAtlas: eviction failed to allocate texture");
+    }
+    id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
+    id<MTLBlitCommandEncoder> blit = commandBuffer ? [commandBuffer blitCommandEncoder] : nil;
+    if (!commandBuffer || !blit) {
+      throw std::runtime_error("GlyphAtlas: eviction failed to create blit command buffer");
+    }
+    // Flush any pending uploads into oldTexture first so kept entries have valid source pixels.
+    if (oldTexture && !pendingUploads_.empty()) {
+      encodePendingUploads(blit, oldTexture);
+    } else {
+      pendingUploads_.clear();
+      stagingBytes_.clear();
+    }
+    if (!encodeClearTexture(blit, newTex, oldWidth, oldHeight)) {
+      [blit endEncoding];
+      throw std::runtime_error("GlyphAtlas: eviction failed to clear new texture");
+    }
+    auto newest = allocator_.entriesNewestFirst();
+    std::size_t const evictCount = std::max<std::size_t>(1, newest.size() / 4);
+    std::size_t const keepCount = newest.size() > evictCount ? (newest.size() - evictCount) : 0;
+    allocator_.reset(oldWidth, oldHeight);
+    if (oldTexture) {
+      for (std::size_t i = 0; i < keepCount; ++i) {
+        GlyphAtlasKey const& key = newest[i].first;
+        GlyphAtlasEntry const& entry = newest[i].second;
+        if (entry.width == 0 || entry.height == 0) {
+          continue;
+        }
+        std::optional<GlyphAtlasPlacement> const placement = allocator_.allocate(entry.width, entry.height);
+        if (!placement) {
+          break;
+        }
+        [blit copyFromTexture:oldTexture
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(entry.u, entry.v, 0)
+                   sourceSize:MTLSizeMake(entry.width, entry.height, 1)
+                    toTexture:newTex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(placement->x, placement->y, 0)];
+        allocator_.insert(key, *placement, entry.width, entry.height, entry.bearing, entry.lastUsed);
+      }
+    }
+    [blit endEncoding];
+    [commandBuffer commit];
+    texture_ = newTex;
+    ++generation_;
+    pendingGrow_ = false;
+    return true;
+  }
+
   std::uint32_t const newWidth = nextSize->width;
   std::uint32_t const newHeight = nextSize->height;
-  id<MTLTexture> oldTexture = texture_;
   id<MTLTexture> newTex = createTexture(newWidth, newHeight);
   if (!newTex) {
     throw std::runtime_error("GlyphAtlas: grow failed to allocate texture");

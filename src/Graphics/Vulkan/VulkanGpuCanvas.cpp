@@ -934,15 +934,22 @@ public:
         : recorded_(std::move(recorded)) {}
 
     bool replay(Canvas& canvas) const override {
+      return replayTranslated(canvas, Point{}, 1.f);
+    }
+
+    bool replayTranslated(Canvas& canvas, Point translation, float opacity) const override {
       atlasMismatchOnLastReplay_ = false;
       VulkanCanvas* vulkanCanvas =
           canvas.backend() == Backend::Vulkan ? static_cast<VulkanCanvas*>(&canvas) : nullptr;
+      if (!vulkanCanvas) {
+        return false;
+      }
       if (recorded_.glyphAtlasGeneration != 0 &&
-          (!vulkanCanvas || !vulkanCanvas->recordedOpsGlyphAtlasCurrent(recorded_))) {
+          !vulkanCanvas->recordedOpsGlyphAtlasCurrent(recorded_)) {
         atlasMismatchOnLastReplay_ = true;
         return false;
       }
-      return canvas.replayRecordedLocalOps(recorded_);
+      return vulkanCanvas->replayRecordedLocalOps(recorded_, translation, opacity);
     }
 
     bool reusableAfterReplayFailure() const override {
@@ -1034,14 +1041,15 @@ public:
     return vulkanRecorded && replayRecordedLocalOps(*vulkanRecorded);
   }
 
-  bool replayRecordedLocalOps(VulkanFrameRecorder const &recorded) {
+  bool replayRecordedLocalOps(VulkanFrameRecorder const &recorded,
+                              Point extraTranslation = {}, float extraOpacity = 1.f) {
     if (!recordedGlyphAtlasCurrent(recorded) || !state_.transform.isTranslationOnly()) {
       return false;
     }
     if (!prepareRecorderBuffers(recorded)) {
       return false;
     }
-    return appendRecordedOps(recorded, true);
+    return appendRecordedOps(recorded, true, extraTranslation, extraOpacity);
   }
 
   bool prepareRecorderForReplay(VulkanFrameRecorder *recorded) {
@@ -2400,7 +2408,6 @@ private:
   static void translateRectInstance(RectInstance &inst, float dx, float dy, float opacityScale) {
     inst.axisX[0] += dx;
     inst.axisX[1] += dy;
-    inst.stroke[3] *= opacityScale;
     inst.params[3] *= opacityScale;
     translateRoundedClipStack(inst, dx, dy);
   }
@@ -2433,12 +2440,16 @@ private:
     translateRoundedClipStack(vertex, dx, dy);
   }
 
-  bool appendRecordedOps(VulkanFrameRecorder const &recorded, bool localReplay) {
-    float const dx = localReplay ? state_.transform.m[6] : 0.f;
-    float const dy = localReplay ? state_.transform.m[7] : 0.f;
-    float const opacityScale = localReplay ? state_.opacity : 1.f;
+  bool appendRecordedOps(VulkanFrameRecorder const &recorded, bool localReplay,
+                         Point extraTranslation = {}, float extraOpacity = 1.f) {
+    float const dx = localReplay ? (state_.transform.m[6] + extraTranslation.x) : 0.f;
+    float const dy = localReplay ? (state_.transform.m[7] + extraTranslation.y) : 0.f;
+    float const opacityScale =
+        localReplay ? std::clamp(state_.opacity * extraOpacity, 0.f, 1.f) : 1.f;
     constexpr float eps = 1e-4f;
+    RecordingTarget target = recordingTarget();
     bool const canUsePreparedGeometry =
+        !captureTarget_ &&
         // RADV can crash while recording draws that bind prepared replay descriptors for cached composite
         // content. Keep that driver on the CPU-copy path while allowing unaffected drivers to bind replay buffers.
         recorderPreparedGeometryFastPathEnabled() &&
@@ -2458,7 +2469,7 @@ private:
     }
 
     if (canUsePreparedGeometry) {
-      ops_.reserve(ops_.size() + resolvedOps.size());
+      target.ops.reserve(target.ops.size() + resolvedOps.size());
       for (DrawOp op : resolvedOps) {
         switch (op.kind) {
         case DrawOp::Kind::Rect:
@@ -2478,43 +2489,43 @@ private:
           op.externalTranslationX = dx;
           op.externalTranslationY = dy;
         }
-        ops_.push_back(op);
+        target.ops.push_back(op);
       }
       return true;
     }
 
-    std::uint32_t const rectBase = static_cast<std::uint32_t>(rects_.size());
-    std::uint32_t const quadBase = static_cast<std::uint32_t>(quads_.size());
-    std::uint32_t const pathBase = static_cast<std::uint32_t>(pathVerts_.size());
+    std::uint32_t const rectBase = static_cast<std::uint32_t>(target.rects.size());
+    std::uint32_t const quadBase = static_cast<std::uint32_t>(target.quads.size());
+    std::uint32_t const pathBase = static_cast<std::uint32_t>(target.pathVerts.size());
 
-    rects_.reserve(rects_.size() + recorded.rects.size());
+    target.rects.reserve(target.rects.size() + recorded.rects.size());
     for (RectInstance inst : recorded.rects) {
       if (localReplay) {
         translateRectInstance(inst, dx, dy, opacityScale);
         applyCurrentRoundedClip(inst);
       }
-      rects_.push_back(inst);
+      target.rects.push_back(inst);
     }
 
-    quads_.reserve(quads_.size() + recorded.quads.size());
+    target.quads.reserve(target.quads.size() + recorded.quads.size());
     for (QuadInstance inst : recorded.quads) {
       if (localReplay) {
         translateQuadInstance(inst, dx, dy, opacityScale);
         applyCurrentRoundedClip(inst);
       }
-      quads_.push_back(inst);
+      target.quads.push_back(inst);
     }
 
-    pathVerts_.reserve(pathVerts_.size() + recorded.pathVerts.size());
+    target.pathVerts.reserve(target.pathVerts.size() + recorded.pathVerts.size());
     for (VulkanPathVertex vertex : recorded.pathVerts) {
       if (localReplay) {
         translatePathVertex(vertex, dx, dy, opacityScale);
         applyCurrentRoundedClip(vertex);
       }
-      pathVerts_.push_back(vertex);
+      target.pathVerts.push_back(vertex);
     }
 
-    ops_.reserve(ops_.size() + resolvedOps.size());
+    target.ops.reserve(target.ops.size() + resolvedOps.size());
     for (DrawOp op : resolvedOps) {
       switch (op.kind) {
       case DrawOp::Kind::Rect:
@@ -2532,7 +2543,7 @@ private:
             translatedGeometrySignature(op.geometrySignature, dx, dy, opacityScale);
         op.clip = localReplayClip(recorded, op.clip, dx, dy);
       }
-      ops_.push_back(op);
+      target.ops.push_back(op);
     }
     return true;
   }

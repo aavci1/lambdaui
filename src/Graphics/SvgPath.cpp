@@ -351,19 +351,32 @@ private:
       return false;
     }
     while (hasNumber()) {
-      float rx, ry, rot, large, sweep, x, y;
+      float rx, ry, rot, x, y;
+      bool large = false;
+      bool sweep = false;
       if (!number(error, rx, "expected rx after 'A'") || !number(error, ry, "expected ry after 'A'") ||
           !number(error, rot, "expected x-axis-rotation after 'A'") ||
-          !number(error, large, "expected large-arc flag after 'A'") ||
-          !number(error, sweep, "expected sweep flag after 'A'") ||
+          !arcFlag(error, large, "expected large-arc flag after 'A'") ||
+          !arcFlag(error, sweep, "expected sweep flag after 'A'") ||
           !number(error, x, "expected x after 'A'") || !number(error, y, "expected y after 'A'")) {
         return false;
       }
       Point const end = point(x, y, relative);
-      appendSvgArc(path_, current_, rx, ry, rot, large != 0.f, sweep != 0.f, end);
+      appendSvgArc(path_, current_, rx, ry, rot, large, sweep, end);
       current_ = end;
       lastCurve_ = LastCurve::None;
     }
+    return true;
+  }
+
+  bool arcFlag(SvgPathParseError* error, bool& out, char const* message) {
+    skipSeparators();
+    if (eof() || (peek() != '0' && peek() != '1')) {
+      fail(error, message);
+      return false;
+    }
+    out = (get() == '1');
+    skipSeparators();
     return true;
   }
 
@@ -377,14 +390,65 @@ private:
       fail(error, message);
       return false;
     }
-    char* end = nullptr;
-    char const* begin = input_.c_str() + pos_;
-    out = std::strtof(begin, &end);
-    if (end == begin) {
+    std::size_t p = pos_;
+    std::size_t const len = input_.size();
+    bool negative = false;
+    if (input_[p] == '+' || input_[p] == '-') {
+      negative = (input_[p] == '-');
+      ++p;
+    }
+    double mantissa = 0.0;
+    int expVal = 0;
+    int totalDigits = 0;
+    while (p < len && input_[p] >= '0' && input_[p] <= '9') {
+      if (totalDigits < 18) {
+        mantissa = mantissa * 10.0 + static_cast<double>(input_[p] - '0');
+      } else {
+        ++expVal;
+      }
+      ++totalDigits;
+      ++p;
+    }
+    if (p < len && input_[p] == '.') {
+      ++p;
+      while (p < len && input_[p] >= '0' && input_[p] <= '9') {
+        if (totalDigits < 18) {
+          mantissa = mantissa * 10.0 + static_cast<double>(input_[p] - '0');
+          --expVal;
+        }
+        ++totalDigits;
+        ++p;
+      }
+    }
+    if (totalDigits == 0) {
       fail(error, message);
       return false;
     }
-    pos_ = static_cast<std::size_t>(end - input_.c_str());
+    if (p < len && (input_[p] == 'e' || input_[p] == 'E')) {
+      std::size_t ep = p + 1;
+      bool expNeg = false;
+      if (ep < len && (input_[ep] == '+' || input_[ep] == '-')) {
+        expNeg = (input_[ep] == '-');
+        ++ep;
+      }
+      if (ep < len && input_[ep] >= '0' && input_[ep] <= '9') {
+        int e = 0;
+        while (ep < len && input_[ep] >= '0' && input_[ep] <= '9') {
+          if (e < 10000) {
+            e = e * 10 + (input_[ep] - '0');
+          }
+          ++ep;
+        }
+        expVal += expNeg ? -e : e;
+        p = ep;
+      }
+    }
+    double val = mantissa;
+    if (expVal != 0 && val != 0.0) {
+      val *= std::pow(10.0, static_cast<double>(expVal));
+    }
+    out = static_cast<float>(negative ? -val : val);
+    pos_ = p;
     skipSeparators();
     return true;
   }

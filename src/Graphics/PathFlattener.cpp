@@ -106,10 +106,12 @@ struct ThreadLocalTessArena {
             return alloc(size);
         }
         if (owns(ptr)) {
+            size_t const ptrOffset = static_cast<size_t>(static_cast<unsigned char*>(ptr) - buffer.data());
+            size_t const oldUsed = ptrOffset < offset ? (offset - ptrOffset) : 0u;
             void* next = alloc(size);
-            if (next) {
-                size_t const maxCopy = std::min(size, static_cast<size_t>((buffer.data() + buffer.size()) - static_cast<unsigned char*>(ptr)));
-                std::memcpy(next, ptr, maxCopy);
+            if (next && oldUsed > 0u) {
+                size_t const maxCopy = std::min(size, oldUsed);
+                std::memmove(next, ptr, maxCopy);
             }
             return next;
         }
@@ -792,9 +794,13 @@ std::vector<std::vector<Point>> PathFlattener::flattenSubpaths(const Path& path,
             }
 
             case Path::CommandType::Circle: {
+                if (!current.empty()) {
+                    result.push_back(std::move(current));
+                    current.clear();
+                }
                 float cx = cv.data[0], cy = cv.data[1], r = cv.data[2];
                 int const segments = circleSegmentsForRadius(r);
-                current.reserve(current.size() + static_cast<size_t>(segments) + 1u);
+                current.reserve(static_cast<size_t>(segments) + 1u);
                 float const dAngle = kTwoPi / static_cast<float>(segments);
                 float const stepCos = std::cos(dAngle);
                 float const stepSin = std::sin(dAngle);
@@ -809,17 +815,23 @@ std::vector<std::vector<Point>> PathFlattener::flattenSubpaths(const Path& path,
                     current.push_back({cx + rx, cy + ry});
                 }
                 current.push_back({cx + r, cy});
+                result.push_back(std::move(current));
+                current.clear();
                 curX = cx + r;
                 curY = cy;
                 break;
             }
 
             case Path::CommandType::Ellipse: {
+                if (!current.empty()) {
+                    result.push_back(std::move(current));
+                    current.clear();
+                }
                 float cx = cv.data[0], cy = cv.data[1];
                 float rx = cv.data[2], ry = cv.data[3];
                 float maxR = std::max(rx, ry);
                 int const segments = circleSegmentsForRadius(maxR);
-                current.reserve(current.size() + static_cast<size_t>(segments) + 1u);
+                current.reserve(static_cast<size_t>(segments) + 1u);
                 float const dAngle = kTwoPi / static_cast<float>(segments);
                 float const stepCos = std::cos(dAngle);
                 float const stepSin = std::sin(dAngle);
@@ -834,6 +846,8 @@ std::vector<std::vector<Point>> PathFlattener::flattenSubpaths(const Path& path,
                     current.push_back({cx + ux * rx, cy + uy * ry});
                 }
                 current.push_back({cx + rx, cy});
+                result.push_back(std::move(current));
+                current.clear();
                 curX = cx + rx;
                 curY = cy;
                 break;
@@ -926,9 +940,14 @@ TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline
 
     result.vertices.reserve(static_cast<size_t>(nelems) * 3);
     for (int i = 0; i < nelems; i++) {
-        for (int j = 0; j < 3; j++) {
-            int idx = elems[i * 3 + j];
-            if (idx == TESS_UNDEF) continue;
+        int const i0 = elems[i * 3 + 0];
+        int const i1 = elems[i * 3 + 1];
+        int const i2 = elems[i * 3 + 2];
+        if (i0 == TESS_UNDEF || i1 == TESS_UNDEF || i2 == TESS_UNDEF) {
+            continue;
+        }
+        int const tri[3] = {i0, i1, i2};
+        for (int idx : tri) {
             PathVertex v{};
             v.x = verts[idx * 2];
             v.y = verts[idx * 2 + 1];
@@ -982,9 +1001,14 @@ TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vec
 
     result.vertices.reserve(static_cast<size_t>(nelems) * 3);
     for (int i = 0; i < nelems; i++) {
-        for (int j = 0; j < 3; j++) {
-            int idx = elems[i * 3 + j];
-            if (idx == TESS_UNDEF) continue;
+        int const i0 = elems[i * 3 + 0];
+        int const i1 = elems[i * 3 + 1];
+        int const i2 = elems[i * 3 + 2];
+        if (i0 == TESS_UNDEF || i1 == TESS_UNDEF || i2 == TESS_UNDEF) {
+            continue;
+        }
+        int const tri[3] = {i0, i1, i2};
+        for (int idx : tri) {
             PathVertex v{};
             v.x = verts[idx * 2];
             v.y = verts[idx * 2 + 1];
@@ -1014,6 +1038,7 @@ TessellatedPath PathFlattener::tessellateStroke(const std::vector<Point>& polyli
         pts.pop_back();
         closed = true;
     }
+    if (pts.size() < 2) return result;
     if (closed && pts.size() >= 3)
         return tessellateStrokeClosedRing(pts, hw, color);
 
