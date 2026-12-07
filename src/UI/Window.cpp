@@ -140,8 +140,6 @@ struct Window::Impl {
   /// runs while `OverlayManager` is still alive. Reverse member destruction order would destroy
   /// `overlayMgr_` first and use-after-free on window close with an open overlay.
   OverlayManager overlayMgr_;
-  /// Declared before `runtime_` so the ring outlives `~Runtime` if teardown ever touches the overlay buffer.
-  TextCacheRingBuffer textCacheRing_{};
   std::unique_ptr<Runtime> runtime_;
   std::unordered_map<std::string, CommandDescriptor> commandDescriptors_;
   Reactive::Signal<Theme> themeSignal_{Theme::light()};
@@ -475,12 +473,6 @@ void Window::registerCommand(std::string name, CommandDescriptor descriptor) {
   if (descriptor.id.empty()) {
     descriptor.id = name;
   }
-  if (descriptor.title.empty() && !descriptor.label.empty()) {
-    descriptor.title = descriptor.label;
-  }
-  if (descriptor.label.empty() && !descriptor.title.empty()) {
-    descriptor.label = descriptor.title;
-  }
   d->commandDescriptors_[std::move(name)] = std::move(descriptor);
 }
 
@@ -558,8 +550,7 @@ void Window::render(Canvas& canvas) {
   if (d->runtime_ && d->overlayMgr_.hasTrackedAnchors()) {
     d->overlayMgr_.syncTrackedAnchors(windowSize, *d->runtime_);
   }
-  renderWindowFrame(*d->sceneRenderer_, canvas, d->sceneGraph_, windowSize, d->overlayMgr_, d->runtime_.get(),
-                    d->background_, d->textCacheRing_);
+  renderWindowFrame(*d->sceneRenderer_, canvas, d->sceneGraph_, windowSize, d->overlayMgr_, d->background_);
   if (traceResize) {
     auto const elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - renderStart).count();

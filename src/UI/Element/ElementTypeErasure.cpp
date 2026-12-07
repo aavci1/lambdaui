@@ -288,11 +288,6 @@ void ElementDeleter::operator()(Element* element) const noexcept {
   delete element;
 }
 
-Popover* popoverOverlayStateIf(Element& el) {
-  (void)el;
-  return nullptr;
-}
-
 } // namespace detail
 
 Element::Element(Element const& other)

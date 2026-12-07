@@ -4,7 +4,7 @@
 #include <Lambda/SceneGraph/SceneNode.hpp>
 #include <Lambda/SceneGraph/SceneTraversal.hpp>
 
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 
 #include <cstddef>
 #include <cstdint>

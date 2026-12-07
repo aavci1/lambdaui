@@ -773,14 +773,14 @@ Element FileDialog::body() const {
       onCancel();
     }
   };
-  useWindowAction("dialog.cancel",
-                  cancel,
-                  ActionDescriptor{
-                      .label = "Cancel",
-                      .shortcut = Shortcut{keys::Escape, Modifiers::None},
-                      .paletteVisible = false,
-                      .isEnabled = [] { return true; },
-                  });
+  useWindowCommand("dialog.cancel",
+                   cancel,
+                   CommandDescriptor{
+                       .title = "Cancel",
+                       .shortcut = Shortcut{keys::Escape, Modifiers::None},
+                       .paletteVisible = false,
+                       .isEnabled = [] { return true; },
+                   });
   auto cancelReplace = [overwriteConfirmPath, status] {
     overwriteConfirmPath.set({});
     status.set(std::string{});

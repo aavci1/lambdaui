@@ -46,17 +46,9 @@ public:
   void pushExplicitChildLocalId(std::optional<LocalId> localId);
   void popExplicitChildLocalId();
 
-  ComponentKey nextCompositeKey();
-
   void advanceChildSlot();
   ComponentKey currentElementKey() const;
   void rewindChildKeyIndex();
-  void resetTraversalState(ComponentKey const& key = {});
-  void setMeasurementRootKey(ComponentKey key);
-  void clearMeasurementRootKey() noexcept;
-
-  void pushCompositeKeyTail(ComponentKey const& compositeKey);
-  void popCompositeKeyTail();
 
   void setCurrentElement(Element const* el) noexcept { currentElement_ = el; }
   [[nodiscard]] Element const* currentElement() const noexcept { return currentElement_; }

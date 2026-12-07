@@ -18,7 +18,7 @@
 #include "Graphics/Metal/MetalFrameRecorder.hpp"
 #include "Graphics/Metal/MetalPathRasterizer.hpp"
 #include "Graphics/PathTessellationCache.hpp"
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 
 namespace lambdaui {
 class Window;

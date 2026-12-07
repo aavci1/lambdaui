@@ -26,7 +26,6 @@ set(LAMBDA_GRAPHICS_SOURCES
   Graphics/GlyphAtlasAllocator.cpp
   Graphics/ImageLoader.cpp
   Graphics/RenderTarget.cpp
-  Graphics/TextCacheDebugOverlay.cpp
   Graphics/TextSystem.cpp
   Graphics/xxhash_impl.c
   Graphics/Path.cpp

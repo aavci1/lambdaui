@@ -499,7 +499,7 @@ struct ActionProbeView {
 
   lambdaui::Element body() const {
     lambdaui::useFocus();
-    lambdaui::useViewAction("demo.save", [fired = fired] {
+    lambdaui::useViewCommand("demo.save", [fired = fired] {
       ++*fired;
     });
     return lambdaui::Element{lambdaui::Rectangle{}}
@@ -562,7 +562,7 @@ struct AncestorActionShowRoot {
   int* fired = nullptr;
 
   lambdaui::Element body() const {
-    lambdaui::useViewAction("demo.save", [fired = fired] {
+    lambdaui::useViewCommand("demo.save", [fired = fired] {
       ++*fired;
     });
     return lambdaui::Show(visible, [] {
@@ -576,7 +576,7 @@ struct AncestorActionForRoot {
   int* fired = nullptr;
 
   lambdaui::Element body() const {
-    lambdaui::useViewAction("demo.save", [fired = fired] {
+    lambdaui::useViewCommand("demo.save", [fired = fired] {
       ++*fired;
     });
     return lambdaui::For(
@@ -771,8 +771,8 @@ lambdaui::Color solidWindowBackground(lambdaui::Window const& window) {
 }
 
 void registerSaveAction(lambdaui::Window& window) {
-  window.registerAction("demo.save", lambdaui::ActionDescriptor{
-      .label = "Save",
+  window.registerCommand("demo.save", lambdaui::CommandDescriptor{
+      .title = "Save",
       .shortcut = lambdaui::shortcuts::Save,
   });
 }

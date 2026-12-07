@@ -4,7 +4,7 @@
 #include <Lambda/SceneGraph/SceneNode.hpp>
 #include <Lambda/UI/MeasureContext.hpp>
 
-#include "SceneGraph/SceneBounds.hpp"
+#include <Lambda/SceneGraph/SceneBounds.hpp>
 
 #include <algorithm>
 #include <cmath>

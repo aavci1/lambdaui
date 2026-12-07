@@ -4,7 +4,7 @@
 #include <Lambda/SceneGraph/RasterCacheNode.hpp>
 #include <Lambda/SceneGraph/Renderer.hpp>
 
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 #include "SceneGraph/SceneNodeInternal.hpp"
 
 #include <algorithm>

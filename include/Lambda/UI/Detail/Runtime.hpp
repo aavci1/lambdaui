@@ -38,17 +38,12 @@ public:
   void beginShutdown(scenegraph::SceneGraph* sceneGraph);
 
   bool wantsTextInput() const noexcept { return true; }
-  bool textCacheOverlayEnabled() const noexcept { return false; }
   bool isCommandCurrentlyEnabled(std::string const& name) const;
   bool isCommandCurrentlyEnabledFrom(ComponentKey const& focusedKey, std::string const& name) const;
   bool dispatchCommand(std::string const& name);
   bool dispatchCommandFrom(ComponentKey const& focusedKey, std::string const& name);
   CommandRegistry& commandRegistry() noexcept;
   CommandRegistry const& commandRegistry() const noexcept;
-  bool isActionCurrentlyEnabled(std::string const& name) const { return isCommandCurrentlyEnabled(name); }
-  bool dispatchAction(std::string const& name) { return dispatchCommand(name); }
-  ActionRegistry& actionRegistry() noexcept { return commandRegistry(); }
-  ActionRegistry const& actionRegistry() const noexcept { return commandRegistry(); }
   std::optional<Rect> lastTapAnchor() const noexcept;
   std::uint32_t lastTapSerial() const noexcept;
   std::optional<Rect> hoverAnchor() const noexcept;

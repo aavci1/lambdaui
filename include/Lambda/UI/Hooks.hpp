@@ -555,11 +555,6 @@ inline void useViewCommand(std::string const& name, Reactive::SmallFn<void()> ha
   });
 }
 
-inline void useViewAction(std::string const& name, Reactive::SmallFn<void()> handler,
-                          Reactive::SmallFn<bool()> isEnabled = {}) {
-  useViewCommand(name, std::move(handler), std::move(isEnabled));
-}
-
 inline void useWindowCommand(std::string const& name, Reactive::SmallFn<void()> handler,
                              Reactive::SmallFn<bool()> isEnabled = {}) {
   Runtime* runtime = Runtime::current();
@@ -571,11 +566,6 @@ inline void useWindowCommand(std::string const& name, Reactive::SmallFn<void()> 
   Reactive::onCleanup([runtime, id] {
     runtime->commandRegistry().unregister(id);
   });
-}
-
-inline void useWindowAction(std::string const& name, Reactive::SmallFn<void()> handler,
-                            Reactive::SmallFn<bool()> isEnabled = {}) {
-  useWindowCommand(name, std::move(handler), std::move(isEnabled));
 }
 
 inline void useWindowCommand(std::string const& name, Reactive::SmallFn<void()> handler,
@@ -592,11 +582,6 @@ inline void useWindowCommand(std::string const& name, Reactive::SmallFn<void()> 
   Reactive::onCleanup([runtime, id] {
     runtime->commandRegistry().unregister(id);
   });
-}
-
-inline void useWindowAction(std::string const& name, Reactive::SmallFn<void()> handler,
-                            ActionDescriptor descriptor) {
-  useWindowCommand(name, std::move(handler), std::move(descriptor));
 }
 
 } // namespace lambdaui

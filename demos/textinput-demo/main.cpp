@@ -1,7 +1,7 @@
 // Unified TextInput demo: single-line and multiline modes in one example.
 
 #include <Lambda.hpp>
-#include <Lambda/UI/Action.hpp>
+#include <Lambda/UI/Command.hpp>
 #include <Lambda/UI/Shortcut.hpp>
 #include <Lambda/UI/WindowUI.hpp>
 #include <Lambda/UI/Theme.hpp>
@@ -225,11 +225,11 @@ int main(int argc, char *argv[]) {
         .resizable = true,
     });
 
-    w.registerAction("edit.copy", {.label = "Copy", .shortcut = shortcuts::Copy});
-    w.registerAction("edit.cut", {.label = "Cut", .shortcut = shortcuts::Cut});
-    w.registerAction("edit.paste", {.label = "Paste", .shortcut = shortcuts::Paste});
-    w.registerAction("edit.selectAll", {.label = "Select All", .shortcut = shortcuts::SelectAll});
-    w.registerAction("app.quit", {.label = "Quit", .shortcut = shortcuts::Quit, .isEnabled = [] { return true; }});
+    w.registerCommand("edit.copy", {.title = "Copy", .shortcut = shortcuts::Copy});
+    w.registerCommand("edit.cut", {.title = "Cut", .shortcut = shortcuts::Cut});
+    w.registerCommand("edit.paste", {.title = "Paste", .shortcut = shortcuts::Paste});
+    w.registerCommand("edit.selectAll", {.title = "Select All", .shortcut = shortcuts::SelectAll});
+    w.registerCommand("app.quit", {.title = "Quit", .shortcut = shortcuts::Quit, .isEnabled = [] { return true; }});
 
     w.setView<TextInputShowcase>();
     return app.exec();

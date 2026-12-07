@@ -6,7 +6,6 @@
 
 /// Built-in leaf views (no `Element` dependency).
 #include <Lambda/UI/Views/Image.hpp>
-#include <Lambda/UI/Views/PathShape.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
 #include <Lambda/UI/Views/Text.hpp>
 

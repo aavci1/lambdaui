@@ -1,5 +1,5 @@
 #include <Lambda.hpp>
-#include <Lambda/UI/Action.hpp>
+#include <Lambda/UI/Command.hpp>
 #include <Lambda/UI/Shortcut.hpp>
 #include <Lambda/UI/WindowUI.hpp>
 #include <Lambda/UI/Theme.hpp>
@@ -633,7 +633,7 @@ struct ButtonDemoRoot {
             "Try the sections below. Save is also available from the keyboard with Cmd+S when the draft is dirty."
         });
 
-        useWindowAction(
+        useWindowCommand(
             "demo.save",
             [dirty, saveCount, lastEvent] {
                 if (!*dirty) {
@@ -689,11 +689,11 @@ int main(int argc, char *argv[]) {
         .title = "Lambda - Button demo",
     });
 
-    w.registerAction("demo.save",
-                     {
-                         .label = "Save draft",
-                         .shortcut = shortcuts::Save,
-                     });
+    w.registerCommand("demo.save",
+                      {
+                          .title = "Save draft",
+                          .shortcut = shortcuts::Save,
+                      });
 
     w.setView<ButtonDemoRoot>();
     return app.exec();

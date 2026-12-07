@@ -119,7 +119,7 @@ ScrollContentLayout layoutScrollContent(ScrollAxis axis, Size viewport, Point of
                                         std::span<Size const> childSizes) {
   ScrollContentLayout result{};
   result.contentSize = scrollContentSize(axis, childSizes);
-  result.clampedOffset = clampScrollOffset(axis, offset, viewport, result.contentSize);
+  result.clampedOffset = layout::clampScrollOffset(axis, offset, viewport, result.contentSize);
   result.slots.reserve(childSizes.size());
 
   if (axis == ScrollAxis::Horizontal) {

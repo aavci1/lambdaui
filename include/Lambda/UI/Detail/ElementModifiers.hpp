@@ -34,8 +34,6 @@ struct ElementDeleter {
 
 using OwnedElementPtr = std::unique_ptr<Element, ElementDeleter>;
 
-Popover* popoverOverlayStateIf(Element& el);
-
 template<typename C>
 bool mountsWhenCollapsedOf() {
   if constexpr (requires { C::mountsWhenCollapsed; }) {

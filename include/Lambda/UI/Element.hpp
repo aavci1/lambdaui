@@ -32,16 +32,13 @@ namespace lambdaui {
 class Element;
 class MountContext;
 class TextSystem;
-struct Popover;
 struct Rectangle;
 struct Text;
-struct PathShape;
 struct Render;
 struct VStack;
 struct HStack;
 struct ZStack;
 struct Grid;
-struct OffsetView;
 struct ScrollView;
 struct ScaleAroundCenter;
 struct Spacer;
@@ -228,8 +225,6 @@ public:
   Element windowResizeRegion(WindowResizeEdge edge) &&;
 
 private:
-  friend Popover* detail::popoverOverlayStateIf(Element& el);
-
   struct Concept {
     virtual ~Concept() = default;
     virtual std::type_index modelType() const noexcept = 0;

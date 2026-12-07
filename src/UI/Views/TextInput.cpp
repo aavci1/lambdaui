@@ -953,13 +953,4 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   return wrapper;
 }
 
-Element TextInput::body() const {
-  return Text{
-      .text = value.get().empty() ? placeholder : value.get(),
-      .font = style.font.evaluate(),
-      .color = style.textColor,
-      .wrapping = multiline ? TextWrapping::Wrap : TextWrapping::NoWrap,
-  };
-}
-
 } // namespace lambdaui

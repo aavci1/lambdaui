@@ -2089,7 +2089,7 @@ private:
     if (item.handler) {
       item.handler();
     } else if (lambdaWindow_ && !item.actionName.empty()) {
-      lambdaWindow_->dispatchAction(item.actionName);
+      lambdaWindow_->dispatchCommand(item.actionName);
     }
   }
 

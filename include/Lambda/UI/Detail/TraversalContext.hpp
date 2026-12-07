@@ -15,19 +15,15 @@ public:
   struct Frame {
     LayoutConstraints constraints{};
     LayoutHints hints{};
-    Point origin{};
-    Size assignedSize{};
     bool hasAssignedWidth = false;
     bool hasAssignedHeight = false;
-    ComponentKey key{};
   };
 
   TraversalContext();
 
   [[nodiscard]] Frame const& frame() const;
-  void pushFrame(LayoutConstraints const& constraints, LayoutHints hints = {}, Point origin = {},
-                 ComponentKey key = {}, Size assignedSize = {}, bool hasAssignedWidth = false,
-                 bool hasAssignedHeight = false);
+  void pushFrame(LayoutConstraints const& constraints, LayoutHints hints = {},
+                 bool hasAssignedWidth = false, bool hasAssignedHeight = false);
   void popFrame();
 
   void pushChildIndex(bool pushKeySegment = true);
@@ -38,18 +34,10 @@ public:
   void pushExplicitChildLocalId(std::optional<LocalId> localId);
   void popExplicitChildLocalId();
 
-  ComponentKey nextCompositeKey();
-
   void advanceChildSlot();
   [[nodiscard]] ComponentKey currentElementKey() const;
   [[nodiscard]] LocalId currentElementLocalId() const;
   void rewindChildKeyIndex();
-  void resetTraversalState(ComponentKey const& key = {});
-  void setMeasurementRootKey(ComponentKey key);
-  void clearMeasurementRootKey() noexcept;
-
-  void pushCompositeKeyTail(ComponentKey const& compositeKey);
-  void popCompositeKeyTail();
 
 #ifndef NDEBUG
   std::size_t debugFrameDepth() const noexcept { return frames_.size(); }
@@ -65,11 +53,8 @@ private:
   std::vector<std::optional<LocalId>> explicitChildLocalIdStack_{};
   std::vector<std::size_t> savedChildIndices_{};
   std::vector<bool> pushedChildIndexKeyStack_{};
-  std::vector<bool> pushedCompositeKeyTailStack_{};
   ComponentKey keyPrefix_{};
-  ComponentKey measurementRootKey_{};
   std::size_t nextChildIndex_{0};
-  bool useMeasurementRootKey_{false};
 };
 
 } // namespace lambdaui::detail

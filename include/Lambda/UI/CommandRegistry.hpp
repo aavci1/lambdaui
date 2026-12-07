@@ -65,31 +65,6 @@ public:
   bool isHandlerEnabled(ComponentKey const& focusedKey, std::string const& commandId,
                         std::unordered_map<std::string, CommandDescriptor> const& descriptors) const;
 
-  // Compatibility names for older action-based call sites.
-  CommandId registerViewClaim(ComponentKey const& key, std::string const& actionName,
-                              Reactive::SmallFn<void()> handler,
-                              Reactive::SmallFn<bool()> isEnabled = {}) {
-    return registerViewHandler(key, actionName, std::move(handler), std::move(isEnabled));
-  }
-
-  CommandId registerWindowAction(std::string const& actionName, Reactive::SmallFn<void()> handler,
-                                 Reactive::SmallFn<bool()> isEnabled = {}) {
-    return registerWindowHandler(actionName, std::move(handler), std::move(isEnabled));
-  }
-
-  CommandHandler const* findViewClaim(ComponentKey const& focusedKey, std::string const& actionName) const {
-    return findViewHandler(focusedKey, actionName);
-  }
-
-  CommandHandler const* findWindowAction(std::string const& actionName) const {
-    return findWindowHandler(actionName);
-  }
-
-  bool dispatchAction(ComponentKey const& focusedKey, std::string const& name,
-                      std::unordered_map<std::string, CommandDescriptor> const& descriptors) const {
-    return dispatchCommand(focusedKey, name, descriptors);
-  }
-
 private:
   // View handler table: componentKey -> list of handlers (multiple commands per component).
   std::unordered_map<ComponentKey, std::vector<CommandHandler>, ComponentKeyHash> viewHandlers_;
@@ -98,9 +73,5 @@ private:
   std::vector<CommandHandler> windowHandlers_;
   CommandId nextId_ = 1;
 };
-
-using ActionId = CommandId;
-using ActionHandler = CommandHandler;
-using ActionRegistry = CommandRegistry;
 
 } // namespace lambdaui

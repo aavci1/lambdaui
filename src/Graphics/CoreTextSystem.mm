@@ -8,7 +8,7 @@
 
 #include "Graphics/CoreTextSystem.hpp"
 #include "Graphics/TextSystemPrivate.hpp"
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 
 #include <Lambda/Detail/SmallVector.hpp>
 #include <Lambda/Graphics/TextLayout.hpp>

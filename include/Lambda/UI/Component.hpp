@@ -18,7 +18,4 @@ concept BodyComponent = requires(T const& t) {
   { t.body() };
 };
 
-template<typename T>
-concept Component = true;
-
 } // namespace lambdaui

@@ -9,7 +9,7 @@
 #include <Lambda/SceneGraph/SceneGraph.hpp>
 #include <Lambda/SceneGraph/SceneNode.hpp>
 
-#include "SceneGraph/SceneBounds.hpp"
+#include <Lambda/SceneGraph/SceneBounds.hpp>
 #include "SceneGraph/SceneNodeInternal.hpp"
 #include "Detail/ResizeTrace.hpp"
 
@@ -20,7 +20,7 @@
 #include <unordered_map>
 #include <utility>
 
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 
 namespace lambdaui::scenegraph {
 

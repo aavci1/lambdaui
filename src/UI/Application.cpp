@@ -13,7 +13,7 @@
 #include "UI/Platform/WindowEventPump.hpp"
 #include "UI/MenuRoleDefaults.hpp"
 #include "Detail/ResizeTrace.hpp"
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 #include "Graphics/Linux/FreeTypeTextSystem.hpp"
 
 #include <algorithm>
@@ -501,12 +501,6 @@ void Application::setMenuBar(MenuBar menu) {
 void Application::registerCommand(std::string name, CommandDescriptor descriptor) {
   if (descriptor.id.empty()) {
     descriptor.id = name;
-  }
-  if (descriptor.title.empty() && !descriptor.label.empty()) {
-    descriptor.title = descriptor.label;
-  }
-  if (descriptor.label.empty() && !descriptor.title.empty()) {
-    descriptor.label = descriptor.title;
   }
   d->commandDescriptors_[std::move(name)] = std::move(descriptor);
 }

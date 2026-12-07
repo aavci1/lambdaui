@@ -17,7 +17,7 @@
 #include <Lambda/SceneGraph/SceneRenderer.hpp>
 #include <Lambda/SceneGraph/TextNode.hpp>
 
-#include "SceneGraph/SceneBounds.hpp"
+#include <Lambda/SceneGraph/SceneBounds.hpp>
 #include "SceneGraph/SceneNodeInternal.hpp"
 
 #include <algorithm>

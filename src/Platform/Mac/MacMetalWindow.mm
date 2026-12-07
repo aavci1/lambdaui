@@ -19,7 +19,7 @@
 #include "UI/Platform/WindowEventPump.hpp"
 #include "UI/Platform/WindowFactory.hpp"
 #include "Graphics/Metal/MetalCanvas.hpp"
-#include "UI/DebugFlags.hpp"
+#include <Lambda/Debug/DebugFlags.hpp>
 #include "UI/TransientPopoverHost.hpp"
 
 #include <algorithm>
@@ -355,7 +355,7 @@ void postTextInput(LambdaMetalView* view, std::string text);
     return;
   }
   if (static_cast<std::size_t>(tag) < actionNames.size() && lambdaWindow && !actionNames[static_cast<std::size_t>(tag)].empty()) {
-    lambdaWindow->dispatchAction(actionNames[static_cast<std::size_t>(tag)]);
+    lambdaWindow->dispatchCommand(actionNames[static_cast<std::size_t>(tag)]);
   }
 }
 
@@ -381,7 +381,7 @@ bool popupItemEnabled(lambdaui::MenuItem const& item, lambdaui::Window* window) 
     return false;
   }
   if (!item.actionName.empty() && window) {
-    return window->isActionEnabled(item.actionName);
+    return window->isCommandEnabled(item.actionName);
   }
   return true;
 }

@@ -179,22 +179,13 @@ public:
   /// Registers a command descriptor with the application. Must be called before the first build or
   /// during setup; calling again for the same name replaces it.
   void registerCommand(std::string name, CommandDescriptor descriptor);
-  void registerAction(std::string name, ActionDescriptor descriptor) {
-    registerCommand(std::move(name), std::move(descriptor));
-  }
 
   /// True if \p name is registered and descriptor + handler enabled checks pass (for menus/toolbars).
-  ///
-  /// During an active `body()` pass, handler state is read from the **committed** command registry (the
-  /// previous rebuild). The in-flight build buffer is not swapped until rebuild completes, so enabled
-  /// UI can lag by one frame (e.g. clipboard or selection); the next reactive pass corrects it.
   bool isCommandEnabled(std::string const& name) const;
-  bool isActionEnabled(std::string const& name) const { return isCommandEnabled(name); }
 
   /// Dispatches a named command through the same focused-view first, then window-handler ordering used
   /// for shortcuts. Returns true if an enabled handler fired.
   bool dispatchCommand(std::string const& name);
-  bool dispatchAction(std::string const& name) { return dispatchCommand(name); }
 
   /// Sets the root view component (declarative UI). Creates internal state on first call.
   /// Definition in `<Lambda/UI/WindowUI.hpp>` (include that header in TUs that call `setView`).
@@ -226,12 +217,10 @@ protected:
 
 private:
   friend class Runtime;
-  friend class InputDispatcher;
 
   EnvironmentBinding& environmentBindingMut();
 
   std::unordered_map<std::string, CommandDescriptor> const& commandDescriptors() const;
-  std::unordered_map<std::string, ActionDescriptor> const& actionDescriptors() const { return commandDescriptors(); }
 
   std::string const& restoreId() const;
   WindowState currentWindowState() const;

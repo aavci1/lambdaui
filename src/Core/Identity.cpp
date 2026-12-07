@@ -1,7 +1,7 @@
 #include <Lambda/Core/Identity.hpp>
 #include <Lambda/Detail/SmallVector.hpp>
 
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 
 #include <cassert>
 #include <cstdint>

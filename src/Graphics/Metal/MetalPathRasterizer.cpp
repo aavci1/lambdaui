@@ -1,5 +1,5 @@
 #include "Graphics/Metal/MetalPathRasterizer.hpp"
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 #include "Graphics/PathGradient.hpp"
 
 #include <algorithm>

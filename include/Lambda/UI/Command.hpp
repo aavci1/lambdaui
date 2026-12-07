@@ -23,9 +23,6 @@ struct CommandDescriptor {
   /// Human-readable command title, e.g. "Copy", "Save File".
   std::string title{};
 
-  /// Legacy title field retained while older call sites migrate to `title`.
-  std::string label{};
-
   /// Optional detail text for command palette rows and future command discovery UI.
   std::string description{};
 
@@ -42,17 +39,14 @@ struct CommandDescriptor {
   /// Whether this command should be shown in command palette/discovery UI.
   bool paletteVisible = true;
 
-  /// When set, called every rebuild to determine if the command is currently available.
+  /// When set, called to determine if the command is currently available.
   /// Return false to suppress both shortcut dispatch and visual enabled state.
   /// When not set the command is always considered enabled.
   Reactive::SmallFn<bool()> isEnabled{};
 
   [[nodiscard]] std::string displayTitle() const {
-    if (!title.empty()) return title;
-    return label;
+    return title;
   }
 };
-
-using ActionDescriptor = CommandDescriptor;
 
 } // namespace lambdaui

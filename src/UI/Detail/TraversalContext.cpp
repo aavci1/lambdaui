@@ -12,16 +12,14 @@ TraversalContext::TraversalContext() {
   explicitChildLocalIdStack_.reserve(4);
   savedChildIndices_.reserve(16);
   pushedChildIndexKeyStack_.reserve(16);
-  pushedCompositeKeyTailStack_.reserve(8);
 }
 
 TraversalContext::Frame const& TraversalContext::frame() const {
   return frames_.back();
 }
 
-void TraversalContext::pushFrame(LayoutConstraints const& constraints, LayoutHints hints, Point origin,
-                                 ComponentKey key, Size assignedSize, bool hasAssignedWidth,
-                                 bool hasAssignedHeight) {
+void TraversalContext::pushFrame(LayoutConstraints const& constraints, LayoutHints hints,
+                                 bool hasAssignedWidth, bool hasAssignedHeight) {
 #ifndef NDEBUG
   assert(std::isfinite(constraints.minWidth) && std::isfinite(constraints.minHeight));
   assert(constraints.minWidth <= constraints.maxWidth);
@@ -30,11 +28,8 @@ void TraversalContext::pushFrame(LayoutConstraints const& constraints, LayoutHin
   frames_.push_back(Frame{
       .constraints = constraints,
       .hints = hints,
-      .origin = origin,
-      .assignedSize = assignedSize,
       .hasAssignedWidth = hasAssignedWidth,
       .hasAssignedHeight = hasAssignedHeight,
-      .key = std::move(key),
   });
 }
 
@@ -96,16 +91,6 @@ LocalId TraversalContext::currentChildLocalId() const {
   return LocalId::fromIndex(nextChildIndex_);
 }
 
-ComponentKey TraversalContext::nextCompositeKey() {
-  if (useMeasurementRootKey_) {
-    useMeasurementRootKey_ = false;
-    return measurementRootKey_;
-  }
-  ComponentKey key{keyPrefix_, currentChildLocalId()};
-  ++nextChildIndex_;
-  return key;
-}
-
 void TraversalContext::advanceChildSlot() {
   ++nextChildIndex_;
 }
@@ -120,66 +105,6 @@ LocalId TraversalContext::currentElementLocalId() const {
 
 void TraversalContext::rewindChildKeyIndex() {
   nextChildIndex_ = 0;
-}
-
-void TraversalContext::resetTraversalState(ComponentKey const& key) {
-  measurementRootKey_ = key;
-  useMeasurementRootKey_ = false;
-  keyPrefix_.clear();
-  keyStack_.clear();
-  savedChildIndices_.clear();
-  pushedChildIndexKeyStack_.clear();
-  pushedCompositeKeyTailStack_.clear();
-  explicitChildLocalIdStack_.clear();
-  nextChildIndex_ = 0;
-  frames_.back().key = key;
-  if (!key.empty()) {
-    std::size_t const prefixSize = key.size() - 1;
-    keyPrefix_ = key.prefix(prefixSize);
-    keyStack_.reserve(std::max(keyStack_.capacity(), prefixSize));
-    key.appendPrefixTo(keyStack_, prefixSize);
-    LocalId const local = key.tail();
-    if (local.kind == LocalId::Kind::Positional) {
-      nextChildIndex_ = local.value == 0 ? 0u : static_cast<std::size_t>(local.value - 1ull);
-    } else {
-      explicitChildLocalIdStack_.reserve(std::max(explicitChildLocalIdStack_.capacity(), std::size_t{1}));
-      explicitChildLocalIdStack_.push_back(local);
-    }
-  }
-}
-
-void TraversalContext::setMeasurementRootKey(ComponentKey key) {
-  measurementRootKey_ = std::move(key);
-  useMeasurementRootKey_ = true;
-}
-
-void TraversalContext::clearMeasurementRootKey() noexcept {
-  useMeasurementRootKey_ = false;
-}
-
-void TraversalContext::pushCompositeKeyTail(ComponentKey const& compositeKey) {
-  savedChildIndices_.push_back(nextChildIndex_);
-  bool const pushedKeyTail = !compositeKey.empty();
-  pushedCompositeKeyTailStack_.push_back(pushedKeyTail);
-  if (pushedKeyTail) {
-    LocalId const tail = compositeKey.tail();
-    keyStack_.push_back(tail);
-    keyPrefix_.push_back(tail);
-  }
-  nextChildIndex_ = 0;
-}
-
-void TraversalContext::popCompositeKeyTail() {
-  assert(!pushedCompositeKeyTailStack_.empty());
-  if (pushedCompositeKeyTailStack_.back()) {
-    assert(!keyStack_.empty());
-    keyStack_.pop_back();
-    keyPrefix_.pop_back();
-  }
-  pushedCompositeKeyTailStack_.pop_back();
-  assert(!savedChildIndices_.empty());
-  nextChildIndex_ = savedChildIndices_.back();
-  savedChildIndices_.pop_back();
 }
 
 } // namespace lambdaui::detail

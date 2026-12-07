@@ -145,7 +145,6 @@ struct TextInput : ViewModifiers<TextInput> {
 
     Size measure(MeasureContext&, LayoutConstraints const&, LayoutHints const&, TextSystem&) const;
     std::unique_ptr<scenegraph::SceneNode> mount(MountContext&) const;
-    Element body() const;
 };
 
 } // namespace lambdaui

@@ -36,15 +36,12 @@ bool MeasureContext::hasAssignedHeight() const noexcept {
 
 void MeasureContext::pushConstraints(LayoutConstraints const& c, LayoutHints hints) {
   auto const& frame = traversal_.frame();
-  traversal_.pushFrame(c, std::move(hints), frame.origin, frame.key, frame.assignedSize, frame.hasAssignedWidth,
-                       frame.hasAssignedHeight);
+  traversal_.pushFrame(c, std::move(hints), frame.hasAssignedWidth, frame.hasAssignedHeight);
 }
 
 void MeasureContext::pushConstraints(LayoutConstraints const& c, LayoutHints hints,
                                      bool hasAssignedWidth, bool hasAssignedHeight) {
-  auto const& frame = traversal_.frame();
-  traversal_.pushFrame(c, std::move(hints), frame.origin, frame.key, frame.assignedSize,
-                       hasAssignedWidth, hasAssignedHeight);
+  traversal_.pushFrame(c, std::move(hints), hasAssignedWidth, hasAssignedHeight);
 }
 
 void MeasureContext::popConstraints() {
@@ -73,33 +70,11 @@ void MeasureContext::popExplicitChildLocalId() {
   traversal_.popExplicitChildLocalId();
 }
 
-ComponentKey MeasureContext::nextCompositeKey() { return traversal_.nextCompositeKey(); }
-
 void MeasureContext::advanceChildSlot() { traversal_.advanceChildSlot(); }
 
 ComponentKey MeasureContext::currentElementKey() const { return traversal_.currentElementKey(); }
 
 void MeasureContext::rewindChildKeyIndex() { traversal_.rewindChildKeyIndex(); }
-
-void MeasureContext::resetTraversalState(ComponentKey const& key) {
-  traversal_.resetTraversalState(key);
-}
-
-void MeasureContext::setMeasurementRootKey(ComponentKey key) {
-  traversal_.setMeasurementRootKey(std::move(key));
-}
-
-void MeasureContext::clearMeasurementRootKey() noexcept {
-  traversal_.clearMeasurementRootKey();
-}
-
-void MeasureContext::pushCompositeKeyTail(ComponentKey const& compositeKey) {
-  traversal_.pushCompositeKeyTail(compositeKey);
-}
-
-void MeasureContext::popCompositeKeyTail() {
-  traversal_.popCompositeKeyTail();
-}
 
 namespace detail {
 

@@ -12,7 +12,7 @@
 #include "UI/Platform/Window.hpp"
 #include "UI/Platform/WindowEventPump.hpp"
 #include "UI/Platform/Application.hpp"
-#include "Debug/PerfCounters.hpp"
+#include <Lambda/Debug/PerfCounters.hpp>
 #include "Graphics/CoreTextSystem.hpp"
 #include "Platform/Mac/MacClipboard.hpp"
 
@@ -523,12 +523,6 @@ void Application::setMenuBar(MenuBar menu) {
 void Application::registerCommand(std::string name, CommandDescriptor descriptor) {
   if (descriptor.id.empty()) {
     descriptor.id = name;
-  }
-  if (descriptor.title.empty() && !descriptor.label.empty()) {
-    descriptor.title = descriptor.label;
-  }
-  if (descriptor.label.empty() && !descriptor.title.empty()) {
-    descriptor.label = descriptor.title;
   }
   d->commandDescriptors_[std::move(name)] = std::move(descriptor);
 }

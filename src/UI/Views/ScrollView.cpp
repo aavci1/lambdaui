@@ -313,42 +313,6 @@ Point clampScrollOffset(ScrollAxis axis, Point offset, Size const& viewport, Siz
   return layout::clampScrollOffset(axis, offset, viewport, content);
 }
 
-Size OffsetView::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
-                         LayoutHints const&, TextSystem& textSystem) const {
-  LayoutConstraints childConstraints = layout::scrollChildConstraints(axis, constraints, *viewportSize);
-  std::vector<Size> childSizes;
-  childSizes.reserve(children.size());
-  for (Element const& child : children) {
-    childSizes.push_back(measureChild(child, ctx, childConstraints, textSystem));
-  }
-  return layout::scrollContentSize(axis, childSizes);
-}
-
-std::unique_ptr<scenegraph::SceneNode> OffsetView::mount(MountContext& ctx) const {
-  LayoutConstraints childConstraints = layout::scrollChildConstraints(axis, ctx.constraints(), *viewportSize);
-  std::vector<Size> childSizes;
-  childSizes.reserve(children.size());
-  for (Element const& child : children) {
-    childSizes.push_back(measureChild(child, ctx.measureContext(), childConstraints, ctx.textSystem()));
-  }
-  Size const content = layout::scrollContentSize(axis, childSizes);
-  contentSize = content;
-
-  auto group = std::make_unique<scenegraph::SceneNode>(
-      Rect{0.f, 0.f, std::max(0.f, content.width), std::max(0.f, content.height)});
-  layout::ScrollContentLayout const layoutPlan =
-      layout::layoutScrollContent(axis, *viewportSize, offset, childSizes);
-  for (std::size_t index = 0; index < children.size(); ++index) {
-    MountContext childCtx = ctx.childWithSharedScope(fixedConstraints(layoutPlan.slots[index].assignedSize), {});
-    auto childNode = children[index].mount(childCtx);
-    if (childNode) {
-      detail::setLayoutPosition(*childNode, layoutPlan.slots[index].origin);
-      group->appendChild(std::move(childNode));
-    }
-  }
-  return group;
-}
-
 Size ScrollView::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
                          LayoutHints const&, TextSystem& textSystem) const {
   ContainerMeasureScope scope(ctx);
