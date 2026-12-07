@@ -91,4 +91,14 @@ inline Rect subtreeLocalVisualBounds(SceneNode const& node) noexcept {
   return bounds;
 }
 
+inline Rect sceneNodeRootRect(SceneNode const& node, Point rootOrigin = {}) noexcept {
+  Point origin = rootOrigin;
+  for (SceneNode const* current = &node; current; current = current->parent()) {
+    origin.x += current->position().x;
+    origin.y += current->position().y;
+  }
+  Size const size = node.size();
+  return Rect{origin.x, origin.y, std::max(0.f, size.width), std::max(0.f, size.height)};
+}
+
 } // namespace lambdaui::scenegraph::detail

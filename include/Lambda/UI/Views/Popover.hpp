@@ -104,9 +104,6 @@ struct Popover : ViewModifiers<Popover> {
   /// body() wraps content in the card container. Not the primary API —
   /// use usePopover() instead.
   Element body() const;
-
-  static constexpr float kArrowW = 10.f;
-  static constexpr float kArrowH = 6.f;
 };
 
 /// Hook: returns (show, hide, isPresented) for presenting a Popover.
@@ -115,10 +112,10 @@ struct Popover : ViewModifiers<Popover> {
 /// With \c Popover::useHoverLeafAnchor, anchors to the current hover leaf the same way (for tooltips).
 /// Otherwise falls back to the hook caller's composite layout rect.
 /// hide()        — dismisses the popover.
-/// isPresented   — true while the popover is on screen.
+/// isPresented   — reactive signal that is true while the popover is on screen.
 ///
 /// Must be called inside body() like other hooks.
-std::tuple<Reactive::SmallFn<void(Popover)>, Reactive::SmallFn<void()>, bool> usePopover();
+std::tuple<Reactive::SmallFn<void(Popover)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>> usePopover();
 
 /// Resolves preferred placement (flip above/below or start/end) from anchor and window size.
 PopoverPlacement resolvePopoverPlacement(PopoverPlacement preferred, std::optional<Rect> const& anchor,
@@ -129,7 +126,5 @@ PopoverPlacement resolveMeasuredPopoverPlacement(PopoverPlacement preferred, std
                                                  Size popoverSize, float gap, Size win);
 
 Vec2 popoverOverlayGapOffset(PopoverPlacement resolved, float gap);
-
-OverlayConfig::Placement overlayPlacementFromPopover(PopoverPlacement p);
 
 } // namespace lambdaui

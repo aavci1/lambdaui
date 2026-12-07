@@ -9,6 +9,7 @@
 #include <Lambda/Reactive/Signal.hpp>
 #include <Lambda/SceneGraph/SceneGraph.hpp>
 #include <Lambda/UI/Element.hpp>
+#include <Lambda/UI/Views/PopoverPlacement.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -39,12 +40,7 @@ struct OverlayConfig {
     PreferEnd,
   };
 
-  enum class Placement {
-    Below,
-    Above,
-    End,
-    Start,
-  };
+  using Placement = PopoverPlacement;
 
   std::optional<Rect> anchor{};
   std::optional<ComponentKey> anchorTrackLeafKey{};
@@ -72,7 +68,7 @@ LAMBDA_DEFINE_ENVIRONMENT_KEY(ResolvedOverlayPlacementKey,
                             std::optional<OverlayConfig::Placement>,
                             std::optional<OverlayConfig::Placement>{});
 
-std::tuple<Reactive::SmallFn<void(Element, OverlayConfig)>, Reactive::SmallFn<void()>, bool> useOverlay();
+std::tuple<Reactive::SmallFn<void(Element, OverlayConfig)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>> useOverlay();
 
 struct OverlayEntry {
   OverlayId id{};

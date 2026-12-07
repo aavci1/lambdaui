@@ -1,5 +1,6 @@
 #include <Lambda/UI/Detail/Runtime.hpp>
 
+#include <Lambda/SceneGraph/SceneBounds.hpp>
 #include <Lambda/SceneGraph/SceneGraph.hpp>
 #include <Lambda/SceneGraph/SceneInteraction.hpp>
 #include <Lambda/SceneGraph/SceneTraversal.hpp>
@@ -37,16 +38,6 @@ struct RuntimeFocusRequestEvent {
   unsigned int handle = 0;
   ComponentKey key;
 };
-
-Rect windowRectForNode(scenegraph::SceneNode const& node, Point rootOrigin = {}) {
-  Point origin = rootOrigin;
-  for (scenegraph::SceneNode const* current = &node; current; current = current->parent()) {
-    origin.x += current->position().x;
-    origin.y += current->position().y;
-  }
-  Size const size = node.size();
-  return Rect{origin.x, origin.y, std::max(0.f, size.width), std::max(0.f, size.height)};
-}
 
 std::optional<InputHitTarget> hitOverlay(OverlayEntry const& entry, Point windowPoint,
                                          InteractionFilter const& acceptTarget) {
@@ -165,12 +156,13 @@ public:
       if (!entry) {
         return std::nullopt;
       }
-      return windowRectForNode(*live->node, Point{entry->resolvedFrame.x, entry->resolvedFrame.y});
+      return scenegraph::detail::sceneNodeRootRect(
+          *live->node, Point{entry->resolvedFrame.x, entry->resolvedFrame.y});
     }
     if (!window_.hasSceneGraph()) {
       return std::nullopt;
     }
-    return windowRectForNode(*live->node);
+    return scenegraph::detail::sceneNodeRootRect(*live->node);
   }
 
   bool targetIsLive(InputTargetId const& target) {

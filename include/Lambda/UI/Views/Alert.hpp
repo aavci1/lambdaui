@@ -92,6 +92,6 @@ private:
 ///
 /// Alert uses useOverlay internally; the overlay config is managed here.
 /// Must be called inside body() like other hooks.
-std::tuple<Reactive::SmallFn<void(Alert)>, Reactive::SmallFn<void()>, bool> useAlert();
+std::tuple<Reactive::SmallFn<void(Alert)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>> useAlert();
 
 } // namespace lambdaui

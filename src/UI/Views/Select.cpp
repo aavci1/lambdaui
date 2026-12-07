@@ -443,7 +443,7 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
 
         auto [showPopover, hidePopover, isPresented] = usePopover();
         auto activeIndex = useState<int>(-1);
-        auto menuOpen = useState<bool>(isPresented);
+        auto menuOpen = useState<bool>(isPresented.peek());
 
         int const currentIndex = *selectedIndex;
         SelectOption const *currentOption =

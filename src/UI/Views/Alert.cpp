@@ -3,7 +3,6 @@
 #include <Lambda/UI/Window.hpp>
 #include <Lambda/UI/Detail/Runtime.hpp>
 #include <Lambda/UI/Overlay.hpp>
-#include <Lambda/UI/OverlaySurfaceHelpers.hpp>
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/Views/Button.hpp>
 #include <Lambda/UI/Views/HStack.hpp>
@@ -20,21 +19,23 @@ namespace lambdaui {
 
 Element Alert::body() const {
   auto theme = useEnvironment<ThemeKey>();
-  ResolvedAlertCardColors const surface =
-      resolveAlertCardColors(cardColor, cardStrokeColor, cornerRadius, theme());
-  Color const titleC = resolveColor(titleColor, Color::primary(), theme());
-  Color const msgC = resolveColor(messageColor, Color::secondary(), theme());
+  Theme const& t = theme();
+  Color const cardFill = resolveColor(cardColor, t.controlBackgroundColor, t);
+  Color const cardStroke = resolveColor(cardStrokeColor, t.separatorColor, t);
+  CornerRadius const cardRadius{resolveFloat(cornerRadius, t.radiusXLarge)};
+  Color const titleC = resolveColor(titleColor, Color::primary(), t);
+  Color const msgC = resolveColor(messageColor, Color::secondary(), t);
 
   return VStack{
-      .spacing = theme().space3,
+      .spacing = t.space3,
       .alignment = Alignment::Start,
-      .children = buildContent(titleC, msgC, theme()),
+      .children = buildContent(titleC, msgC, t),
   }
-      .fill(FillStyle::solid(surface.cardFill))
-      .stroke(StrokeStyle::solid(surface.cardStroke, 1.f))
+      .fill(FillStyle::solid(cardFill))
+      .stroke(StrokeStyle::solid(cardStroke, 1.f))
       .width(cardWidth)
-      .cornerRadius(surface.cornerRadius)
-      .padding(theme().space6);
+      .cornerRadius(cardRadius)
+      .padding(t.space6);
 }
 
 std::vector<Element> Alert::buildContent(Color titleC, Color msgC, Theme const& theme) const {
@@ -92,7 +93,7 @@ std::vector<Element> Alert::buildContent(Color titleC, Color msgC, Theme const& 
   return rows;
 }
 
-std::tuple<Reactive::SmallFn<void(Alert)>, Reactive::SmallFn<void()>, bool> useAlert() {
+std::tuple<Reactive::SmallFn<void(Alert)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>> useAlert() {
   auto [showOverlay, hideOverlay, isPresented] = useOverlay();
   Runtime* runtime = Runtime::current();
   Window* window = runtime ? &runtime->window() : nullptr;
@@ -112,7 +113,7 @@ std::tuple<Reactive::SmallFn<void(Alert)>, Reactive::SmallFn<void()>, bool> useA
     }
 
     Theme const theme = window ? window->theme() : Theme::light();
-    Color const backdrop = resolveAlertBackdropColor(alert.backdropColor, theme);
+    Color const backdrop = resolveColor(alert.backdropColor, theme.modalScrimColor, theme);
     bool const dismissEsc = alert.dismissOnEscape;
 
     showOverlay(

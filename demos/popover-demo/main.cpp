@@ -365,7 +365,9 @@ struct PopoverDemoRoot {
                 }
                     .padding(16.f),
                 Text {
-                    .text = popoverOpen ? "Popover visible" : "Popover hidden",
+                    .text = [popoverOpen] {
+                        return std::string(popoverOpen() ? "Popover visible" : "Popover hidden");
+                    },
                     .font = Font::headline(),
                     .color = Color::secondary(),
                     .horizontalAlignment = HorizontalAlignment::Center,

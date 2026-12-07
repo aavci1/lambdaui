@@ -112,7 +112,7 @@ struct ToastOverlay : ViewModifiers<ToastOverlay> {
 /// `dismiss(id)` removes one toast.
 /// `clear()` removes all visible toasts.
 /// `hasVisibleToasts` is true while any toast is currently shown.
-std::tuple<Reactive::SmallFn<std::uint64_t(Toast)>, Reactive::SmallFn<void(std::uint64_t)>, Reactive::SmallFn<void()>, bool>
+std::tuple<Reactive::SmallFn<std::uint64_t(Toast)>, Reactive::SmallFn<void(std::uint64_t)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>>
 useToast();
 
 } // namespace lambdaui

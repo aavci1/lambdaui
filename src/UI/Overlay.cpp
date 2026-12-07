@@ -58,54 +58,12 @@ Rect contentBoundsFor(scenegraph::SceneNode const* contentNode) {
   return bounds;
 }
 
-Rect windowRectForNode(scenegraph::SceneNode const& node) {
-  Point origin{};
-  scenegraph::SceneNode const* current = &node;
-  while (current) {
-    origin.x += current->position().x;
-    origin.y += current->position().y;
-    current = current->parent();
-  }
-  Size const size = node.size();
-  return Rect{origin.x, origin.y, std::max(0.f, size.width), std::max(0.f, size.height)};
-}
-
-Rect adjustedAnchor(OverlayConfig const& config) {
-  Rect anchor = *config.anchor;
-  if (config.anchorMaxHeight && anchor.height > *config.anchorMaxHeight) {
-    anchor.height = *config.anchorMaxHeight;
-  }
-  EdgeInsets const outsets = config.anchorOutsets;
-  anchor.x -= outsets.left;
-  anchor.y -= outsets.top;
-  anchor.width += outsets.left + outsets.right;
-  anchor.height += outsets.top + outsets.bottom;
-  anchor.width = std::max(0.f, anchor.width);
-  anchor.height = std::max(0.f, anchor.height);
-  return anchor;
-}
-
 std::optional<Rect> trackedAnchorRect(Window& window, OverlayConfig const& config) {
   if (!window.hasSceneGraph()) {
     return std::nullopt;
   }
-  if (config.anchorTrackComponentKey && !config.anchorTrackComponentKey->empty()) {
-    auto const [node, interaction] =
-        scenegraph::findInteractionByKey(window.sceneGraph(), *config.anchorTrackComponentKey);
-    (void)interaction;
-    if (node) {
-      return windowRectForNode(*node);
-    }
-  }
-  if (config.anchorTrackLeafKey && !config.anchorTrackLeafKey->empty()) {
-    auto const [node, interaction] =
-        scenegraph::findInteractionByKey(window.sceneGraph(), *config.anchorTrackLeafKey);
-    (void)interaction;
-    if (node) {
-      return windowRectForNode(*node);
-    }
-  }
-  return std::nullopt;
+  return layout::findTrackedAnchorRect(window.sceneGraph(), config.anchorTrackComponentKey,
+                                       config.anchorTrackLeafKey);
 }
 
 void updateTrackedAnchor(OverlayEntry& entry, Window& window) {
@@ -114,86 +72,21 @@ void updateTrackedAnchor(OverlayEntry& entry, Window& window) {
   }
 }
 
-float availableAbove(Rect const& anchor) {
-  return std::max(0.f, anchor.y);
-}
-
-float availableBelow(Rect const& anchor, Size windowSize) {
-  return std::max(0.f, windowSize.height - (anchor.y + anchor.height));
-}
-
-float availableStart(Rect const& anchor) {
-  return std::max(0.f, anchor.x);
-}
-
-float availableEnd(Rect const& anchor, Size windowSize) {
-  return std::max(0.f, windowSize.width - (anchor.x + anchor.width));
-}
-
-Vec2 offsetForPlacement(OverlayConfig::Placement placement, float gap) {
-  switch (placement) {
-  case OverlayConfig::Placement::Below:
-    return Vec2{0.f, gap};
-  case OverlayConfig::Placement::Above:
-    return Vec2{0.f, -gap};
-  case OverlayConfig::Placement::End:
-    return Vec2{gap, 0.f};
-  case OverlayConfig::Placement::Start:
-    return Vec2{-gap, 0.f};
-  }
-  return Vec2{};
-}
-
-OverlayConfig::Placement resolveAutoFlipPlacement(OverlayConfig const& config,
-                                                  Size windowSize,
-                                                  Rect contentBounds) {
-  if (!config.autoFlipPreferredPlacement || !config.anchor) {
-    return config.placement;
-  }
-
-  OverlayConfig::Placement const preferred = *config.autoFlipPreferredPlacement;
-  Rect const anchor = adjustedAnchor(config);
-  float const desiredWidth = contentBounds.width + config.autoFlipGap;
-  float const desiredHeight = contentBounds.height + config.autoFlipGap;
-
-  switch (preferred) {
-  case OverlayConfig::Placement::Below:
-    if (desiredHeight > 0.f && availableBelow(anchor, windowSize) < desiredHeight &&
-        availableAbove(anchor) > availableBelow(anchor, windowSize)) {
-      return OverlayConfig::Placement::Above;
-    }
-    return OverlayConfig::Placement::Below;
-  case OverlayConfig::Placement::Above:
-    if (desiredHeight > 0.f && availableAbove(anchor) < desiredHeight &&
-        availableBelow(anchor, windowSize) > availableAbove(anchor)) {
-      return OverlayConfig::Placement::Below;
-    }
-    return OverlayConfig::Placement::Above;
-  case OverlayConfig::Placement::End:
-    if (desiredWidth > 0.f && availableEnd(anchor, windowSize) < desiredWidth &&
-        availableStart(anchor) > availableEnd(anchor, windowSize)) {
-      return OverlayConfig::Placement::Start;
-    }
-    return OverlayConfig::Placement::End;
-  case OverlayConfig::Placement::Start:
-    if (desiredWidth > 0.f && availableStart(anchor) < desiredWidth &&
-        availableEnd(anchor, windowSize) > availableStart(anchor)) {
-      return OverlayConfig::Placement::End;
-    }
-    return OverlayConfig::Placement::Start;
-  }
-  return preferred;
-}
-
 bool updateAutoFlipPlacement(OverlayEntry& entry, Size windowSize, Rect contentBounds) {
-  OverlayConfig::Placement const resolved =
-      resolveAutoFlipPlacement(entry.config, windowSize, contentBounds);
+  OverlayConfig::Placement resolved = entry.config.placement;
+  if (entry.config.autoFlipPreferredPlacement && entry.config.anchor) {
+    Rect const anchor = layout::adjustAnchorRect(
+        *entry.config.anchor, entry.config.anchorMaxHeight, entry.config.anchorOutsets);
+    resolved = layout::resolveAutoFlipPlacement(
+        *entry.config.autoFlipPreferredPlacement, anchor,
+        Size{contentBounds.width, contentBounds.height}, entry.config.autoFlipGap, windowSize);
+  }
   if (resolved == entry.config.placement) {
     entry.resolvedPlacement = std::optional<OverlayConfig::Placement>{entry.config.placement};
     return false;
   }
   entry.config.placement = resolved;
-  entry.config.offset = offsetForPlacement(resolved, entry.config.autoFlipGap);
+  entry.config.offset = layout::placementGapOffset(resolved, entry.config.autoFlipGap);
   entry.resolvedPlacement = std::optional<OverlayConfig::Placement>{resolved};
   return true;
 }
@@ -354,43 +247,63 @@ bool sameSizeApprox(Size a, Size b) noexcept {
 
 } // namespace
 
-std::tuple<Reactive::SmallFn<void(Element, OverlayConfig)>, Reactive::SmallFn<void()>, bool> useOverlay() {
+std::tuple<Reactive::SmallFn<void(Element, OverlayConfig)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>> useOverlay() {
   Runtime* runtime = Runtime::current();
   assert(runtime && "useOverlay must be called while mounting a Lambda view");
 
   auto id = std::make_shared<OverlayId>(kInvalidOverlayId);
+  Reactive::Signal<bool> presented{false};
   Window* window = &runtime->window();
 
-  Reactive::onCleanup([id, window] {
+  Reactive::onCleanup([id, presented, window] {
     if (id->isValid()) {
       OverlayId const removeId = *id;
       *id = kInvalidOverlayId;
+      if (!presented.disposed()) {
+        presented.set(false);
+      }
       window->removeOverlay(removeId);
     }
   });
 
-  auto hide = [id, window] {
+  auto hide = [id, presented, window] {
     if (!id->isValid()) {
       return;
     }
     OverlayId const removeId = *id;
     *id = kInvalidOverlayId;
+    if (!presented.disposed()) {
+      presented.set(false);
+    }
     window->removeOverlay(removeId);
   };
 
-  auto show = [id, window](Element element, OverlayConfig config) {
+  auto show = [id, presented, window](Element element, OverlayConfig config) {
     if (id->isValid()) {
       OverlayId const removeId = *id;
       *id = kInvalidOverlayId;
       window->removeOverlay(removeId);
     }
+    auto userDismiss = std::move(config.onDismiss);
+    config.onDismiss = [id, presented, userDismiss = std::move(userDismiss)] {
+      *id = kInvalidOverlayId;
+      if (!presented.disposed()) {
+        presented.set(false);
+      }
+      if (userDismiss) {
+        userDismiss();
+      }
+    };
     *id = window->pushOverlay(std::move(element), std::move(config));
+    if (!presented.disposed()) {
+      presented.set(id->isValid());
+    }
   };
 
   return {
       std::move(show),
       std::move(hide),
-      id->isValid(),
+      presented,
   };
 }
 

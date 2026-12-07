@@ -2,6 +2,9 @@
 
 #include "Layout/LayoutHelpers.hpp"
 
+#include <Lambda/SceneGraph/SceneBounds.hpp>
+#include <Lambda/SceneGraph/SceneInteraction.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -48,22 +51,93 @@ float resolveCrossAlignedX(Size win, Rect const& anchor, Rect contentBounds,
   return centeredX;
 }
 
-Rect adjustedAnchor(OverlayConfig const& cfg) {
-  Rect anchor = *cfg.anchor;
-  if (cfg.anchorMaxHeight && anchor.height > *cfg.anchorMaxHeight) {
-    anchor.height = *cfg.anchorMaxHeight;
+} // namespace
+
+Rect adjustAnchorRect(Rect anchor, std::optional<float> anchorMaxHeight, EdgeInsets outsets) {
+  if (anchorMaxHeight && anchor.height > *anchorMaxHeight) {
+    anchor.height = *anchorMaxHeight;
   }
-  EdgeInsets const outsets = cfg.anchorOutsets;
   anchor.x -= outsets.left;
   anchor.y -= outsets.top;
-  anchor.width += outsets.left + outsets.right;
-  anchor.height += outsets.top + outsets.bottom;
-  anchor.width = std::max(0.f, anchor.width);
-  anchor.height = std::max(0.f, anchor.height);
+  anchor.width = std::max(0.f, anchor.width + outsets.left + outsets.right);
+  anchor.height = std::max(0.f, anchor.height + outsets.top + outsets.bottom);
   return anchor;
 }
 
-} // namespace
+std::optional<Rect> findTrackedAnchorRect(scenegraph::SceneGraph const& graph,
+                                          std::optional<ComponentKey> const& componentKey,
+                                          std::optional<ComponentKey> const& leafKey) {
+  if (componentKey && !componentKey->empty()) {
+    auto const [node, interaction] = scenegraph::findInteractionByKey(graph, *componentKey);
+    (void)interaction;
+    if (node) {
+      return scenegraph::detail::sceneNodeRootRect(*node);
+    }
+  }
+  if (leafKey && !leafKey->empty()) {
+    auto const [node, interaction] = scenegraph::findInteractionByKey(graph, *leafKey);
+    (void)interaction;
+    if (node) {
+      return scenegraph::detail::sceneNodeRootRect(*node);
+    }
+  }
+  return std::nullopt;
+}
+
+PopoverPlacement resolveAutoFlipPlacement(PopoverPlacement preferred,
+                                          std::optional<Rect> const& anchor,
+                                          std::optional<Size> const& desiredSize,
+                                          float gap,
+                                          Size windowSize) {
+  if (!anchor) {
+    return preferred;
+  }
+  Size const desired = desiredSize.value_or(Size{0.f, 0.f});
+  float const desiredWidth = desired.width + gap;
+  float const desiredHeight = desired.height + gap;
+  float const availAbove = std::max(0.f, anchor->y);
+  float const availBelow = std::max(0.f, windowSize.height - (anchor->y + anchor->height));
+  float const availStart = std::max(0.f, anchor->x);
+  float const availEnd = std::max(0.f, windowSize.width - (anchor->x + anchor->width));
+
+  switch (preferred) {
+  case PopoverPlacement::Below:
+    if (desiredHeight > 0.f && availBelow < desiredHeight && availAbove > availBelow) {
+      return PopoverPlacement::Above;
+    }
+    return PopoverPlacement::Below;
+  case PopoverPlacement::Above:
+    if (desiredHeight > 0.f && availAbove < desiredHeight && availBelow > availAbove) {
+      return PopoverPlacement::Below;
+    }
+    return PopoverPlacement::Above;
+  case PopoverPlacement::End:
+    if (desiredWidth > 0.f && availEnd < desiredWidth && availStart > availEnd) {
+      return PopoverPlacement::Start;
+    }
+    return PopoverPlacement::End;
+  case PopoverPlacement::Start:
+    if (desiredWidth > 0.f && availStart < desiredWidth && availEnd > availStart) {
+      return PopoverPlacement::End;
+    }
+    return PopoverPlacement::Start;
+  }
+  return preferred;
+}
+
+Vec2 placementGapOffset(PopoverPlacement placement, float gap) {
+  switch (placement) {
+  case PopoverPlacement::Below:
+    return Vec2{0.f, gap};
+  case PopoverPlacement::Above:
+    return Vec2{0.f, -gap};
+  case PopoverPlacement::End:
+    return Vec2{gap, 0.f};
+  case PopoverPlacement::Start:
+    return Vec2{-gap, 0.f};
+  }
+  return Vec2{};
+}
 
 LayoutConstraints innerConstraintsForPopoverContent(PopoverCalloutShape const& value,
                                                     LayoutConstraints constraints) {
@@ -168,7 +242,7 @@ Rect resolveOverlayFrame(Size win, OverlayConfig const& cfg, Rect contentBounds)
     return Rect{x, y, contentBounds.width, contentBounds.height};
   }
 
-  Rect const anchor = adjustedAnchor(cfg);
+  Rect const anchor = adjustAnchorRect(*cfg.anchor, cfg.anchorMaxHeight, cfg.anchorOutsets);
   float const centerY = anchor.y + anchor.height * 0.5f;
   float const centerLocalY = contentBounds.y + contentBounds.height * 0.5f;
   float const tipTopLocalY = contentBounds.y;

@@ -7,20 +7,17 @@
 ///
 /// Reactive keyed list primitive for v5 build-once view trees.
 
+#include <Lambda/Layout/Alignment.hpp>
 #include <Lambda/Reactive/Effect.hpp>
 #include <Lambda/Reactive/Signal.hpp>
-#include <Lambda/Layout/Alignment.hpp>
 #include <Lambda/UI/Views/ControlFlowDetail.hpp>
 
-#include <algorithm>
 #if LAMBDAUI_PROFILE_REACTIVE
 #include <atomic>
 #endif
 #include <concepts>
-#include <cmath>
 #include <cstddef>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -52,12 +49,6 @@ inline void debugResetForMatcherLookupCount() {
 
 } // namespace detail
 
-enum class ForLayout {
-  VerticalStack,
-  HorizontalStack,
-  Overlay,
-};
-
 template<typename T, typename KeyFn, typename Factory>
 class ForView {
 public:
@@ -80,7 +71,8 @@ public:
           float spacing = 0.f, Alignment alignment = Alignment::Start,
           ForLayout layout = ForLayout::VerticalStack)
       : state_(std::make_shared<State>(
-            std::move(items), std::move(keyFn), std::move(factory), spacing, alignment, layout)) {}
+            std::move(items), std::move(keyFn), std::move(factory),
+            detail::ForLayoutConfig{spacing, alignment, layout})) {}
 
   Size measure(MeasureContext& ctx, LayoutConstraints const& constraints,
                LayoutHints const&, TextSystem& textSystem) const {
@@ -88,18 +80,15 @@ public:
   }
 
   std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const {
-    Size const frameSize{};
-    auto group = std::make_unique<scenegraph::SceneNode>(
-        Rect{0.f, 0.f, detail::controlFiniteOrZero(frameSize.width),
-             detail::controlFiniteOrZero(frameSize.height)});
+    auto group = std::make_unique<scenegraph::SceneNode>(Rect{});
     scenegraph::LayoutFlow flow = scenegraph::LayoutFlow::VerticalStack;
-    if (state_->layout == ForLayout::Overlay) {
+    if (state_->layoutCfg.layout == ForLayout::Overlay) {
       flow = scenegraph::LayoutFlow::None;
-    } else if (state_->layout == ForLayout::HorizontalStack) {
+    } else if (state_->layoutCfg.layout == ForLayout::HorizontalStack) {
       flow = scenegraph::LayoutFlow::HorizontalStack;
     }
     group->setLayoutFlow(flow);
-    group->setLayoutSpacing(state_->spacing);
+    group->setLayoutSpacing(state_->layoutCfg.spacing);
 
     auto controlScope = std::make_shared<Reactive::Scope>();
     auto state = state_;
@@ -122,7 +111,7 @@ public:
       Reactive::Effect([state, rawGroup] {
         Items const& nextItems = state->items.get();
         Reactive::untrack([state, rawGroup, &nextItems] {
-          state->reconcile(*rawGroup, nextItems);
+          state->reconcile(rawGroup, nextItems);
         });
       });
     });
@@ -134,36 +123,22 @@ private:
   static constexpr bool kFactoryUsesIndex =
       std::is_invocable_v<Factory&, T const&, Reactive::Signal<std::size_t>>;
 
-  struct Row {
+  struct Row : detail::ForRowData {
     Key key;
     Reactive::Signal<std::size_t> index;
-    std::shared_ptr<Reactive::Scope> scope;
-    Element element;
-    Size cachedSize{};
-    LayoutConstraints cachedConstraints{};
-    LayoutHints cachedHints{};
-    bool hasCachedSize = false;
 
     Row(Key keyIn, Reactive::Signal<std::size_t> indexIn,
         std::shared_ptr<Reactive::Scope> scopeIn, Element elementIn)
-        : key(std::move(keyIn))
-        , index(std::move(indexIn))
-        , scope(std::move(scopeIn))
-        , element(std::move(elementIn)) {}
-
-    Row(Row&&) noexcept = default;
-    Row& operator=(Row&&) noexcept = default;
-    Row(Row const&) = delete;
-    Row& operator=(Row const&) = delete;
+        : detail::ForRowData(std::move(scopeIn), std::move(elementIn))
+        , key(std::move(keyIn))
+        , index(std::move(indexIn)) {}
   };
 
   struct State {
     Reactive::Signal<Items> items;
     KeyFn keyFn;
     Factory factory;
-    float spacing = 0.f;
-    Alignment alignment = Alignment::Start;
-    ForLayout layout = ForLayout::VerticalStack;
+    detail::ForLayoutConfig layoutCfg;
     EnvironmentBinding environment;
     TextSystem* textSystem = nullptr;
     LayoutConstraints constraints;
@@ -173,23 +148,19 @@ private:
     bool disposed = false;
 
     State(Reactive::Signal<Items> itemsIn, KeyFn keyFnIn, Factory factoryIn,
-          float spacingIn, Alignment alignmentIn, ForLayout layoutIn)
+          detail::ForLayoutConfig layoutCfgIn)
         : items(std::move(itemsIn))
         , keyFn(std::move(keyFnIn))
         , factory(std::move(factoryIn))
-        , spacing(spacingIn)
-        , alignment(alignmentIn)
-        , layout(layoutIn) {}
+        , layoutCfg(layoutCfgIn) {}
 
-    ~State() {
-      dispose();
-    }
+    ~State() { dispose(); }
 
     Size measure(MeasureContext& ctx, LayoutConstraints const& nextConstraints,
                  TextSystem& measureTextSystem) {
       ctx.advanceChildSlot();
       if (disposed) {
-        return clampSize({}, nextConstraints);
+        return detail::forClampSize({}, nextConstraints);
       }
       environment = ctx.environmentBinding();
       textSystem = &measureTextSystem;
@@ -197,13 +168,17 @@ private:
       if (auto key = detail::currentInteractionScopeKeyCopy()) {
         parentInteractionScopeKey = std::move(key);
       }
-      reconcileMeasuredRows(items.peek());
-      return measuredStackSize(nextConstraints);
+      reconcile(nullptr, items.peek());
+      std::vector<detail::ForRowData const*> rowPtrs;
+      rowPtrs.reserve(rows.size());
+      for (Row const& row : rows) {
+        rowPtrs.push_back(&row);
+      }
+      return detail::forMeasuredStackSize(rowPtrs, layoutCfg, nextConstraints);
     }
 
-    void configureMount(EnvironmentBinding environmentIn,
-                        TextSystem& textSystemIn, LayoutConstraints constraintsIn,
-                        Reactive::SmallFn<void()> requestRedrawIn,
+    void configureMount(EnvironmentBinding environmentIn, TextSystem& textSystemIn,
+                        LayoutConstraints constraintsIn, Reactive::SmallFn<void()> requestRedrawIn,
                         std::optional<ComponentKey> parentInteractionScopeKeyIn) {
       disposed = false;
       environment = std::move(environmentIn);
@@ -221,12 +196,17 @@ private:
       disposeRows(rows);
     }
 
-    void reconcile(scenegraph::SceneNode& group, Items const& nextItems) {
+    // Reconciles `rows` against `nextItems`. When `group` is non-null, also reconciles and
+    // lays out the retained scene-graph child nodes; when null, only measures rows.
+    void reconcile(scenegraph::SceneNode* group, Items const& nextItems) {
       if (disposed || !textSystem) {
         return;
       }
-      Size const oldSize = group.size();
-      std::vector<std::unique_ptr<scenegraph::SceneNode>> oldNodes = group.releaseChildren();
+      Size const oldSize = group ? group->size() : Size{};
+      std::vector<std::unique_ptr<scenegraph::SceneNode>> oldNodes;
+      if (group) {
+        oldNodes = group->releaseChildren();
+      }
       std::vector<Row> oldRows = std::move(rows);
       std::vector<bool> used(oldRows.size(), false);
       RowMatcher matcher{oldRows};
@@ -237,15 +217,17 @@ private:
       nextKeys.reserve(nextItems.size());
       matches.reserve(nextItems.size());
       nextRows.reserve(nextItems.size());
-      nextNodes.reserve(nextItems.size());
+      if (group) {
+        nextNodes.reserve(nextItems.size());
+      }
 
-      LayoutConstraints const childConstraints = rowConstraints(constraints);
-      LayoutHints const childHints = rowHints();
+      LayoutConstraints const childConstraints =
+          detail::forRowConstraints(constraints, layoutCfg.layout);
+      LayoutHints const childHints = detail::forRowHints(layoutCfg);
 
       try {
         for (std::size_t index = 0; index < nextItems.size(); ++index) {
-          T const& item = nextItems[index];
-          Key key = std::invoke(keyFn, item);
+          Key key = std::invoke(keyFn, nextItems[index]);
           std::optional<std::size_t> match = matcher.take(key);
           if (match) {
             used[*match] = true;
@@ -268,38 +250,48 @@ private:
                 row.hasCachedSize = false;
               }
             }
-            std::unique_ptr<scenegraph::SceneNode> node;
-            if (oldIndex < oldNodes.size()) {
-              node = std::move(oldNodes[oldIndex]);
-            }
-            if (node) {
-              if (indexChanged || !row.hasCachedSize ||
-                  !constraintsEqual(row.cachedConstraints, childConstraints) ||
-                  !hintsEqual(row.cachedHints, childHints) ||
-                  node->isSubtreeLayoutDirty()) {
-                relayoutMountedRow(row, *node, childConstraints, childHints);
+            if (group) {
+              std::unique_ptr<scenegraph::SceneNode> node;
+              if (oldIndex < oldNodes.size()) {
+                node = std::move(oldNodes[oldIndex]);
               }
-            } else {
-              ensureMeasured(row, environment, *textSystem,
-                             childConstraints, childHints);
-              node = mountRowNode(row, childHints);
               if (node) {
-                relayoutMountedRow(row, *node, childConstraints, childHints);
+                if (indexChanged || !row.hasCachedSize ||
+                    !detail::forConstraintsEqual(row.cachedConstraints, childConstraints) ||
+                    !detail::forHintsEqual(row.cachedHints, childHints) ||
+                    node->isSubtreeLayoutDirty()) {
+                  detail::forRelayoutMountedRow(row, *node, childConstraints, childHints);
+                }
+              } else {
+                detail::forEnsureMeasured(row, environment, *textSystem, childConstraints,
+                                          childHints, parentInteractionScopeKey);
+                node = detail::forMountRowNode(row, environment, *textSystem, constraints,
+                                               childHints, layoutCfg.layout, requestRedraw,
+                                               parentInteractionScopeKey);
+                if (node) {
+                  detail::forRelayoutMountedRow(row, *node, childConstraints, childHints);
+                }
               }
+              nextNodes.push_back(std::move(node));
+            } else {
+              detail::forEnsureMeasured(row, environment, *textSystem, childConstraints,
+                                        childHints, parentInteractionScopeKey);
             }
             nextRows.push_back(std::move(oldRows[oldIndex]));
-            nextNodes.push_back(std::move(node));
           } else {
-            Row row = createRow(item, index, std::move(nextKeys[index]), environment);
-            nextRows.push_back(std::move(row));
-            Row& mountedRow = nextRows.back();
-            ensureMeasured(mountedRow, environment, *textSystem,
-                           childConstraints, childHints);
-            auto node = mountRowNode(mountedRow, childHints);
-            if (node) {
-              relayoutMountedRow(mountedRow, *node, childConstraints, childHints);
+            nextRows.push_back(createRow(item, index, std::move(nextKeys[index])));
+            Row& newRow = nextRows.back();
+            detail::forEnsureMeasured(newRow, environment, *textSystem, childConstraints,
+                                      childHints, parentInteractionScopeKey);
+            if (group) {
+              auto node = detail::forMountRowNode(newRow, environment, *textSystem, constraints,
+                                                  childHints, layoutCfg.layout, requestRedraw,
+                                                  parentInteractionScopeKey);
+              if (node) {
+                detail::forRelayoutMountedRow(newRow, *node, childConstraints, childHints);
+              }
+              nextNodes.push_back(std::move(node));
             }
-            nextNodes.push_back(std::move(node));
           }
         }
 
@@ -309,7 +301,9 @@ private:
           }
         }
 
-        group.replaceChildren(std::move(nextNodes));
+        if (group) {
+          group->replaceChildren(std::move(nextNodes));
+        }
         rows = std::move(nextRows);
       } catch (...) {
         disposeRows(nextRows);
@@ -317,79 +311,13 @@ private:
         rows.clear();
         throw;
       }
-      applyGroupLayout(group, Size{});
-      detail::controlPropagateLayoutChange(group, oldSize);
-      if (requestRedraw) {
-        requestRedraw();
-      }
-    }
 
-    void reconcileMeasuredRows(Items const& nextItems) {
-      if (!textSystem) {
-        return;
-      }
-      std::vector<Row> oldRows = std::move(rows);
-      std::vector<bool> used(oldRows.size(), false);
-      RowMatcher matcher{oldRows};
-      std::vector<Key> nextKeys;
-      std::vector<std::optional<std::size_t>> matches;
-      std::vector<Row> nextRows;
-      nextKeys.reserve(nextItems.size());
-      matches.reserve(nextItems.size());
-      nextRows.reserve(nextItems.size());
-
-      LayoutConstraints const childConstraints = rowConstraints(constraints);
-      LayoutHints const childHints = rowHints();
-
-      try {
-        for (std::size_t index = 0; index < nextItems.size(); ++index) {
-          T const& item = nextItems[index];
-          Key key = std::invoke(keyFn, item);
-          std::optional<std::size_t> match = matcher.take(key);
-          if (match) {
-            used[*match] = true;
-          }
-          matches.push_back(match);
-          nextKeys.push_back(std::move(key));
+      if (group) {
+        detail::forApplyGroupLayout(*group, layoutCfg);
+        detail::controlPropagateLayoutChange(*group, oldSize);
+        if (requestRedraw) {
+          requestRedraw();
         }
-
-        for (std::size_t index = 0; index < nextItems.size(); ++index) {
-          T const& item = nextItems[index];
-          std::optional<std::size_t> match = matches[index];
-          if (match) {
-            std::size_t const oldIndex = *match;
-            Row& row = oldRows[oldIndex];
-            if constexpr (kFactoryUsesIndex) {
-              bool const indexChanged = row.index.peek() != index;
-              row.index.set(index);
-              if (indexChanged) {
-                row.hasCachedSize = false;
-              }
-            }
-            ensureMeasured(row, environment, *textSystem,
-                           childConstraints, childHints);
-            nextRows.push_back(std::move(oldRows[oldIndex]));
-          } else {
-            Row row = createRow(item, index, std::move(nextKeys[index]), environment);
-            nextRows.push_back(std::move(row));
-            Row& measuredRow = nextRows.back();
-            ensureMeasured(measuredRow, environment, *textSystem,
-                           childConstraints, childHints);
-          }
-        }
-
-        for (std::size_t i = 0; i < oldRows.size(); ++i) {
-          if (!used[i] && oldRows[i].scope) {
-            oldRows[i].scope->dispose();
-          }
-        }
-
-        rows = std::move(nextRows);
-      } catch (...) {
-        disposeRows(nextRows);
-        disposeRows(oldRows);
-        rows.clear();
-        throw;
       }
     }
 
@@ -398,27 +326,16 @@ private:
         return;
       }
       constraints = nextConstraints;
-      LayoutConstraints const childConstraints = rowConstraints(nextConstraints);
-      LayoutHints const childHints = rowHints();
+      LayoutConstraints const childConstraints =
+          detail::forRowConstraints(nextConstraints, layoutCfg.layout);
+      LayoutHints const childHints = detail::forRowHints(layoutCfg);
       auto children = group.children();
       for (std::size_t i = 0; i < rows.size(); ++i) {
-        Row& row = rows[i];
-        scenegraph::SceneNode* child = i < children.size() ? children[i].get() : nullptr;
-        if (child) {
-          relayoutMountedRow(row, *child, childConstraints, childHints);
+        if (i < children.size() && children[i]) {
+          detail::forRelayoutMountedRow(rows[i], *children[i], childConstraints, childHints);
         }
       }
-      applyGroupLayout(group, Size{});
-    }
-
-    void applyGroupLayout(scenegraph::SceneNode& group, Size frameSize) const {
-      if (layout == ForLayout::Overlay) {
-        detail::controlLayoutOverlay(group, frameSize);
-      } else if (layout == ForLayout::HorizontalStack) {
-        detail::controlLayoutHorizontal(group, frameSize, spacing);
-      } else {
-        detail::controlLayoutVertical(group, frameSize, spacing);
-      }
+      detail::forApplyGroupLayout(group, layoutCfg);
     }
 
     static void disposeRows(std::vector<Row>& rowsToDispose) {
@@ -430,8 +347,7 @@ private:
       rowsToDispose.clear();
     }
 
-    Row createRow(T const& item, std::size_t index, Key key,
-                  EnvironmentBinding const& rowEnvironment) {
+    Row createRow(T const& item, std::size_t index, Key key) {
       return Reactive::untrack([&] {
         auto rowScope = std::make_shared<Reactive::Scope>();
         Reactive::Signal<std::size_t> indexSignal = Reactive::Signal<std::size_t>::empty();
@@ -442,9 +358,10 @@ private:
         }
 
         Element element = Reactive::withOwner(*rowScope, [&] {
-          MeasureContext factoryMeasureContext{*textSystem, rowEnvironment};
+          MeasureContext factoryMeasureContext{*textSystem, environment};
           MountContext factoryMountContext{*rowScope, *textSystem, factoryMeasureContext,
-                                           constraints, rowHints(), requestRedraw, rowEnvironment};
+                                           constraints, detail::forRowHints(layoutCfg),
+                                           requestRedraw, environment};
           detail::CurrentMountContextScope const currentMountContext{factoryMountContext};
           detail::ScopedInteractionScopeKey const parentScope{parentInteractionScopeKey};
           detail::HookInteractionSignalScope const rowInteractionScope{*rowScope};
@@ -462,21 +379,14 @@ private:
       struct KeyRef {
         Key const* key = nullptr;
       };
-
       struct KeyRefHash {
-        std::size_t operator()(KeyRef ref) const {
-          return std::hash<Key>{}(*ref.key);
-        }
+        std::size_t operator()(KeyRef ref) const { return std::hash<Key>{}(*ref.key); }
       };
-
       struct KeyRefEqual {
-        bool operator()(KeyRef lhs, KeyRef rhs) const {
-          return *lhs.key == *rhs.key;
-        }
+        bool operator()(KeyRef lhs, KeyRef rhs) const { return *lhs.key == *rhs.key; }
       };
 
       static constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
-
       struct Bucket {
         std::size_t head = kNoIndex;
         std::size_t tail = kNoIndex;
@@ -510,127 +420,6 @@ private:
       std::vector<std::size_t> nextInChain;
       std::unordered_map<KeyRef, Bucket, KeyRefHash, KeyRefEqual> index;
     };
-
-    std::unique_ptr<scenegraph::SceneNode> mountRowNode(Row& row,
-                                                       LayoutHints const& childHints) {
-      if (!textSystem) {
-        return nullptr;
-      }
-      if (!row.hasCachedSize) {
-        ensureMeasured(row, environment, *textSystem,
-                       rowConstraints(constraints), childHints);
-      }
-      detail::ScopedInteractionScopeKey const parentScope{parentInteractionScopeKey};
-      return detail::controlMountElement(
-          row.element, *row.scope, environment, *textSystem,
-          detail::controlFixedConstraints(row.cachedSize), childHints, requestRedraw);
-    }
-
-    static void relayoutMountedRow(Row& row, scenegraph::SceneNode& node,
-                                   LayoutConstraints const& childConstraints,
-                                   LayoutHints const& childHints) {
-      (void)node.relayout(childConstraints);
-      row.cachedSize = node.size();
-      row.cachedConstraints = childConstraints;
-      row.cachedHints = childHints;
-      row.hasCachedSize = true;
-    }
-
-    void ensureMeasured(Row& row, EnvironmentBinding const& measureEnvironment,
-                        TextSystem& measureTextSystem,
-                        LayoutConstraints const& childConstraints,
-                        LayoutHints const& childHints) {
-      if (row.hasCachedSize &&
-          constraintsEqual(row.cachedConstraints, childConstraints) &&
-          hintsEqual(row.cachedHints, childHints)) {
-        return;
-      }
-      detail::ScopedInteractionScopeKey const parentScope{parentInteractionScopeKey};
-      detail::HookInteractionSignalScope const rowInteractionScope{*row.scope};
-      row.cachedSize = detail::controlMeasureElement(
-          row.element, measureEnvironment, measureTextSystem,
-          childConstraints, childHints);
-      row.cachedConstraints = childConstraints;
-      row.cachedHints = childHints;
-      row.hasCachedSize = true;
-    }
-
-    Size measuredStackSize(LayoutConstraints const& outerConstraints) const {
-      if (layout == ForLayout::Overlay) {
-        Size size{};
-        for (Row const& row : rows) {
-          float x = 0.f;
-          float y = 0.f;
-          if (detail::ElementModifiers const* mods = row.element.modifiers()) {
-            x = mods->positionX.evaluate();
-            y = mods->positionY.evaluate();
-          }
-          size.width = std::max(size.width, x + row.cachedSize.width);
-          size.height = std::max(size.height, y + row.cachedSize.height);
-        }
-        return clampSize(size, outerConstraints);
-      }
-      if (layout == ForLayout::HorizontalStack) {
-        Size size{};
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-          size.width += rows[i].cachedSize.width;
-          size.height = std::max(size.height, rows[i].cachedSize.height);
-          if (i + 1 < rows.size()) {
-            size.width += spacing;
-          }
-        }
-        return clampSize(size, outerConstraints);
-      }
-      Size size{};
-      for (std::size_t i = 0; i < rows.size(); ++i) {
-        size.width = std::max(size.width, rows[i].cachedSize.width);
-        size.height += rows[i].cachedSize.height;
-        if (i + 1 < rows.size()) {
-          size.height += spacing;
-        }
-      }
-      return clampSize(size, outerConstraints);
-    }
-
-    LayoutConstraints rowConstraints(LayoutConstraints rowConstraintsIn) const {
-      rowConstraintsIn.minWidth = 0.f;
-      rowConstraintsIn.minHeight = 0.f;
-      rowConstraintsIn.maxHeight = std::numeric_limits<float>::infinity();
-      return rowConstraintsIn;
-    }
-
-    LayoutHints rowHints() const {
-      LayoutHints childHints{};
-      childHints.vStackCrossAlign = alignment;
-      return childHints;
-    }
-
-    static Size clampSize(Size size, LayoutConstraints const& outerConstraints) {
-      size.width = std::max(size.width, outerConstraints.minWidth);
-      size.height = std::max(size.height, outerConstraints.minHeight);
-      if (std::isfinite(outerConstraints.maxWidth)) {
-        size.width = std::min(size.width, outerConstraints.maxWidth);
-      }
-      if (std::isfinite(outerConstraints.maxHeight)) {
-        size.height = std::min(size.height, outerConstraints.maxHeight);
-      }
-      return size;
-    }
-
-    static bool constraintsEqual(LayoutConstraints const& lhs,
-                                 LayoutConstraints const& rhs) {
-      return lhs.maxWidth == rhs.maxWidth &&
-             lhs.maxHeight == rhs.maxHeight &&
-             lhs.minWidth == rhs.minWidth &&
-             lhs.minHeight == rhs.minHeight;
-    }
-
-    static bool hintsEqual(LayoutHints const& lhs, LayoutHints const& rhs) {
-      return lhs.hStackCrossAlign == rhs.hStackCrossAlign &&
-             lhs.vStackCrossAlign == rhs.vStackCrossAlign &&
-             lhs.zStackHorizontalAlign == rhs.zStackHorizontalAlign &&
-             lhs.zStackVerticalAlign == rhs.zStackVerticalAlign;
-    }
   };
 
   std::shared_ptr<State> state_;

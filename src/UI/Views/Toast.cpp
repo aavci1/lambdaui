@@ -1,5 +1,7 @@
 #include <Lambda/UI/Views/Toast.hpp>
 
+#include <Lambda/UI/Application.hpp>
+#include <Lambda/UI/EventQueue.hpp>
 #include <Lambda/UI/Window.hpp>
 #include <Lambda/UI/Detail/Runtime.hpp>
 #include <Lambda/UI/Overlay.hpp>
@@ -11,6 +13,7 @@
 #include <Lambda/UI/Views/VStack.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <unordered_map>
 
@@ -22,6 +25,9 @@ struct ToastRegistry {
   std::uint64_t nextToastId = 1;
   std::unordered_map<std::uint64_t, OverlayId> overlays;
   std::unordered_map<std::uint64_t, ToastPlacement> placements;
+  std::unordered_map<std::uint64_t, std::uint64_t> timerByToast;
+  std::unordered_map<std::uint64_t, std::uint64_t> toastByTimer;
+  EventSubscription timerSubscription;
 };
 
 IconName iconForTone(ToastTone tone) {
@@ -223,13 +229,34 @@ Element ToastOverlay::body() const {
   };
 }
 
-std::tuple<Reactive::SmallFn<std::uint64_t(Toast)>, Reactive::SmallFn<void(std::uint64_t)>, Reactive::SmallFn<void()>, bool>
+std::tuple<Reactive::SmallFn<std::uint64_t(Toast)>, Reactive::SmallFn<void(std::uint64_t)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>>
 useToast() {
   Runtime* runtime = Runtime::current();
   Window* window = runtime ? &runtime->window() : nullptr;
   auto registry = std::make_shared<ToastRegistry>();
+  Reactive::Signal<bool> hasVisibleToasts{false};
 
-  auto dismiss = [registry, window](std::uint64_t toastId) {
+  auto cancelToastTimer = [registry](std::uint64_t toastId) {
+    auto it = registry->timerByToast.find(toastId);
+    if (it == registry->timerByToast.end()) {
+      return;
+    }
+    std::uint64_t const timerId = it->second;
+    registry->timerByToast.erase(it);
+    registry->toastByTimer.erase(timerId);
+    if (Application::hasInstance()) {
+      Application::instance().cancelTimer(timerId);
+    }
+  };
+
+  auto syncVisible = [registry, hasVisibleToasts] {
+    if (!hasVisibleToasts.disposed()) {
+      hasVisibleToasts.set(!registry->overlays.empty());
+    }
+  };
+
+  auto dismiss = [registry, window, cancelToastTimer, syncVisible](std::uint64_t toastId) {
+    cancelToastTimer(toastId);
     auto it = registry->overlays.find(toastId);
     if (it == registry->overlays.end() || !window) {
       return;
@@ -237,11 +264,23 @@ useToast() {
     OverlayId overlay = it->second;
     registry->overlays.erase(it);
     registry->placements.erase(toastId);
+    syncVisible();
     window->removeOverlay(overlay);
   };
 
-  Reactive::onCleanup([registry, window] {
+  auto clear = [registry, window, syncVisible] {
+    if (Application::hasInstance()) {
+      for (auto const& [toastId, timerId] : registry->timerByToast) {
+        (void)toastId;
+        Application::instance().cancelTimer(timerId);
+      }
+    }
+    registry->timerByToast.clear();
+    registry->toastByTimer.clear();
     if (!window) {
+      registry->overlays.clear();
+      registry->placements.clear();
+      syncVisible();
       return;
     }
     std::vector<OverlayId> overlays;
@@ -252,29 +291,29 @@ useToast() {
     }
     registry->overlays.clear();
     registry->placements.clear();
-    for (OverlayId overlay : overlays) {
-      window->removeOverlay(overlay);
-    }
-  });
-
-  auto clear = [registry, window] {
-    if (!window) {
-      return;
-    }
-    std::vector<OverlayId> overlays;
-    overlays.reserve(registry->overlays.size());
-    for (auto const& [toastId, overlay] : registry->overlays) {
-      (void)toastId;
-      overlays.push_back(overlay);
-    }
-    registry->overlays.clear();
-    registry->placements.clear();
+    syncVisible();
     for (OverlayId overlay : overlays) {
       window->removeOverlay(overlay);
     }
   };
 
-  auto show = [registry, window, dismiss](Toast toast) mutable -> std::uint64_t {
+  if (Application::hasInstance()) {
+    registry->timerSubscription = Application::instance().eventQueue().on<TimerEvent>(
+        [registry, dismiss](TimerEvent const& event) {
+          auto it = registry->toastByTimer.find(event.timerId);
+          if (it != registry->toastByTimer.end()) {
+            std::uint64_t const toastId = it->second;
+            dismiss(toastId);
+          }
+        });
+  }
+
+  Reactive::onCleanup([clear, registry] {
+    registry->timerSubscription.reset();
+    clear();
+  });
+
+  auto show = [registry, window, dismiss, cancelToastTimer, syncVisible](Toast toast) mutable -> std::uint64_t {
     if (!window) {
       return 0;
     }
@@ -287,9 +326,12 @@ useToast() {
       }
     }
     OverlayConfig config = overlayConfigForToast(toast, *window, stackIndex);
-    config.onDismiss = [registry, id = toast.id, onDismiss = toast.onDismiss] {
+    config.onDismiss = [registry, id = toast.id, onDismiss = toast.onDismiss,
+                        cancelToastTimer, syncVisible] {
+      cancelToastTimer(id);
       registry->overlays.erase(id);
       registry->placements.erase(id);
+      syncVisible();
       if (onDismiss) {
         onDismiss();
       }
@@ -300,10 +342,19 @@ useToast() {
     );
     registry->overlays[toast.id] = overlay;
     registry->placements[toast.id] = toast.placement;
+    if (toast.autoDismissMs > 0 && Application::hasInstance()) {
+      std::uint64_t const timerId = Application::instance().scheduleRepeatingTimer(
+          std::chrono::milliseconds(toast.autoDismissMs), window->handle());
+      if (timerId != 0) {
+        registry->timerByToast[toast.id] = timerId;
+        registry->toastByTimer[timerId] = toast.id;
+      }
+    }
+    syncVisible();
     return toast.id;
   };
 
-  return {std::move(show), std::move(dismiss), std::move(clear), !registry->overlays.empty()};
+  return {std::move(show), std::move(dismiss), std::move(clear), hasVisibleToasts};
 }
 
 } // namespace lambdaui

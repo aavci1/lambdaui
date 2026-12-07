@@ -19,6 +19,8 @@
 #include <Lambda/UI/EnvironmentKeys.hpp>
 #include <Lambda/UI/Theme.hpp>
 
+#include "UI/ViewLayout/OverlayLayout.hpp"
+
 #include <memory>
 #include <utility>
 #include <algorithm>
@@ -54,32 +56,6 @@ void validateWindowBackground(WindowBackground const& background, PlatformWindow
   if (background.kind == WindowBackgroundKind::Glass && !capabilities.supportsWindowGlass) {
     logUnsupportedWindowConfigOnce("background");
   }
-}
-
-Rect windowRectForNode(scenegraph::SceneNode const& node) {
-  Point origin{};
-  scenegraph::SceneNode const* current = &node;
-  while (current) {
-    origin.x += current->position().x;
-    origin.y += current->position().y;
-    current = current->parent();
-  }
-  Size const size = node.size();
-  return Rect{origin.x, origin.y, std::max(0.f, size.width), std::max(0.f, size.height)};
-}
-
-Rect adjustedPopoverAnchor(Popover const& popover, Rect anchor) {
-  if (popover.anchorMaxHeight && anchor.height > *popover.anchorMaxHeight) {
-    anchor.height = *popover.anchorMaxHeight;
-  }
-  EdgeInsets const outsets = popover.anchorOutsets;
-  anchor.x -= outsets.left;
-  anchor.y -= outsets.top;
-  anchor.width += outsets.left + outsets.right;
-  anchor.height += outsets.top + outsets.bottom;
-  anchor.width = std::max(0.f, anchor.width);
-  anchor.height = std::max(0.f, anchor.height);
-  return anchor;
 }
 
 } // namespace
@@ -179,23 +155,8 @@ std::optional<Rect> Window::Impl::trackedPopoverAnchor(Window& window,
   if (!window.hasSceneGraph()) {
     return std::nullopt;
   }
-  if (entry.anchorTrackComponentKey && !entry.anchorTrackComponentKey->empty()) {
-    auto const [node, interaction] =
-        scenegraph::findInteractionByKey(window.sceneGraph(), *entry.anchorTrackComponentKey);
-    (void)interaction;
-    if (node) {
-      return windowRectForNode(*node);
-    }
-  }
-  if (entry.anchorTrackLeafKey && !entry.anchorTrackLeafKey->empty()) {
-    auto const [node, interaction] =
-        scenegraph::findInteractionByKey(window.sceneGraph(), *entry.anchorTrackLeafKey);
-    (void)interaction;
-    if (node) {
-      return windowRectForNode(*node);
-    }
-  }
-  return std::nullopt;
+  return layout::findTrackedAnchorRect(window.sceneGraph(), entry.anchorTrackComponentKey,
+                                       entry.anchorTrackLeafKey);
 }
 
 void Window::Impl::updateNativePopoverAnchors(Window& window) {
@@ -207,7 +168,8 @@ void Window::Impl::updateNativePopoverAnchors(Window& window) {
     if (!tracked) {
       continue;
     }
-    Rect const adjusted = adjustedPopoverAnchor(entry.popover, *tracked);
+    Rect const adjusted = layout::adjustAnchorRect(
+        *tracked, entry.popover.anchorMaxHeight, entry.popover.anchorOutsets);
     if (adjusted == entry.anchor) {
       continue;
     }
@@ -322,7 +284,8 @@ bool Window::showPopupMenu(PopupMenu menu, Rect anchor, std::uint32_t platformSe
 PopoverSurfaceId Window::showPopover(Popover popover, Rect anchor, std::uint32_t platformSerial,
                                      std::optional<ComponentKey> anchorTrackComponentKey,
                                      std::optional<ComponentKey> anchorTrackLeafKey) {
-  Rect const adjustedAnchor = adjustedPopoverAnchor(popover, anchor);
+  Rect const adjustedAnchor =
+      layout::adjustAnchorRect(anchor, popover.anchorMaxHeight, popover.anchorOutsets);
   PopoverSurfaceId const id = d->platform_->showPopover(popover, adjustedAnchor, platformSerial);
   if (id.isValid() && (anchorTrackComponentKey.has_value() || anchorTrackLeafKey.has_value())) {
     d->nativePopovers_.push_back(Window::Impl::NativePopoverEntry{
