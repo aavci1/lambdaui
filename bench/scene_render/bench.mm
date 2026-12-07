@@ -172,5 +172,36 @@ int main() {
     std::printf("S4_mutating_20pct_500cards: %.1f us/frame\n", us);
   }
 
+  // S5: Cold glyph atlas upload (fresh canvas uploading ~280 unique glyphs across 3 font sizes)
+  {
+    std::string const alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}|;:',.<>?/~`";
+    std::vector<std::shared_ptr<TextLayout const>> layouts;
+    for (float sz : {11.f, 14.f, 20.f}) {
+      Font font{};
+      font.family = ".AppleSystemUIFont";
+      font.size = sz;
+      font.weight = 400.f;
+      layouts.push_back(ts.layout(alphabet, font, Colors::white, 0.f, {}));
+    }
+    constexpr int kIters = 15;
+    double totalUs = 0.0;
+    for (int iter = 0; iter < kIters; ++iter) {
+      HeadlessTarget fresh{ts, 1280, 200, 2.f};
+      auto const t0 = std::chrono::steady_clock::now();
+      fresh.canvas->beginFrame();
+      fresh.canvas->clear(Colors::black);
+      float y = 10.f;
+      for (auto const& layout : layouts) {
+        fresh.canvas->drawTextLayout(*layout, lambdaui::Point{10.f, y});
+        y += 40.f;
+      }
+      fresh.canvas->present();
+      auto const t1 = std::chrono::steady_clock::now();
+      totalUs += std::chrono::duration_cast<std::chrono::duration<double, std::micro>>(t1 - t0).count();
+    }
+    std::printf("S5_glyph_cold_upload_280glyphs: %.1f us/run\n", totalUs / kIters);
+  }
+
   return 0;
 }

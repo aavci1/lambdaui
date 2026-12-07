@@ -287,5 +287,31 @@ int main() {
               << ", L4 hits " << stats.l4_boxLayout.hits << "\n";
   }
 
+  // B11: boxed plain-text overload (e.g. centered button/badge label).
+  {
+    BenchTextSystem sys;
+    TextLayoutOptions boxedOpt = opt;
+    boxedOpt.wrapping = TextWrapping::NoWrap;
+    boxedOpt.horizontalAlignment = HorizontalAlignment::Center;
+    boxedOpt.verticalAlignment = VerticalAlignment::Center;
+    Rect const box = Rect::sharp(0.f, 0.f, 160.f, 32.f);
+    TextSystem& boxedSystem = sys;
+    std::string const label = "Save Changes";
+    auto const warm = boxedSystem.layout(std::string_view(label), f, Colors::black, box, boxedOpt);
+
+    constexpr int N = 2000;
+    bool pointerReuse = true;
+    auto const t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < N; ++i) {
+      auto const next = boxedSystem.layout(std::string_view(label), f, Colors::black, box, boxedOpt);
+      pointerReuse = pointerReuse && next.get() == warm.get();
+    }
+    double const tPer = secondsSince(t0) / N;
+    TextCacheStats const stats = sys.stats();
+    std::cout << "B11 T_boxed_plain_warm (centered label): " << (tPer * 1e6)
+              << " us, pointer_reuse " << (pointerReuse ? "yes" : "no")
+              << ", L4 hits " << stats.l4_boxLayout.hits << "\n";
+  }
+
   return 0;
 }
