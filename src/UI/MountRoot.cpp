@@ -73,7 +73,7 @@ void MountRoot::mount(scenegraph::SceneGraph& sceneGraph) {
 void MountRoot::unmount(scenegraph::SceneGraph& sceneGraph) {
   rootScope_.dispose();
   sceneGraph.releaseRoot();
-  layoutDebugAttachSceneGraph(&sceneGraph);
+  layoutDebugAttachSceneGraph(nullptr);
   rootScope_ = Reactive::Scope{};
   mounted_ = false;
 }

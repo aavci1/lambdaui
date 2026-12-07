@@ -1912,3 +1912,47 @@ TEST_CASE("window background follows theme unless overridden") {
   harness.window.setTheme(lambdaui::Theme::light());
   checkSameColor(solidWindowBackground(harness.window), custom);
 }
+
+TEST_CASE("pointerUp without a matching pointerDown does not trigger onTap") {
+  struct TapProbeRoot {
+    int* taps = nullptr;
+    lambdaui::Element body() const {
+      return lambdaui::Element{lambdaui::Rectangle{}}
+          .size(80.f, 40.f)
+          .onTap([taps = taps](lambdaui::MouseButton) { ++(*taps); });
+    }
+  };
+
+  int taps = 0;
+  RuntimeHarness harness;
+  harness.setRoot(TapProbeRoot{&taps});
+
+  harness.pointerUp({20.f, 20.f});
+  CHECK(taps == 0);
+
+  harness.pointerDown({20.f, 20.f});
+  harness.pointerUp({20.f, 20.f});
+  CHECK(taps == 1);
+}
+
+TEST_CASE("modal overlay with zero focusable controls traps Tab focus") {
+  struct FocusableBackgroundRoot {
+    lambdaui::Element body() const {
+      return lambdaui::Element{lambdaui::Rectangle{}}
+          .size(80.f, 40.f)
+          .focusable(true);
+    }
+  };
+
+  RuntimeHarness harness;
+  harness.setRoot(FocusableBackgroundRoot{});
+
+  lambdaui::OverlayConfig config{};
+  config.modal = true;
+  harness.window.overlayManager().push(
+      lambdaui::Element{lambdaui::Rectangle{}}.size(40.f, 20.f),
+      std::move(config), &harness.runtime);
+
+  harness.keyDown(lambdaui::keys::Tab);
+  CHECK_FALSE(harness.runtime.focusTargetKey().has_value());
+}

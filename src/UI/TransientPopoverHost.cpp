@@ -163,19 +163,39 @@ void TransientPopoverHost::keyDown(KeyCode key, Modifiers modifiers) {
     }
     return;
   }
+  if (d->input.focusTarget) {
+    detail::SingleGraphInputHost host{d->sceneGraph};
+    if (!host.resolveLiveTarget(d->input.focusTarget->id)) {
+      d->input.setFocus(std::nullopt, true);
+    }
+  }
   d->input.keyDown(key, modifiers);
 }
 
 void TransientPopoverHost::keyUp(KeyCode key, Modifiers modifiers) {
-  if (d) {
-    d->input.keyUp(key, modifiers);
+  if (!d) {
+    return;
   }
+  if (d->input.focusTarget) {
+    detail::SingleGraphInputHost host{d->sceneGraph};
+    if (!host.resolveLiveTarget(d->input.focusTarget->id)) {
+      d->input.setFocus(std::nullopt, true);
+    }
+  }
+  d->input.keyUp(key, modifiers);
 }
 
 void TransientPopoverHost::textInput(std::string const& text) {
-  if (d) {
-    d->input.textInput(text);
+  if (!d) {
+    return;
   }
+  if (d->input.focusTarget) {
+    detail::SingleGraphInputHost host{d->sceneGraph};
+    if (!host.resolveLiveTarget(d->input.focusTarget->id)) {
+      d->input.setFocus(std::nullopt, true);
+    }
+  }
+  d->input.textInput(text);
 }
 
 void TransientPopoverHost::notifyDismissed() {

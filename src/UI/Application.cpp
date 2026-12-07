@@ -525,17 +525,29 @@ bool Application::dispatchCommand(std::string const& name) {
   auto menuHandler = d->menuHandlers_.find(name);
   if (menuHandler != d->menuHandlers_.end()) {
     auto enabled = d->menuEnabled_.find(name);
-    if (enabled != d->menuEnabled_.end() && enabled->second && !enabled->second()) {
-      return false;
+    if (enabled != d->menuEnabled_.end() && enabled->second) {
+      auto isEnabled = enabled->second;
+      if (!isEnabled()) {
+        return false;
+      }
     }
     if (menuHandler->second) {
-      menuHandler->second();
+      auto handler = menuHandler->second;
+      handler();
       return true;
     }
     return false;
   }
+  std::vector<unsigned int> handles;
+  handles.reserve(d->windows_.size());
   for (auto it = d->windows_.rbegin(); it != d->windows_.rend(); ++it) {
-    if (*it && (*it)->dispatchCommand(name)) {
+    if (*it) {
+      handles.push_back((*it)->handle());
+    }
+  }
+  for (unsigned int const handle : handles) {
+    auto wit = d->byHandle_.find(handle);
+    if (wit != d->byHandle_.end() && wit->second && wit->second->dispatchCommand(name)) {
       return true;
     }
   }
@@ -691,7 +703,8 @@ void Application::requestWindowRedraw(unsigned int handle) {
 
 void Application::processFrameCallbacks() {
   debug::perf::ScopedTimer perfTimer(debug::perf::TimedMetric::ProcessReactiveUpdates);
-  for (auto& e : d->nextFrame_) {
+  auto snapshot = d->nextFrame_;
+  for (auto& e : snapshot) {
     if (e.callback) {
       e.callback();
     }
@@ -907,9 +920,19 @@ int Application::exec() {
         return;
       }
 
-      for (auto& w : d->windows_) {
-        if (w) {
-          eventPump(*w).processEvents();
+      {
+        std::vector<unsigned int> handles;
+        handles.reserve(d->windows_.size());
+        for (auto& w : d->windows_) {
+          if (w) {
+            handles.push_back(w->handle());
+          }
+        }
+        for (unsigned int const handle : handles) {
+          auto wit = d->byHandle_.find(handle);
+          if (wit != d->byHandle_.end() && wit->second) {
+            eventPump(*wit->second).processEvents();
+          }
         }
       }
       d->eventQueue_.dispatch();

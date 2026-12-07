@@ -201,7 +201,7 @@ std::vector<InputHitTarget> focusableTargets(Window& window) {
   for (auto it = overlays.rbegin(); it != overlays.rend(); ++it) {
     if (*it) {
       appendFocusableTargets((*it)->sceneGraph, (*it)->id, targets);
-      if ((*it)->config.modal && !targets.empty()) {
+      if ((*it)->config.modal) {
         return targets;
       }
     }
@@ -426,6 +426,10 @@ std::optional<ComponentKey> Runtime::focusTargetKey() const noexcept {
 
 Window& Runtime::window() noexcept { return d->window; }
 Window const& Runtime::window() const noexcept { return d->window; }
+bool Runtime::wantsTextInput() const noexcept {
+  return d && d->input.focusTarget && static_cast<bool>(d->input.focusTarget->onTextInput);
+}
+
 Runtime* Runtime::current() noexcept { return current_; }
 
 bool Runtime::requestFocus(ComponentKey const& key) {

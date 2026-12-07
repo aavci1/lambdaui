@@ -225,6 +225,7 @@ private:
           detail::forRowConstraints(constraints, layoutCfg.layout);
       LayoutHints const childHints = detail::forRowHints(layoutCfg);
 
+      std::vector<std::size_t> deferredIndexUpdates;
       try {
         for (std::size_t index = 0; index < nextItems.size(); ++index) {
           Key key = std::invoke(keyFn, nextItems[index]);
@@ -245,9 +246,9 @@ private:
             bool indexChanged = false;
             if constexpr (kFactoryUsesIndex) {
               indexChanged = row.index.peek() != index;
-              row.index.set(index);
               if (indexChanged) {
                 row.hasCachedSize = false;
+                deferredIndexUpdates.push_back(index);
               }
             }
             if (group) {
@@ -256,10 +257,11 @@ private:
                 node = std::move(oldNodes[oldIndex]);
               }
               if (node) {
-                if (indexChanged || !row.hasCachedSize ||
-                    !detail::forConstraintsEqual(row.cachedConstraints, childConstraints) ||
-                    !detail::forHintsEqual(row.cachedHints, childHints) ||
-                    node->isSubtreeLayoutDirty()) {
+                if (!indexChanged &&
+                    (!row.hasCachedSize ||
+                     !detail::forConstraintsEqual(row.cachedConstraints, childConstraints) ||
+                     !detail::forHintsEqual(row.cachedHints, childHints) ||
+                     node->isSubtreeLayoutDirty())) {
                   detail::forRelayoutMountedRow(row, *node, childConstraints, childHints);
                 }
               } else {
@@ -310,6 +312,35 @@ private:
         disposeRows(oldRows);
         rows.clear();
         throw;
+      }
+
+      // Update row index signals after children and `rows` are committed so effects see attached nodes.
+      if constexpr (kFactoryUsesIndex) {
+        if (!deferredIndexUpdates.empty()) {
+          {
+            Reactive::detail::BatchGuard batch;
+            for (std::size_t const idx : deferredIndexUpdates) {
+              if (idx < rows.size()) {
+                rows[idx].index.set(idx);
+              }
+            }
+          }
+          if (group) {
+            auto children = group->children();
+            for (std::size_t const idx : deferredIndexUpdates) {
+              if (idx < rows.size() && idx < children.size() && children[idx]) {
+                detail::forRelayoutMountedRow(rows[idx], *children[idx], childConstraints, childHints);
+              }
+            }
+          } else {
+            for (std::size_t const idx : deferredIndexUpdates) {
+              if (idx < rows.size()) {
+                detail::forEnsureMeasured(rows[idx], environment, *textSystem, childConstraints,
+                                          childHints, parentInteractionScopeKey);
+              }
+            }
+          }
+        }
       }
 
       if (group) {

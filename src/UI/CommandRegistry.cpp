@@ -130,7 +130,8 @@ bool CommandRegistry::dispatchShortcut(ComponentKey const& focusedKey, KeyCode k
         if (claim.isEnabled && !claim.isEnabled()) {
           return true;
         }
-        claim.trigger();
+        auto trigger = claim.trigger;
+        trigger();
         return true;
       }
     }
@@ -156,7 +157,8 @@ bool CommandRegistry::dispatchShortcut(ComponentKey const& focusedKey, KeyCode k
     if (handler.isEnabled && !handler.isEnabled()) {
       return true;
     }
-    handler.trigger();
+    auto trigger = handler.trigger;
+    trigger();
     return true;
   }
 
@@ -175,7 +177,8 @@ bool CommandRegistry::dispatchCommand(ComponentKey const& focusedKey, std::strin
 
   if (CommandHandler const* claim = findViewHandler(focusedKey, commandId)) {
     if (enabled(*claim)) {
-      claim->trigger();
+      auto trigger = claim->trigger;
+      trigger();
       return true;
     }
     return false;
@@ -183,7 +186,8 @@ bool CommandRegistry::dispatchCommand(ComponentKey const& focusedKey, std::strin
 
   if (CommandHandler const* win = findWindowHandler(commandId)) {
     if (enabled(*win)) {
-      win->trigger();
+      auto trigger = win->trigger;
+      trigger();
       return true;
     }
   }

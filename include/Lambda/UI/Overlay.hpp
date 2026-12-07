@@ -75,8 +75,10 @@ struct OverlayEntry {
   std::optional<Element> content{};
   OverlayConfig config{};
   Reactive::Signal<std::optional<OverlayConfig::Placement>> resolvedPlacement{};
-  Reactive::Scope scope{};
+  // Declare sceneGraph before scope so scope (and its effects/cleanups referencing SceneNodes)
+  // is destroyed before sceneGraph releases its SceneNodes.
   scenegraph::SceneGraph sceneGraph{};
+  Reactive::Scope scope{};
   Rect resolvedFrame{};
   Size lastRebuildWindowSize{};
 };

@@ -37,7 +37,7 @@ public:
   void beginShutdown();
   void beginShutdown(scenegraph::SceneGraph* sceneGraph);
 
-  bool wantsTextInput() const noexcept { return true; }
+  bool wantsTextInput() const noexcept;
   bool isCommandCurrentlyEnabled(std::string const& name) const;
   bool isCommandCurrentlyEnabledFrom(ComponentKey const& focusedKey, std::string const& name) const;
   bool dispatchCommand(std::string const& name);
@@ -57,6 +57,14 @@ public:
   Window const& window() const noexcept;
 
   static Runtime* current() noexcept;
+
+  struct ScopedCurrent {
+    Runtime* previous = nullptr;
+    explicit ScopedCurrent(Runtime& next) noexcept : previous(current_) { current_ = &next; }
+    ~ScopedCurrent() noexcept { current_ = previous; }
+    ScopedCurrent(ScopedCurrent const&) = delete;
+    ScopedCurrent& operator=(ScopedCurrent const&) = delete;
+  };
 
 private:
   static thread_local Runtime* current_;

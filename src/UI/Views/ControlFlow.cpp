@@ -414,12 +414,15 @@ std::unique_ptr<scenegraph::SceneNode> controlMountBranch(
     Reactive::SmallFn<Element(std::size_t)> buildBranch) {
   auto group = std::make_unique<scenegraph::SceneNode>(Rect{});
   auto controlScope = std::make_shared<Reactive::Scope>();
-  ctx.owner().onCleanup([controlScope] { controlScope->dispose(); });
 
   auto state = std::make_shared<BranchHostState>(
       std::move(selectBranch), std::move(buildBranch), ctx.environmentBinding(),
       ctx.textSystem(), ctx.constraints(), ctx.hints(), ctx.redrawCallback(),
       currentInteractionScopeKeyCopy());
+  ctx.owner().onCleanup([controlScope, state] {
+    state->disposeBranch();
+    controlScope->dispose();
+  });
 
   scenegraph::SceneNode* rawGroup = group.get();
   rawGroup->setLayoutConstraints(ctx.constraints());

@@ -45,7 +45,8 @@ struct Element::Model : Concept {
 template<typename C>
 Element const& Element::Model<C>::bodyElement(LayoutConstraints const& constraints) const {
   static_assert(BodyComponent<C>, "bodyElement() is only valid for body components");
-  if (!bodyCache_.element) {
+  if (!bodyCache_.element || !bodyCache_.scope || bodyCache_.scope->disposed()) {
+    bodyCache_.element.reset();
     bodyCache_.scope = std::make_shared<Reactive::Scope>();
     Reactive::withOwner(*bodyCache_.scope, [&] {
       detail::HookLayoutScope const hookScope{constraints};
@@ -67,6 +68,7 @@ Size Element::Model<C>::measure(MeasureContext& ctx, LayoutConstraints const& co
     return value.measure(ctx, constraints, hints, textSystem);
   } else if constexpr (BodyComponent<C>) {
     Element const& child = bodyElement(constraints);
+    detail::HookInteractionSignalScope const interactionScope{*bodyCache_.scope};
     return child.measure(ctx, constraints, hints, textSystem);
   } else {
     static_assert(alwaysFalse<C>,

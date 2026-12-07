@@ -286,8 +286,25 @@ PopoverSurfaceId Window::showPopover(Popover popover, Rect anchor, std::uint32_t
                                      std::optional<ComponentKey> anchorTrackLeafKey) {
   Rect const adjustedAnchor =
       layout::adjustAnchorRect(anchor, popover.anchorMaxHeight, popover.anchorOutsets);
+  bool const trackAnchor = anchorTrackComponentKey.has_value() || anchorTrackLeafKey.has_value();
+  auto trackedId = std::make_shared<PopoverSurfaceId>(kInvalidPopoverSurfaceId);
+  if (trackAnchor) {
+    auto userDismiss = std::move(popover.onDismiss);
+    auto* impl = d.get();
+    popover.onDismiss = [impl, trackedId, userDismiss = std::move(userDismiss)] {
+      if (trackedId->isValid() && !impl->shutdown_) {
+        std::erase_if(impl->nativePopovers_, [&](Window::Impl::NativePopoverEntry const& entry) {
+          return entry.id == *trackedId;
+        });
+      }
+      if (userDismiss) {
+        userDismiss();
+      }
+    };
+  }
   PopoverSurfaceId const id = d->platform_->showPopover(popover, adjustedAnchor, platformSerial);
-  if (id.isValid() && (anchorTrackComponentKey.has_value() || anchorTrackLeafKey.has_value())) {
+  *trackedId = id;
+  if (id.isValid() && trackAnchor) {
     d->nativePopovers_.push_back(Window::Impl::NativePopoverEntry{
         .id = id,
         .popover = std::move(popover),

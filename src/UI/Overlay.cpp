@@ -117,14 +117,16 @@ void insertBackdrop(scenegraph::SceneNode& root, OverlayEntry& entry, Size windo
                     Window& window, bool dismissOnTap, bool captureScroll) {
   float const ox = -entry.resolvedFrame.x;
   float const oy = -entry.resolvedFrame.y;
-  auto backdrop = std::make_unique<scenegraph::RectNode>(
-      Rect{ox, oy, windowSize.width, windowSize.height},
-      FillStyle::solid(entry.config.backdropColor));
+  Rect const bounds{ox, oy, windowSize.width, windowSize.height};
+  std::unique_ptr<scenegraph::SceneNode> backdrop;
+  if (entry.config.backdropColor.a > 0.001f) {
+    backdrop = std::make_unique<scenegraph::RectNode>(
+        bounds, FillStyle::solid(entry.config.backdropColor));
+  } else {
+    backdrop = std::make_unique<scenegraph::SceneNode>(bounds);
+  }
+  backdrop->setInteraction(makeBackdropInteraction(window, entry, dismissOnTap, captureScroll));
   root.appendChild(std::move(backdrop));
-
-  auto capture = std::make_unique<scenegraph::RectNode>(Rect{ox, oy, windowSize.width, windowSize.height});
-  capture->setInteraction(makeBackdropInteraction(window, entry, dismissOnTap, captureScroll));
-  root.appendChild(std::move(capture));
 }
 
 std::unique_ptr<scenegraph::SceneNode> takeMountedContentNode(OverlayEntry& entry) {
@@ -181,6 +183,7 @@ void mountOverlay(OverlayEntry& entry, Size windowSize, Runtime& runtime,
   entry.scope = Reactive::Scope{};
   entry.sceneGraph.releaseRoot();
 
+  Runtime::ScopedCurrent const currentRuntime{runtime};
   std::unique_ptr<scenegraph::SceneNode> contentNode;
   if (entry.content) {
     entry.resolvedPlacement = std::optional<OverlayConfig::Placement>{entry.config.placement};
@@ -194,6 +197,8 @@ void mountOverlay(OverlayEntry& entry, Size windowSize, Runtime& runtime,
                          }, overlayEnvironment};
 
     contentNode = Reactive::withOwner(entry.scope, [&] {
+      detail::HookLayoutScope const hookScope{constraints};
+      detail::HookInteractionSignalScope const interactionScope{entry.scope};
       return entry.content->mount(context);
     });
   }
@@ -352,7 +357,7 @@ OverlayId OverlayManager::push(Element content, OverlayConfig config, Runtime* r
   OverlayId id = entry->id;
   overlays_.push_back(std::move(entry));
   if (runtime) {
-    rebuild(runtime->window().getSize(), *runtime);
+    rebuildSingleEntry(*overlays_.back(), runtime->window().getSize(), *runtime);
     runtime->window().requestRedraw();
   } else if (Application::hasInstance()) {
     Application::instance().requestRedraw();
@@ -387,14 +392,17 @@ void OverlayManager::remove(OverlayId id, Runtime* runtime) {
 }
 
 void OverlayManager::clear(Runtime* runtime, bool invokeDismissCallbacks) {
+  auto previous = std::move(overlays_);
+  overlays_.clear();
   if (invokeDismissCallbacks) {
-    for (auto const& entry : overlays_) {
+    for (auto const& entry : previous) {
       if (entry && entry->config.onDismiss) {
-        entry->config.onDismiss();
+        auto onDismiss = entry->config.onDismiss;
+        onDismiss();
       }
     }
   }
-  overlays_.clear();
+  previous.clear();
   if (!runtime && !invokeDismissCallbacks) {
     return;
   }

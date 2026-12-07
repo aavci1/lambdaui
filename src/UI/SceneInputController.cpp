@@ -257,12 +257,12 @@ void SceneInputController::updateHoverForHit(Point point, PointerHitSnapshot con
     ++common;
   }
 
+  // Materialize exiting callbacks and entering entries/callbacks BEFORE invoking any user callbacks,
+  // because callbacks may mutate the scene graph or re-enter hover handling.
+  std::vector<HoverChainEntry> exiting;
+  exiting.reserve(hoverChain.size() - common);
   for (std::size_t i = hoverChain.size(); i > common; --i) {
-    setHoverActive(hoverChain[i - 1], false);
-    Reactive::SmallFn<void()> exit = hoverChain[i - 1].onPointerExit;
-    if (exit) {
-      exit();
-    }
+    exiting.push_back(std::move(hoverChain[i - 1]));
   }
 
   std::vector<HoverChainEntry> nextChain;
@@ -270,19 +270,34 @@ void SceneInputController::updateHoverForHit(Point point, PointerHitSnapshot con
   for (std::size_t i = 0; i < common; ++i) {
     nextChain.push_back(std::move(hoverChain[i]));
   }
+  std::vector<Reactive::SmallFn<void()>> enterCallbacks;
+  enterCallbacks.reserve(nextIdentities.size() - common);
   for (std::size_t i = common; i < nextIdentities.size(); ++i) {
     HoverChainEntry entry = makeHoverChainEntry(nextIdentities[i]);
-    setHoverActive(entry, true);
     Reactive::SmallFn<void()> enter = nextIdentities[i].interaction
         ? nextIdentities[i].interaction->onPointerEnter
         : Reactive::SmallFn<void()>{};
-    if (enter) {
-      enter();
-    }
+    enterCallbacks.push_back(std::move(enter));
     nextChain.push_back(std::move(entry));
   }
 
   hoverChain = std::move(nextChain);
+
+  for (HoverChainEntry const& entry : exiting) {
+    setHoverActive(entry, false);
+    if (entry.onPointerExit) {
+      auto exit = entry.onPointerExit;
+      exit();
+    }
+  }
+  for (std::size_t i = 0; i < enterCallbacks.size(); ++i) {
+    if (common + i < hoverChain.size()) {
+      setHoverActive(hoverChain[common + i], true);
+    }
+    if (enterCallbacks[i]) {
+      enterCallbacks[i]();
+    }
+  }
 }
 
 void SceneInputController::setFocus(std::optional<InputHitTarget> hit, bool notify,
@@ -320,21 +335,9 @@ void SceneInputController::setFocus(std::optional<InputHitTarget> hit, bool noti
 void SceneInputController::clearPointerTransientTargets(SceneInputHost& host,
                                                         bool notifyHoverExit,
                                                         bool clearTapState) {
-  for (HoverChainEntry const& target : hoverChain) {
-    setHoverActive(target, false);
-  }
-  if (notifyHoverExit) {
-    for (auto it = hoverChain.rbegin(); it != hoverChain.rend(); ++it) {
-      Reactive::SmallFn<void()> exit = it->onPointerExit;
-      if (exit) {
-        exit();
-      }
-    }
-  }
-  if (pressTarget) {
-    setPressActive(*pressTarget, false);
-  }
+  auto previousHover = std::move(hoverChain);
   hoverChain.clear();
+  auto previousPress = std::move(pressTarget);
   pressTarget.reset();
   hoverAnchor.reset();
   hoverTargetKey.reset();
@@ -344,6 +347,21 @@ void SceneInputController::clearPointerTransientTargets(SceneInputHost& host,
     lastTapTargetKey.reset();
   }
   pressCancelled = false;
+
+  for (HoverChainEntry const& target : previousHover) {
+    setHoverActive(target, false);
+  }
+  if (notifyHoverExit) {
+    for (auto it = previousHover.rbegin(); it != previousHover.rend(); ++it) {
+      if (it->onPointerExit) {
+        auto exit = it->onPointerExit;
+        exit();
+      }
+    }
+  }
+  if (previousPress) {
+    setPressActive(*previousPress, false);
+  }
   applyCursor(host, Cursor::Arrow);
 }
 
@@ -493,20 +511,10 @@ void SceneInputController::pointerUp(SceneInputHost& host, Point point, MouseBut
       }
     }
   } else if (auto hit = host.hitTest(point, acceptAnyInteraction)) {
-    if (hit->interaction) {
+    if (hit->interaction && hit->interaction->onPointerUp) {
       auto onPointerUp = hit->interaction->onPointerUp;
-      auto onTap = hit->interaction->onTap;
-      auto onTapWithModifiers = hit->interaction->onTapWithModifiers;
       Point const localPoint = hit->localPoint;
-      if (onPointerUp) {
-        onPointerUp(localPoint, button);
-      }
-      if (onTap) {
-        onTap(button);
-      }
-      if (onTapWithModifiers) {
-        onTapWithModifiers(button, modifiers);
-      }
+      onPointerUp(localPoint, button);
     }
   }
   PointerHitSnapshot const postUpHit = pointerHitSnapshot(host, point);
