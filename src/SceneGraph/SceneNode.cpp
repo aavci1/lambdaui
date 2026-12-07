@@ -461,4 +461,41 @@ std::unique_ptr<PreparedRenderOps>& detail::SceneNodeAccess::preparedRenderOps(
     return node.preparedRenderOps_;
 }
 
+bool detail::SceneNodeAccess::noteDirtyPaintAndShouldBypassPrepare(
+    SceneNode const &node, std::uint16_t passId) noexcept {
+    constexpr std::uint8_t kDirectRenderStreakThreshold = 3;
+    std::uint16_t const delta = static_cast<std::uint16_t>(passId - node.lastDirtyPaintPass_);
+    if (node.consecutiveDirtyPaints_ > 0 && delta <= 2u) {
+        if (node.consecutiveDirtyPaints_ < kDirectRenderStreakThreshold) {
+            ++node.consecutiveDirtyPaints_;
+        }
+    } else {
+        node.consecutiveDirtyPaints_ = 1;
+    }
+    node.lastDirtyPaintPass_ = passId;
+    bool const bypass = node.consecutiveDirtyPaints_ >= kDirectRenderStreakThreshold;
+    node.prepareBypassed_ = bypass ? 1u : 0u;
+    return bypass;
+}
+
+bool detail::SceneNodeAccess::consumeReprepareAfterCooldown(
+    SceneNode const &node, std::uint16_t passId) noexcept {
+    if (!node.prepareBypassed_) {
+        return false;
+    }
+    std::uint16_t const delta = static_cast<std::uint16_t>(passId - node.lastDirtyPaintPass_);
+    if (delta < 2u) {
+        return false;
+    }
+    node.prepareBypassed_ = 0;
+    node.consecutiveDirtyPaints_ = 0;
+    return true;
+}
+
+void detail::SceneNodeAccess::resetPrepareAdaptiveState(SceneNode const &node) noexcept {
+    node.lastDirtyPaintPass_ = 0;
+    node.consecutiveDirtyPaints_ = 0;
+    node.prepareBypassed_ = 0;
+}
+
 } // namespace lambdaui::scenegraph

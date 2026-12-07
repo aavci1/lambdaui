@@ -1213,4 +1213,53 @@ TEST_CASE("RasterCacheNode prepare pass clears descendant dirty flags") {
     CHECK_FALSE(leafNode->isSubtreeDirty());
 }
 
+TEST_CASE("SceneRenderer bypasses prepared ops for continuously mutating nodes and re-prepares once stable") {
+    auto root = std::make_unique<SceneNode>(Rect {0.f, 0.f, 200.f, 100.f});
+    auto rect = std::make_unique<RectNode>(
+        Rect {10.f, 12.f, 50.f, 30.f}, FillStyle::solid(Colors::red));
+    RectNode* rectNode = rect.get();
+    root->appendChild(std::move(rect));
+
+    SceneGraph graph {std::move(root)};
+    PreparedCountingCanvas canvas;
+
+    // Frames 1-2: initial prepare + 1st consecutive mutation still prepare.
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 1);
+    CHECK(canvas.replayCalls == 1);
+    CHECK(canvas.fallbackRectDraws == 0);
+
+    rectNode->setFill(FillStyle::solid(Colors::green));
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 2);
+    CHECK(canvas.replayCalls == 2);
+    CHECK(canvas.fallbackRectDraws == 0);
+
+    // Frames 3-7: consecutive mutations bypass prepare and draw directly with zero prepare churn.
+    for (int i = 0; i < 5; ++i) {
+        rectNode->setFill(FillStyle::solid(Color {0.1f * static_cast<float>(i), 0.2f, 0.8f, 1.f}));
+        scenegraph::render(canvas, graph);
+    }
+    CHECK(canvas.prepareCalls == 2);
+    CHECK(canvas.replayCalls == 2);
+    CHECK(canvas.fallbackRectDraws == 5);
+
+    // First clean frame waits out cooldown (still direct draw).
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 2);
+    CHECK(canvas.fallbackRectDraws == 6);
+
+    // Second clean frame confirms stabilization: re-prepares and replays from cache.
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 3);
+    CHECK(canvas.replayCalls == 3);
+    CHECK(canvas.fallbackRectDraws == 6);
+
+    // Subsequent clean frames stay cached with zero prepares and zero direct draws.
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 3);
+    CHECK(canvas.replayCalls == 4);
+    CHECK(canvas.fallbackRectDraws == 6);
+}
+
 } // namespace

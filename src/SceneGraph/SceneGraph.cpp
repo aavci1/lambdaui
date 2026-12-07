@@ -17,6 +17,7 @@ namespace {
 void invalidateNodeRenderCaches(SceneNode& node) {
     detail::SceneNodeAccess::preparedRenderOps(node).reset();
     detail::SceneNodeAccess::setPreparedRenderOpsKey(node, 0);
+    detail::SceneNodeAccess::resetPrepareAdaptiveState(node);
     if (node.kind() == SceneNodeKind::RasterCache) {
         static_cast<RasterCacheNode&>(node).invalidateCache();
     } else if (node.kind() == SceneNodeKind::Rect) {

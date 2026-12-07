@@ -63,6 +63,7 @@ void invalidateSubtreeCachesAndClearDirty(SceneNode const& node) noexcept {
     if (node.kind() != SceneNodeKind::Group) {
         detail::SceneNodeAccess::preparedRenderOps(node).reset();
         detail::SceneNodeAccess::setPreparedRenderOpsKey(node, 0);
+        detail::SceneNodeAccess::resetPrepareAdaptiveState(node);
     }
     detail::SceneNodeAccess::clearDirty(node);
     detail::SceneNodeAccess::clearSubtreeDirty(node);
@@ -93,23 +94,33 @@ std::unique_ptr<PreparedRenderOps> captureCanvasPreparedOps(Canvas& canvas,
     return canvas.finalizeRecordedOps(std::move(recorded));
 }
 
-bool refreshPreparedLeafForCurrentKey(Canvas& canvas, SceneNode const& node) {
-    if (!node.canPrepareRenderOps() || !detail::SceneNodeAccess::preparedRenderOps(node)) {
+bool refreshPreparedLeafForCurrentKey(Canvas& canvas, SceneNode const& node, std::uint16_t passId) {
+    if (!node.canPrepareRenderOps()) {
         return false;
+    }
+    std::unique_ptr<PreparedRenderOps>& prepared =
+        detail::SceneNodeAccess::preparedRenderOps(node);
+    if (!prepared) {
+        if (!detail::SceneNodeAccess::consumeReprepareAfterCooldown(node, passId)) {
+            return false;
+        }
+        std::uint64_t const key = node.preparedRenderOpsKey(canvas.dpiScale());
+        debug::perf::recordPreparedPrepareCall();
+        prepared = captureCanvasPreparedOps(canvas, [&] { node.render(canvas); });
+        detail::SceneNodeAccess::setPreparedRenderOpsKey(node, prepared ? key : 0);
+        return prepared != nullptr;
     }
     std::uint64_t const key = node.preparedRenderOpsKey(canvas.dpiScale());
     if (key == 0 || detail::SceneNodeAccess::preparedRenderOpsKey(node) == key) {
         return false;
     }
     debug::perf::recordPreparedPrepareCall();
-    std::unique_ptr<PreparedRenderOps>& prepared =
-        detail::SceneNodeAccess::preparedRenderOps(node);
     prepared = captureCanvasPreparedOps(canvas, [&] { node.render(canvas); });
     detail::SceneNodeAccess::setPreparedRenderOpsKey(node, prepared ? key : 0);
     return true;
 }
 
-void prepareNodeCache(Canvas& canvas, SceneNode const& node) {
+void prepareNodeCache(Canvas& canvas, SceneNode const& node, std::uint16_t passId) {
     if (!detail::SceneNodeAccess::subtreeDirty(node)) {
         return;
     }
@@ -151,19 +162,27 @@ void prepareNodeCache(Canvas& canvas, SceneNode const& node) {
     if (node.kind() != SceneNodeKind::Group && node.canPrepareRenderOps()) {
         std::unique_ptr<PreparedRenderOps>& prepared =
             detail::SceneNodeAccess::preparedRenderOps(node);
+        bool const ownDirty = detail::SceneNodeAccess::ownPaintingDirty(node);
         std::uint64_t const key = node.preparedRenderOpsKey(canvas.dpiScale());
         bool const keyChanged =
             prepared && detail::SceneNodeAccess::preparedRenderOpsKey(node) != key;
-        if (detail::SceneNodeAccess::ownPaintingDirty(node) || keyChanged) {
-            debug::perf::recordPreparedPrepareCall();
-            prepared = captureCanvasPreparedOps(canvas, [&] { node.render(canvas); });
-            detail::SceneNodeAccess::setPreparedRenderOpsKey(node, prepared ? key : 0);
-            detail::SceneNodeAccess::clearDirty(node);
+        if (ownDirty || keyChanged) {
+            if (ownDirty && detail::SceneNodeAccess::noteDirtyPaintAndShouldBypassPrepare(node, passId)) {
+                prepared.reset();
+                detail::SceneNodeAccess::setPreparedRenderOpsKey(node, 0);
+                detail::SceneNodeAccess::clearDirty(node);
+            } else {
+                debug::perf::recordPreparedPrepareCall();
+                prepared = captureCanvasPreparedOps(canvas, [&] { node.render(canvas); });
+                detail::SceneNodeAccess::setPreparedRenderOpsKey(node, prepared ? key : 0);
+                detail::SceneNodeAccess::clearDirty(node);
+            }
         }
     } else {
         if (node.kind() != SceneNodeKind::Group) {
             detail::SceneNodeAccess::preparedRenderOps(node).reset();
             detail::SceneNodeAccess::setPreparedRenderOpsKey(node, 0);
+            detail::SceneNodeAccess::resetPrepareAdaptiveState(node);
         }
         if (detail::SceneNodeAccess::ownPaintingDirty(node)) {
             detail::SceneNodeAccess::clearDirty(node);
@@ -171,7 +190,7 @@ void prepareNodeCache(Canvas& canvas, SceneNode const& node) {
     }
 
     for (std::unique_ptr<SceneNode> const& child : node.children()) {
-        prepareNodeCache(canvas, *child);
+        prepareNodeCache(canvas, *child, passId);
     }
 
     detail::SceneNodeAccess::clearSubtreeDirty(node);
@@ -279,6 +298,7 @@ void renderNode(Canvas& canvas,
                 SceneNode const& node,
                 float inheritedOpacity,
                 Point inheritedTranslation,
+                std::uint16_t passId,
                 bool collectCounters = true,
                 RenderTraversalMode mode = RenderTraversalMode::Normal) {
     bool const hasTransform = node.hasTransform();
@@ -322,7 +342,7 @@ void renderNode(Canvas& canvas,
                 },
                 [&](Canvas& targetCanvas, Rect) {
                     for (std::unique_ptr<SceneNode> const& child : rasterNode.children()) {
-                        renderNode(targetCanvas, *child, 1.f, Point{}, false,
+                        renderNode(targetCanvas, *child, 1.f, Point{}, passId, false,
                                    RenderTraversalMode::PreparedCacheBypass);
                     }
                 })) {
@@ -365,7 +385,7 @@ void renderNode(Canvas& canvas,
                                 rectNode.cornerRadius());
                         }
                         for (std::unique_ptr<SceneNode> const& child : rectNode.children()) {
-                            renderNode(targetCanvas, *child, 1.f, Point{}, false,
+                            renderNode(targetCanvas, *child, 1.f, Point{}, passId, false,
                                        RenderTraversalMode::PreparedCacheBypass);
                         }
                         if (rectNode.clipsContents()) {
@@ -388,7 +408,7 @@ void renderNode(Canvas& canvas,
             return;
         }
         for (std::unique_ptr<SceneNode> const& child : node.children()) {
-            renderNode(canvas, *child, nodeOpacity, accumulatedTranslation, collectCounters, mode);
+            renderNode(canvas, *child, nodeOpacity, accumulatedTranslation, passId, collectCounters, mode);
         }
         return;
     }
@@ -409,7 +429,7 @@ void renderNode(Canvas& canvas,
 
         std::unique_ptr<PreparedRenderOps>& prepared =
             detail::SceneNodeAccess::preparedRenderOps(node);
-        refreshPreparedLeafForCurrentKey(canvas, node);
+        refreshPreparedLeafForCurrentKey(canvas, node, passId);
         if (replayPreparedWithState(canvas, prepared, node, accumulatedTranslation,
                                     hasTransform ? &node.transform() : nullptr,
                                     nodeOpacity, collectCounters)) {
@@ -445,7 +465,7 @@ void renderNode(Canvas& canvas,
         } else {
             std::unique_ptr<PreparedRenderOps>& prepared =
                 detail::SceneNodeAccess::preparedRenderOps(node);
-            refreshPreparedLeafForCurrentKey(canvas, node);
+            refreshPreparedLeafForCurrentKey(canvas, node, passId);
             if (!prepared ||
                 !replayPreparedWithState(canvas, prepared, node, Point{}, nullptr, 1.f,
                                          collectCounters)) {
@@ -467,7 +487,7 @@ void renderNode(Canvas& canvas,
             ? RenderTraversalMode::PreparedCacheBypass
             : mode;
     for (std::unique_ptr<SceneNode> const& child : node.children()) {
-        renderNode(canvas, *child, nodeOpacity, Point{}, collectCounters, childMode);
+        renderNode(canvas, *child, nodeOpacity, Point{}, passId, collectCounters, childMode);
     }
 
     canvas.restore();
@@ -483,7 +503,9 @@ void render(Canvas& canvas, SceneNode const& node) {
                                          : std::chrono::steady_clock::time_point{};
     auto const prepareStart = traceResize ? std::chrono::steady_clock::now()
                                           : std::chrono::steady_clock::time_point{};
-    prepareNodeCache(canvas, node);
+    static std::uint32_t nextPassCounter = 1;
+    std::uint16_t const passId = static_cast<std::uint16_t>(nextPassCounter++);
+    prepareNodeCache(canvas, node, passId);
     std::int64_t const prepareElapsed = traceResize
         ? std::chrono::duration_cast<std::chrono::microseconds>(
               std::chrono::steady_clock::now() - prepareStart)
@@ -491,7 +513,7 @@ void render(Canvas& canvas, SceneNode const& node) {
         : 0;
     auto const traversalStart = traceResize ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
-    renderNode(canvas, node, 1.f, Point{});
+    renderNode(canvas, node, 1.f, Point{}, passId);
     if (traceResize) {
         auto const traversalElapsed = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - traversalStart)

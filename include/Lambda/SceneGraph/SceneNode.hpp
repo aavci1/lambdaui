@@ -146,6 +146,9 @@ class SceneNode {
     float layoutSpacing_ = 0.f;
     LayoutConstraints layoutConstraints_{};
     std::uint32_t layoutRevision_ = 0;
+    mutable std::uint16_t lastDirtyPaintPass_ = 0;
+    mutable std::uint8_t consecutiveDirtyPaints_ = 0;
+    mutable std::uint8_t prepareBypassed_ = 0;
     SceneNode* parent_ = nullptr;
     std::unique_ptr<Mat3> transform_{};
     std::vector<std::unique_ptr<SceneNode>> children_{};

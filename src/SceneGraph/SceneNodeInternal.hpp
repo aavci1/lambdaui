@@ -21,6 +21,9 @@ struct SceneNodeAccess {
     static std::uint64_t preparedRenderOpsKey(SceneNode const &node) noexcept;
     static void setPreparedRenderOpsKey(SceneNode const &node, std::uint64_t key) noexcept;
     static std::unique_ptr<PreparedRenderOps>& preparedRenderOps(SceneNode const &node) noexcept;
+    static bool noteDirtyPaintAndShouldBypassPrepare(SceneNode const &node, std::uint16_t passId) noexcept;
+    static bool consumeReprepareAfterCooldown(SceneNode const &node, std::uint16_t passId) noexcept;
+    static void resetPrepareAdaptiveState(SceneNode const &node) noexcept;
 };
 
 #if defined(LAMBDAUI_TESTING)
