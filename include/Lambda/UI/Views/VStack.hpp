@@ -16,6 +16,7 @@ namespace lambdaui {
 /// Vertical stack. Use **`.clipContent(bool)`** on the wrapping `Element` to clip children to bounds.
 struct VStack : ViewModifiers<VStack> {
   Size measure(MeasureContext&, LayoutConstraints const&, LayoutHints const&, TextSystem&) const;
+  std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const;
 
   /// Gap inserted between adjacent children on the vertical axis.
   float spacing = 8.f;

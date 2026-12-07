@@ -14,6 +14,7 @@ set(LAMBDA_CORE_SOURCES
 )
 
 set(LAMBDA_REACTIVE_SOURCES
+  Reactive/Core.cpp
   Reactive/Easing.cpp
   Reactive/Transition.cpp
   Reactive/AnimationClock.cpp

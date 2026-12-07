@@ -32,20 +32,7 @@ namespace lambdaui {
 class Element;
 class MountContext;
 class TextSystem;
-struct Rectangle;
-struct Text;
-struct Render;
-struct VStack;
-struct HStack;
-struct ZStack;
-struct Grid;
-struct ScrollView;
-struct ScaleAroundCenter;
 struct Spacer;
-struct PopoverCalloutShape;
-namespace views {
-struct Image;
-} // namespace views
 namespace scenegraph {
 class SceneNode;
 }

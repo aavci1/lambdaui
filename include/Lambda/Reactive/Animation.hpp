@@ -129,7 +129,7 @@ public:
 
   explicit Animated(T initial)
       : state_(std::make_shared<State>(std::move(initial))) {
-    if (Reactive::detail::sCurrentOwner) {
+    if (Reactive::detail::currentOwner()) {
       std::weak_ptr<State> weakState = state_;
       Reactive::onCleanup([weakState = std::move(weakState)] {
         if (auto locked = weakState.lock()) {

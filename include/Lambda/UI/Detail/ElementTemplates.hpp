@@ -78,19 +78,9 @@ Size Element::Model<C>::measure(MeasureContext& ctx, LayoutConstraints const& co
 
 template<typename C>
 std::unique_ptr<scenegraph::SceneNode> Element::Model<C>::mount(MountContext& ctx) const {
-  if constexpr (std::is_same_v<C, Rectangle>) {
-    return detail::mountRectangle(value, ctx);
-  } else if constexpr (std::is_same_v<C, Text>) {
-    return detail::mountText(value, ctx);
-  } else if constexpr (std::is_same_v<C, VStack>) {
-    return detail::mountVStack(value, ctx);
-  } else if constexpr (std::is_same_v<C, HStack>) {
-    return detail::mountHStack(value, ctx);
-  } else if constexpr (std::is_same_v<C, ZStack>) {
-    return detail::mountZStack(value, ctx);
-  } else if constexpr (requires(C const& component, MountContext& mountContext) {
-                         { component.mount(mountContext) } -> std::same_as<std::unique_ptr<scenegraph::SceneNode>>;
-                       }) {
+  if constexpr (requires(C const& component, MountContext& mountContext) {
+                  { component.mount(mountContext) } -> std::same_as<std::unique_ptr<scenegraph::SceneNode>>;
+                }) {
     return value.mount(ctx);
   } else if constexpr (BodyComponent<C>) {
     MountContext childCtx = ctx.childWithOwnScope(ctx.constraints(), ctx.hints());

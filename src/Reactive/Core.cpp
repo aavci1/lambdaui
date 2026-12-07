@@ -1,0 +1,600 @@
+#include <Lambda/Reactive/Detail/Core.hpp>
+
+#include <algorithm>
+#if LAMBDAUI_PROFILE_REACTIVE
+#include <atomic>
+#endif
+#include <cstdio>
+#include <exception>
+#include <limits>
+#include <utility>
+
+namespace lambdaui::Reactive {
+
+namespace detail {
+
+namespace {
+
+struct EffectQueueEntry {
+  std::weak_ptr<EffectState> effect;
+  std::uint16_t depth = 0;
+};
+
+#if LAMBDAUI_PROFILE_REACTIVE
+std::atomic_size_t gLiveLinks = 0;
+std::atomic_size_t gTotalLinks = 0;
+std::atomic_size_t gSourceScanSteps = 0;
+std::atomic_size_t gEffectQueueSortComparisons = 0;
+#endif
+
+thread_local Computation* sCurrentObserver = nullptr;
+thread_local ScopeState* sCurrentOwner = nullptr;
+thread_local int sBatchDepth = 0;
+thread_local bool sFlushingEffects = false;
+thread_local bool sInComputedRecompute = false;
+thread_local std::vector<EffectQueueEntry> sEffectQueue;
+thread_local std::vector<EffectQueueEntry> sEffectFlushQueue;
+constexpr std::size_t kDefaultMaxEffectFlushIterations = 10000;
+#if defined(LAMBDAUI_TESTING)
+thread_local std::size_t sEffectFlushIterationLimitForTesting = 0;
+#endif
+
+std::size_t effectFlushIterationLimit() noexcept {
+#if defined(LAMBDAUI_TESTING)
+  if (sEffectFlushIterationLimitForTesting > 0) {
+    return sEffectFlushIterationLimitForTesting;
+  }
+#endif
+  return kDefaultMaxEffectFlushIterations;
+}
+
+Link* allocateLink() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  gLiveLinks.fetch_add(1, std::memory_order_relaxed);
+  gTotalLinks.fetch_add(1, std::memory_order_relaxed);
+#endif
+  return new Link();
+}
+
+void freeLink(Link* link) {
+  if (!link) {
+    return;
+  }
+#if LAMBDAUI_PROFILE_REACTIVE
+  gLiveLinks.fetch_sub(1, std::memory_order_relaxed);
+#endif
+  delete link;
+}
+
+void unlinkFromSourceList(Link* link) noexcept {
+  auto* observer = link->observer;
+  if (!observer) {
+    return;
+  }
+  if (link->prevSource) {
+    link->prevSource->nextSource = link->nextSource;
+  } else {
+    observer->sources = link->nextSource;
+  }
+  if (link->nextSource) {
+    link->nextSource->prevSource = link->prevSource;
+  } else {
+    observer->sourcesTail = link->prevSource;
+  }
+  link->nextSource = nullptr;
+  link->prevSource = nullptr;
+}
+
+void unlinkFromSubscriberList(Link* link) noexcept {
+  auto* source = link->source;
+  if (!source) {
+    return;
+  }
+  if (link->prevSubscriber) {
+    link->prevSubscriber->nextSubscriber = link->nextSubscriber;
+  } else {
+    source->subscribers = link->nextSubscriber;
+  }
+  if (link->nextSubscriber) {
+    link->nextSubscriber->prevSubscriber = link->prevSubscriber;
+  }
+  link->nextSubscriber = nullptr;
+  link->prevSubscriber = nullptr;
+}
+
+template <typename MarkFn>
+void propagateSubscribersImpl(Link* subscribers, MarkFn&& mark) {
+  auto* link = subscribers;
+  while (link) {
+    auto* next = link->nextSubscriber;
+    if (link->observer) {
+      bool const staleDuringRun =
+          hasFlag(link->observer->flags, Running) &&
+          link->runVersion != link->observer->runVersion;
+      if (!staleDuringRun) {
+        std::forward<MarkFn>(mark)(*link->observer);
+      }
+    }
+    link = next;
+  }
+}
+
+} // namespace
+
+std::size_t debugLiveLinkCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  return gLiveLinks.load(std::memory_order_relaxed);
+#else
+  return 0;
+#endif
+}
+
+std::size_t debugTotalLinkAllocations() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  return gTotalLinks.load(std::memory_order_relaxed);
+#else
+  return 0;
+#endif
+}
+
+void debugResetLinkAllocationCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  gTotalLinks.store(0, std::memory_order_relaxed);
+#endif
+}
+
+std::size_t debugSourceScanStepCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  return gSourceScanSteps.load(std::memory_order_relaxed);
+#else
+  return 0;
+#endif
+}
+
+void debugResetSourceScanStepCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  gSourceScanSteps.store(0, std::memory_order_relaxed);
+#endif
+}
+
+std::size_t debugEffectQueueSortComparisonCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  return gEffectQueueSortComparisons.load(std::memory_order_relaxed);
+#else
+  return 0;
+#endif
+}
+
+void debugResetEffectQueueSortComparisonCount() {
+#if LAMBDAUI_PROFILE_REACTIVE
+  gEffectQueueSortComparisons.store(0, std::memory_order_relaxed);
+#endif
+}
+
+#if defined(LAMBDAUI_TESTING)
+void debugSetEffectFlushIterationLimitForTesting(std::size_t limit) noexcept {
+  sEffectFlushIterationLimitForTesting = limit;
+}
+
+void debugResetEffectFlushIterationLimitForTesting() noexcept {
+  sEffectFlushIterationLimitForTesting = 0;
+}
+#endif
+
+ScopeState::~ScopeState() { dispose(); }
+
+void ScopeState::own(std::shared_ptr<Disposable> disposable) {
+  assert(!disposed && "cannot add reactive owner to a disposed scope");
+  owned.push_back(std::move(disposable));
+}
+
+void ScopeState::onCleanup(SmallFn<void()> cleanup) {
+  assert(!disposed && "cannot add cleanup to a disposed scope");
+  cleanups.push_back(std::move(cleanup));
+}
+
+void ScopeState::dispose() {
+  if (disposed) {
+    return;
+  }
+  disposed = true;
+
+  for (auto it = cleanups.rbegin(); it != cleanups.rend(); ++it) {
+    (*it)();
+  }
+  cleanups.clear();
+
+  for (auto it = owned.rbegin(); it != owned.rend(); ++it) {
+    if (*it) {
+      (*it)->dispose();
+    }
+  }
+  owned.clear();
+}
+
+void ownNode(std::shared_ptr<Disposable> disposable) {
+  if (sCurrentOwner) {
+    sCurrentOwner->own(std::move(disposable));
+  }
+}
+
+void registerCleanupOnCurrentOwner(SmallFn<void()> cleanup) {
+  assert(sCurrentOwner && "onCleanup called without an active owner");
+  sCurrentOwner->onCleanup(std::move(cleanup));
+}
+
+ScopeState* currentOwner() noexcept {
+  return sCurrentOwner;
+}
+
+bool inComputedRecompute() noexcept {
+  return sInComputedRecompute;
+}
+
+ObserverContext::ObserverContext(Computation* next) noexcept : previous(sCurrentObserver) {
+  sCurrentObserver = next;
+}
+
+ObserverContext::~ObserverContext() { sCurrentObserver = previous; }
+
+OwnerContext::OwnerContext(ScopeState* next) noexcept : previous(sCurrentOwner) {
+  sCurrentOwner = next;
+}
+
+OwnerContext::~OwnerContext() { sCurrentOwner = previous; }
+
+ComputedRecomputeContext::ComputedRecomputeContext() noexcept : previous(sInComputedRecompute) {
+  sInComputedRecompute = true;
+}
+
+ComputedRecomputeContext::~ComputedRecomputeContext() { sInComputedRecompute = previous; }
+
+Observable::~Observable() { dispose(); }
+
+void Observable::dispose() {
+  if (disposed()) {
+    return;
+  }
+  setFlag(flags, Disposed);
+  detachSubscribers();
+}
+
+bool Observable::updateIfNeeded() { return false; }
+
+std::uint16_t Observable::observerDepthContribution() const { return 0; }
+
+void Observable::reportRead() {
+  if (!sCurrentObserver || disposed()) {
+    return;
+  }
+  subscribe(*sCurrentObserver);
+}
+
+void Observable::subscribe(Computation& observer) {
+  if (std::uint16_t const sourceDepth = observerDepthContribution()) {
+    observer.depth = std::max(observer.depth, sourceDepth);
+  }
+  if (auto* reused = observer.reuseNextSource(this)) {
+    reused->sourceVersion = version;
+    reused->runVersion = observer.runVersion;
+    return;
+  }
+  if (auto* existing = observer.findSource(this)) {
+    existing->sourceVersion = version;
+    existing->runVersion = observer.runVersion;
+    return;
+  }
+
+  auto* link = observer.acquireLink();
+  link->source = this;
+  link->observer = &observer;
+  link->sourceVersion = version;
+  link->runVersion = observer.runVersion;
+
+  link->nextSubscriber = subscribers;
+  if (subscribers) {
+    subscribers->prevSubscriber = link;
+  }
+  subscribers = link;
+
+  link->nextSource = observer.sources;
+  if (observer.sources) {
+    observer.sources->prevSource = link;
+  } else {
+    observer.sourcesTail = link;
+  }
+  observer.sources = link;
+}
+
+void Observable::propagatePending() {
+  [[maybe_unused]] profile::ScopedTimer timer{profile::Bucket::PropagatePending};
+  propagateSubscribersImpl(subscribers, [](Computation& observer) { observer.markPending(); });
+}
+
+void Observable::propagateDirty() {
+  propagateSubscribersImpl(subscribers, [](Computation& observer) { observer.markDirty(); });
+}
+
+void Observable::detachSubscribers() {
+  while (subscribers) {
+    auto* link = subscribers;
+    auto* observer = link->observer;
+    unlinkFromSubscriberList(link);
+    unlinkFromSourceList(link);
+    link->source = nullptr;
+    link->observer = nullptr;
+    if (observer) {
+      observer->retireLink(link);
+    } else {
+      freeLink(link);
+    }
+  }
+}
+
+Computation::~Computation() {
+  dispose();
+  deleteSpareLinks();
+}
+
+void Computation::dispose() {
+  if (disposed()) {
+    return;
+  }
+  setFlag(flags, Disposed);
+  scheduled = false;
+  detachSubscribers();
+  clearSourcesForReuse();
+}
+
+std::uint16_t Computation::observerDepthContribution() const {
+  return depth == std::numeric_limits<std::uint16_t>::max()
+             ? depth
+             : static_cast<std::uint16_t>(depth + 1u);
+}
+
+bool Computation::pollSourcesChanged() {
+  [[maybe_unused]] profile::ScopedTimer timer{profile::Bucket::PollSourcesChanged};
+  auto* link = sources;
+  while (link) {
+    auto* next = link->nextSource;
+    Observable* source = link->source;
+    if (source) {
+      bool const sourceChanged = source->updateIfNeeded();
+      if (sourceChanged || link->sourceVersion != source->version) {
+        link->sourceVersion = source->version;
+        return true;
+      }
+      link->sourceVersion = source->version;
+    }
+    link = next;
+  }
+  return false;
+}
+
+void Computation::markDirty() {
+  if (disposed() || hasFlag(flags, Dirty)) {
+    return;
+  }
+  clearFlag(flags, Pending);
+  setFlag(flags, Dirty);
+  onDirty();
+}
+
+void Computation::markPending() {
+  if (disposed() || hasFlag(flags, Dirty) || hasFlag(flags, Pending)) {
+    return;
+  }
+  setFlag(flags, Pending);
+  onPending();
+}
+
+void Computation::clearSourcesForReuse() {
+  sourceReuseCursor = nullptr;
+  while (sources) {
+    auto* link = sources;
+    unlinkFromSubscriberList(link);
+    unlinkFromSourceList(link);
+    link->source = nullptr;
+    link->observer = nullptr;
+    retireLink(link);
+  }
+}
+
+void Computation::beginTrackingRun() {
+  ++runVersion;
+  if (runVersion == 0) {
+    ++runVersion;
+  }
+  depth = 0;
+  sourceReuseCursor = sourcesTail;
+  setFlag(flags, Running);
+}
+
+void Computation::sweepStaleSources() {
+  auto* link = sources;
+  while (link) {
+    auto* next = link->nextSource;
+    if (link->runVersion != runVersion) {
+      unlinkFromSubscriberList(link);
+      unlinkFromSourceList(link);
+      link->source = nullptr;
+      link->observer = nullptr;
+      retireLink(link);
+    }
+    link = next;
+  }
+  sourceReuseCursor = nullptr;
+  clearFlag(flags, Running);
+}
+
+void Computation::deleteSpareLinks() {
+  while (spareLinks) {
+    auto* link = spareLinks;
+    spareLinks = spareLinks->nextSource;
+    link->nextSource = nullptr;
+    freeLink(link);
+  }
+}
+
+Link* Computation::reuseNextSource(Observable const* source) {
+  Link* link = sourceReuseCursor;
+  if (!link || link->source != source) {
+    return nullptr;
+  }
+  sourceReuseCursor = link->prevSource;
+  return link;
+}
+
+Link* Computation::findSource(Observable const* source) const {
+  auto* link = sources;
+  while (link) {
+#if LAMBDAUI_PROFILE_REACTIVE
+    gSourceScanSteps.fetch_add(1, std::memory_order_relaxed);
+#endif
+    if (link->source == source) {
+      return link;
+    }
+    link = link->nextSource;
+  }
+  return nullptr;
+}
+
+Link* Computation::acquireLink() {
+  if (!spareLinks) {
+    return allocateLink();
+  }
+  auto* link = spareLinks;
+  spareLinks = spareLinks->nextSource;
+  return link;
+}
+
+void Computation::retireLink(Link* link) {
+  *link = Link{};
+  link->nextSource = spareLinks;
+  spareLinks = link;
+}
+
+BatchGuard::BatchGuard() noexcept { ++sBatchDepth; }
+
+BatchGuard::~BatchGuard() noexcept(false) {
+  --sBatchDepth;
+  if (sBatchDepth == 0 && std::uncaught_exceptions() == 0) {
+    flushEffects();
+  }
+}
+
+void scheduleEffect(EffectState* effect) {
+  if (effect->scheduled || effect->disposed()) {
+    return;
+  }
+  effect->scheduled = true;
+  sEffectQueue.push_back(EffectQueueEntry{
+      .effect = effect->weak_from_this(),
+      .depth = effect->depth,
+  });
+}
+
+void flushEffects() {
+  if (sFlushingEffects) {
+    return;
+  }
+  sFlushingEffects = true;
+  struct FlushScope {
+    ~FlushScope() { sFlushingEffects = false; }
+  } flushScope;
+  [[maybe_unused]] profile::ScopedTimer timer{profile::Bucket::FlushEffects};
+  std::size_t flushIterations = 0;
+  while (!sEffectQueue.empty()) {
+    std::size_t const maxEffectFlushIterations = effectFlushIterationLimit();
+    if (++flushIterations > maxEffectFlushIterations) {
+      std::fprintf(stderr,
+                   "Lambda Reactive: effect flush exceeded %zu iterations; "
+                   "dropping the remaining scheduled effects.\n",
+                   maxEffectFlushIterations);
+      for (EffectQueueEntry const& entry : sEffectQueue) {
+        if (std::shared_ptr<EffectState> effect = entry.effect.lock()) {
+          effect->scheduled = false;
+        }
+      }
+      sEffectQueue.clear();
+      break;
+    }
+    sEffectFlushQueue.clear();
+    sEffectFlushQueue.swap(sEffectQueue);
+    if (sEffectFlushQueue.size() > 1) {
+      bool needsSort = false;
+      for (std::size_t i = 1; i < sEffectFlushQueue.size(); ++i) {
+#if LAMBDAUI_PROFILE_REACTIVE
+        gEffectQueueSortComparisons.fetch_add(1, std::memory_order_relaxed);
+#endif
+        if (sEffectFlushQueue[i].depth < sEffectFlushQueue[i - 1].depth) {
+          needsSort = true;
+          break;
+        }
+      }
+      if (needsSort) {
+        std::stable_sort(
+            sEffectFlushQueue.begin(), sEffectFlushQueue.end(),
+            [](EffectQueueEntry const& lhs, EffectQueueEntry const& rhs) {
+#if LAMBDAUI_PROFILE_REACTIVE
+              gEffectQueueSortComparisons.fetch_add(1, std::memory_order_relaxed);
+#endif
+              return lhs.depth < rhs.depth;
+            });
+      }
+    }
+    for (EffectQueueEntry const& entry : sEffectFlushQueue) {
+      std::shared_ptr<EffectState> effect = entry.effect.lock();
+      if (!effect) {
+        continue;
+      }
+      effect->scheduled = false;
+      if (!effect->disposed() &&
+          (hasFlag(effect->flags, Dirty) || hasFlag(effect->flags, Pending))) {
+        (void)effect->updateIfNeeded();
+      }
+    }
+    sEffectFlushQueue.clear();
+  }
+}
+
+} // namespace detail
+
+EffectState::EffectState(BindingFn body) : fn(std::move(body)) {}
+
+void EffectState::run() {
+  if (disposed()) {
+    return;
+  }
+  [[maybe_unused]] detail::profile::ScopedTimer timer{detail::profile::Bucket::EffectRun};
+  detail::clearFlag(flags, detail::Pending);
+  detail::clearFlag(flags, detail::Dirty);
+  {
+    detail::TrackingRunGuard tracking(this);
+    detail::ObserverContext context(this);
+    fn();
+  }
+}
+
+bool EffectState::updateIfNeeded() {
+  if (disposed()) {
+    return false;
+  }
+  if (detail::hasFlag(flags, detail::Dirty)) {
+    run();
+    return true;
+  }
+  if (detail::hasFlag(flags, detail::Pending)) {
+    if (pollSourcesChanged()) {
+      run();
+      return true;
+    }
+    detail::clearFlag(flags, detail::Pending);
+  }
+  return false;
+}
+
+void EffectState::onDirty() { detail::scheduleEffect(this); }
+void EffectState::onPending() { detail::scheduleEffect(this); }
+
+} // namespace lambdaui::Reactive

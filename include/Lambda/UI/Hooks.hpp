@@ -291,7 +291,7 @@ inline std::optional<Reactive::Signal<bool>>& signalSlot(InteractionSignalBundle
 }
 
 inline Reactive::Signal<bool> useInteractionSignal(InteractionSignalKind kind) {
-  Reactive::detail::ScopeState* owner = Reactive::detail::sCurrentOwner;
+  Reactive::detail::ScopeState* owner = Reactive::detail::currentOwner();
   if (!owner) {
     return Reactive::Signal<bool>{false};
   }
@@ -308,7 +308,7 @@ inline Reactive::Signal<bool> useInteractionSignal(InteractionSignalKind kind) {
 
 #ifndef NDEBUG
 inline void debugRegisterUseState(std::source_location location) {
-  Reactive::detail::ScopeState* owner = Reactive::detail::sCurrentOwner;
+  Reactive::detail::ScopeState* owner = Reactive::detail::currentOwner();
   if (!owner) {
     return;
   }
@@ -499,7 +499,7 @@ inline Reactive::Signal<bool> usePress() {
 
 inline void useAutoFocus(Reactive::Signal<int> generation) {
   Runtime* runtime = Runtime::current();
-  Reactive::detail::ScopeState* scope = Reactive::detail::sCurrentOwner;
+  Reactive::detail::ScopeState* scope = Reactive::detail::currentOwner();
   if (!runtime || !scope) {
     return;
   }
@@ -546,7 +546,7 @@ inline void useViewCommand(std::string const& name, Reactive::SmallFn<void()> ha
   if (!runtime) {
     return;
   }
-  Reactive::detail::ScopeState* scope = Reactive::detail::sCurrentOwner;
+  Reactive::detail::ScopeState* scope = Reactive::detail::currentOwner();
   ComponentKey const key = detail::interactionScopeKeyForOwner(scope);
   CommandId const id = runtime->commandRegistry().registerViewHandler(
       key, name, std::move(handler), std::move(isEnabled));

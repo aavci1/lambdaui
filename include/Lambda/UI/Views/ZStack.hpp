@@ -35,6 +35,7 @@ namespace lambdaui {
 /// `Element` that wraps this `ZStack` (same as other views).
 struct ZStack : ViewModifiers<ZStack> {
   Size measure(MeasureContext&, LayoutConstraints const&, LayoutHints const&, TextSystem&) const;
+  std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const;
 
   Alignment horizontalAlignment = Alignment::Start;
   Alignment verticalAlignment = Alignment::Start;

@@ -12,11 +12,6 @@ namespace lambdaui {
 
 class MeasureContext;
 class TextSystem;
-struct Rectangle;
-struct Text;
-struct VStack;
-struct HStack;
-struct ZStack;
 
 namespace scenegraph {
 class SceneNode;
@@ -83,12 +78,6 @@ public:
 private:
   MountContext* previous_ = nullptr;
 };
-
-std::unique_ptr<scenegraph::SceneNode> mountRectangle(Rectangle const& rectangle, MountContext& ctx);
-std::unique_ptr<scenegraph::SceneNode> mountText(Text const& text, MountContext& ctx);
-std::unique_ptr<scenegraph::SceneNode> mountVStack(VStack const& stack, MountContext& ctx);
-std::unique_ptr<scenegraph::SceneNode> mountHStack(HStack const& stack, MountContext& ctx);
-std::unique_ptr<scenegraph::SceneNode> mountZStack(ZStack const& stack, MountContext& ctx);
 
 } // namespace detail
 } // namespace lambdaui
