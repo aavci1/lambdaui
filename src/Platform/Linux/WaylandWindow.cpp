@@ -40,6 +40,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cinttypes>
 #include <cstdio>
@@ -97,6 +98,7 @@ struct WaylandPopoverSurfaceState {
   PopoverSurfaceId id{};
   Popover popover;
   wl_surface* surface = nullptr;
+  wp_viewport* viewport = nullptr;
   xdg_surface* xdgSurface = nullptr;
   xdg_popup* popup = nullptr;
   wl_callback* frameCallback = nullptr;
@@ -136,11 +138,8 @@ std::int64_t nowNanos() {
 }
 
 bool waylandPopoverTraceEnabled() {
-  static int cached = -1;
-  if (cached < 0) {
-    cached = debug::envTruthy(std::getenv("LAMBDA_WAYLAND_POPOVER_TRACE")) ? 1 : 0;
-  }
-  return cached != 0;
+  static bool const enabled = debug::envTruthy(std::getenv("LAMBDA_WAYLAND_POPOVER_TRACE"));
+  return enabled;
 }
 
 void tracePopover(WaylandPopoverSurfaceState const& state,
@@ -482,7 +481,6 @@ std::optional<std::string> readClipboardOfferText(SharedWaylandConnection* share
   if (pipe2(pipeFds, O_CLOEXEC | O_NONBLOCK) != 0) {
     return std::nullopt;
   }
-  wl_data_offer_accept(offer->offer, shared->lastSelectionSerial, mimeType.c_str());
   wl_data_offer_receive(offer->offer, mimeType.c_str(), pipeFds[1]);
   close(pipeFds[1]);
   pipeFds[1] = -1;
@@ -792,7 +790,44 @@ WaylandPopoverSurfaceState::~WaylandPopoverSurfaceState() {
     if (frameCallback) wl_callback_destroy(frameCallback);
     if (popup) xdg_popup_destroy(popup);
     if (xdgSurface) xdg_surface_destroy(xdgSurface);
+    if (viewport) wp_viewport_destroy(viewport);
     if (surface) wl_surface_destroy(surface);
+  }
+}
+
+void releaseWlKeyboard(wl_keyboard* keyboard) {
+  if (!keyboard) return;
+  if (wl_keyboard_get_version(keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION) {
+    wl_keyboard_release(keyboard);
+  } else {
+    wl_keyboard_destroy(keyboard);
+  }
+}
+
+void releaseWlPointer(wl_pointer* pointer) {
+  if (!pointer) return;
+  if (wl_pointer_get_version(pointer) >= WL_POINTER_RELEASE_SINCE_VERSION) {
+    wl_pointer_release(pointer);
+  } else {
+    wl_pointer_destroy(pointer);
+  }
+}
+
+void releaseWlSeat(wl_seat* seat) {
+  if (!seat) return;
+  if (wl_seat_get_version(seat) >= WL_SEAT_RELEASE_SINCE_VERSION) {
+    wl_seat_release(seat);
+  } else {
+    wl_seat_destroy(seat);
+  }
+}
+
+void releaseWlOutput(wl_output* output) {
+  if (!output) return;
+  if (wl_output_get_version(output) >= WL_OUTPUT_RELEASE_SINCE_VERSION) {
+    wl_output_release(output);
+  } else {
+    wl_output_destroy(output);
   }
 }
 
@@ -848,11 +883,11 @@ void releaseWaylandConnection() {
   gWaylandConnection.repeatHandlerQueue = nullptr;
   bool const destroyProxies = canSendWaylandRequests(&gWaylandConnection);
   if (gWaylandConnection.keyboard) {
-    if (destroyProxies) wl_keyboard_destroy(gWaylandConnection.keyboard);
+    if (destroyProxies) releaseWlKeyboard(gWaylandConnection.keyboard);
     gWaylandConnection.keyboard = nullptr;
   }
   if (gWaylandConnection.pointer) {
-    if (destroyProxies) wl_pointer_destroy(gWaylandConnection.pointer);
+    if (destroyProxies) releaseWlPointer(gWaylandConnection.pointer);
     gWaylandConnection.pointer = nullptr;
   }
   destroyClipboardSource(&gWaylandConnection);
@@ -870,11 +905,11 @@ void releaseWaylandConnection() {
     gWaylandConnection.cursorTheme = nullptr;
   }
   if (gWaylandConnection.seat) {
-    if (destroyProxies) wl_seat_destroy(gWaylandConnection.seat);
+    if (destroyProxies) releaseWlSeat(gWaylandConnection.seat);
     gWaylandConnection.seat = nullptr;
   }
   for (auto& output : gWaylandConnection.outputs) {
-    if (output->output && destroyProxies) wl_output_destroy(output->output);
+    if (output->output && destroyProxies) releaseWlOutput(output->output);
   }
   gWaylandConnection.outputs.clear();
   if (gWaylandConnection.decorationManager) {
@@ -1050,60 +1085,67 @@ public:
   explicit WaylandWindow(WindowConfig const& config)
       : handle_(gNextHandle.fetch_add(1)), size_(config.size), title_(config.title),
         fullscreen_(config.fullscreen), titlebarMode_(config.titlebar) {
-    if (pipe(wakePipe_) != 0) {
+    if (pipe2(wakePipe_, O_NONBLOCK | O_CLOEXEC) != 0) {
       throw std::runtime_error("Failed to create Wayland wake pipe");
     }
-    fcntl(wakePipe_[0], F_SETFL, fcntl(wakePipe_[0], F_GETFL, 0) | O_NONBLOCK);
-    fcntl(wakePipe_[1], F_SETFL, fcntl(wakePipe_[1], F_GETFL, 0) | O_NONBLOCK);
-    SharedWaylandConnection* shared = acquireWaylandConnection();
-    shared_ = shared;
-    display_ = shared->display;
-    surface_ = wl_compositor_create_surface(shared->compositor);
-    shared_->windows.push_back(this);
-    wl_surface_add_listener(surface_, &surfaceListener_, this);
-    wl_surface_set_buffer_scale(surface_, static_cast<std::int32_t>(std::lround(dpiScaleX_)));
-    if (shared->viewporter) {
-      viewport_ = wp_viewporter_get_viewport(shared->viewporter, surface_);
-      updateViewportDestination();
-    }
-    if (shared->fractionalScaleManager && viewport_) {
-      fractionalScale_ = wp_fractional_scale_manager_v1_get_fractional_scale(shared->fractionalScaleManager, surface_);
-      wp_fractional_scale_v1_add_listener(fractionalScale_, &fractionalScaleListener_, this);
-      wl_surface_set_buffer_scale(surface_, 1);
-    }
-    appId_ = Application::instance().name();
-    xdgSurface_ = xdg_wm_base_get_xdg_surface(shared->wmBase, surface_);
-    xdg_surface_add_listener(xdgSurface_, &xdgSurfaceListener_, this);
-    toplevel_ = xdg_surface_get_toplevel(xdgSurface_);
-    xdg_toplevel_add_listener(toplevel_, &toplevelListener_, this);
-    xdg_toplevel_set_title(toplevel_, title_.c_str());
-    xdg_toplevel_set_app_id(toplevel_, appId_.c_str());
-    setTransientParent(detail::currentWindowCreationTransientParentHandle(),
-                       detail::currentWindowCreationModal());
-    if (config.minSize.width > 0.f || config.minSize.height > 0.f) setMinSize(config.minSize);
-    if (config.maxSize.width > 0.f || config.maxSize.height > 0.f) setMaxSize(config.maxSize);
-    configureDecorationProtocol();
-    if (fullscreen_) xdg_toplevel_set_fullscreen(toplevel_, nullptr);
-    updateBackgroundEffectRegion();
-    updateOpaqueRegion();
-    wl_surface_commit(surface_);
-    surfaceCommitted_ = true;
-    while (!configured_) {
-      dispatchingWaylandEvents_ = true;
-      int const rc = wl_display_dispatch(display_);
-      dispatchingWaylandEvents_ = false;
-      if (rc < 0) {
-        int const error = wl_display_get_error(display_);
-        markWaylandConnectionDead(shared_, "initial configure dispatch", error == 0 ? errno : error);
-        throw std::runtime_error("Wayland initial configure failed");
+    try {
+      SharedWaylandConnection* shared = acquireWaylandConnection();
+      shared_ = shared;
+      display_ = shared->display;
+      surface_ = wl_compositor_create_surface(shared->compositor);
+      shared_->windows.push_back(this);
+      wl_surface_add_listener(surface_, &surfaceListener_, this);
+      wl_surface_set_buffer_scale(surface_, static_cast<std::int32_t>(std::lround(dpiScaleX_)));
+      if (shared->viewporter) {
+        viewport_ = wp_viewporter_get_viewport(shared->viewporter, surface_);
+        updateViewportDestination();
       }
-      if (!checkWaylandConnection(shared_, "initial configure dispatch")) {
-        throw std::runtime_error("Wayland initial configure failed");
+      if (shared->fractionalScaleManager && viewport_) {
+        fractionalScale_ = wp_fractional_scale_manager_v1_get_fractional_scale(shared->fractionalScaleManager, surface_);
+        wp_fractional_scale_v1_add_listener(fractionalScale_, &fractionalScaleListener_, this);
+        wl_surface_set_buffer_scale(surface_, 1);
       }
+      appId_ = Application::instance().name();
+      xdgSurface_ = xdg_wm_base_get_xdg_surface(shared->wmBase, surface_);
+      xdg_surface_add_listener(xdgSurface_, &xdgSurfaceListener_, this);
+      toplevel_ = xdg_surface_get_toplevel(xdgSurface_);
+      xdg_toplevel_add_listener(toplevel_, &toplevelListener_, this);
+      xdg_toplevel_set_title(toplevel_, title_.c_str());
+      xdg_toplevel_set_app_id(toplevel_, appId_.c_str());
+      setTransientParent(detail::currentWindowCreationTransientParentHandle(),
+                         detail::currentWindowCreationModal());
+      if (config.minSize.width > 0.f || config.minSize.height > 0.f) setMinSize(config.minSize);
+      if (config.maxSize.width > 0.f || config.maxSize.height > 0.f) setMaxSize(config.maxSize);
+      configureDecorationProtocol();
+      if (fullscreen_) xdg_toplevel_set_fullscreen(toplevel_, nullptr);
+      updateBackgroundEffectRegion();
+      updateOpaqueRegion();
+      wl_surface_commit(surface_);
+      surfaceCommitted_ = true;
+      while (!configured_) {
+        dispatchingWaylandEvents_ = true;
+        int const rc = wl_display_dispatch(display_);
+        dispatchingWaylandEvents_ = false;
+        if (rc < 0) {
+          int const error = wl_display_get_error(display_);
+          markWaylandConnectionDead(shared_, "initial configure dispatch", error == 0 ? errno : error);
+          throw std::runtime_error("Wayland initial configure failed");
+        }
+        if (!checkWaylandConnection(shared_, "initial configure dispatch")) {
+          throw std::runtime_error("Wayland initial configure failed");
+        }
+      }
+    } catch (...) {
+      destroyResources();
+      throw;
     }
   }
 
   ~WaylandWindow() override {
+    destroyResources();
+  }
+
+  void destroyResources() {
     popupMenu_.reset();
     popovers_.clear();
     if (shared_) {
@@ -1133,9 +1175,27 @@ public:
       if (viewport_) wp_viewport_destroy(viewport_);
       if (surface_) wl_surface_destroy(surface_);
     }
-    if (shared_) releaseWaylandConnection();
-    if (wakePipe_[0] >= 0) close(wakePipe_[0]);
-    if (wakePipe_[1] >= 0) close(wakePipe_[1]);
+    frameCallback_ = nullptr;
+    backgroundEffect_ = nullptr;
+    decoration_ = nullptr;
+    toplevel_ = nullptr;
+    xdgSurface_ = nullptr;
+    fractionalScale_ = nullptr;
+    viewport_ = nullptr;
+    surface_ = nullptr;
+    if (shared_) {
+      releaseWaylandConnection();
+      shared_ = nullptr;
+    }
+    display_ = nullptr;
+    if (wakePipe_[0] >= 0) {
+      close(wakePipe_[0]);
+      wakePipe_[0] = -1;
+    }
+    if (wakePipe_[1] >= 0) {
+      close(wakePipe_[1]);
+      wakePipe_[1] = -1;
+    }
   }
 
   void setLambdaWindow(::lambdaui::Window* window) override { lambdaWindow_ = window; }
@@ -1209,7 +1269,11 @@ public:
   }
 
   void setCursor(Cursor kind) override {
-    currentCursor_ = kind == Cursor::Inherit ? Cursor::Arrow : kind;
+    Cursor const next = kind == Cursor::Inherit ? Cursor::Arrow : kind;
+    if (next == currentCursor_) {
+      return;
+    }
+    currentCursor_ = next;
     applyCursor(currentCursor_);
   }
 
@@ -1359,6 +1423,10 @@ public:
     xdg_popup_add_listener(state->popup, &popupListener_, state.get());
     xdg_positioner_destroy(positioner);
 
+    if (state->popup && shared_->seat && state->grabSerial != 0) {
+      xdg_popup_grab(state->popup, shared_->seat, state->grabSerial);
+      state->grabbed = true;
+    }
     state->buffer = createWaylandMenuBuffer(shared_->shm, state->width, state->height);
     wl_surface_commit(state->surface);
     flushWaylandDisplay(shared_, "popup menu show");
@@ -1407,6 +1475,16 @@ public:
     state->height = std::max(1, static_cast<int>(std::lround(measured.height)));
 
     state->surface = wl_compositor_create_surface(shared_->compositor);
+    if (shared_->viewporter) {
+      wl_surface_set_buffer_scale(state->surface, 1);
+      state->viewport = wp_viewporter_get_viewport(shared_->viewporter, state->surface);
+      wp_viewport_set_source(state->viewport, wl_fixed_from_int(-1), wl_fixed_from_int(-1),
+                             wl_fixed_from_int(-1), wl_fixed_from_int(-1));
+      wp_viewport_set_destination(state->viewport, state->width, state->height);
+    } else {
+      wl_surface_set_buffer_scale(state->surface,
+                                  static_cast<std::int32_t>(std::max(1.f, std::round(dpiScaleX_))));
+    }
     state->xdgSurface = xdg_wm_base_get_xdg_surface(shared_->wmBase, state->surface);
     xdg_surface_add_listener(state->xdgSurface, &popoverXdgSurfaceListener_, state.get());
 
@@ -1422,6 +1500,10 @@ public:
     xdg_popup_add_listener(state->popup, &popoverListener_, state.get());
     xdg_positioner_destroy(positioner);
 
+    if (state->popup && shared_->seat && state->grabSerial != 0) {
+      xdg_popup_grab(state->popup, shared_->seat, state->grabSerial);
+      state->grabbed = true;
+    }
     wl_surface_commit(state->surface);
     tracePopover(*state, "show");
     flushWaylandDisplay(shared_, "popover show");
@@ -1716,18 +1798,26 @@ public:
   void handleKeyboardKeyForSurface(wl_surface* surface, linux_platform::XkbState* xkb,
                                    std::uint32_t key, std::uint32_t state, std::uint32_t serial) {
     if (WaylandPopoverSurfaceState* popover = popoverForSurface(surface)) {
+      PopoverSurfaceId const popoverId = popover->id;
       bool const pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
       KeyCode const keyCode = xkb ? xkb->keyCodeForEvdevKey(key) : keys::Unknown;
       dispatchPopoverKey(*popover, keyCode, pressed);
       if (pressed && linux_platform::shouldEmitTextInputForModifiers(currentModifiers_)) {
-        std::string text = xkb ? xkb->utf8ForEvdevKey(key) : std::string{};
-        if (!text.empty()) {
-          dispatchPopoverText(*popover, std::move(text));
+        if (WaylandPopoverSurfaceState* livePopover = popoverForId(popoverId)) {
+          std::string text = xkb ? xkb->utf8ForEvdevKey(key) : std::string{};
+          if (!text.empty()) {
+            dispatchPopoverText(*livePopover, std::move(text));
+          }
         }
       }
       return;
     }
     handleKeyboardKey(xkb, key, state, serial);
+  }
+
+  void syncKeyboardModifiers(linux_platform::XkbState* xkb) {
+    if (!xkb) return;
+    currentModifiers_ = xkb->modifiers();
   }
 
   void handleKeyboardModifiers(linux_platform::XkbState* xkb, std::uint32_t depressed,
@@ -1789,13 +1879,14 @@ private:
   }
 
   void dismissPopoverState(WaylandPopoverSurfaceState* state) {
-    if (!state) {
+    if (!state || state->closing) {
       return;
     }
     if (state->dispatchDepth > 0) {
       state->closeAfterEvent = true;
       return;
     }
+    state->closing = true;
     if (shared_ && shared_->popupPointerSurface == state->surface) {
       shared_->popupPointerSurface = nullptr;
       if (shared_->popupPointerFocus == this) {
@@ -1808,13 +1899,19 @@ private:
         shared_->keyboardFocus = nullptr;
       }
     }
+    if (shared_ && shared_->repeatSurface == state->surface) {
+      stopKeyboardRepeat(shared_);
+    }
     auto it = std::find_if(popovers_.begin(), popovers_.end(),
                            [&](std::unique_ptr<WaylandPopoverSurfaceState> const& candidate) {
                              return candidate.get() == state;
                            });
+    std::unique_ptr<WaylandPopoverSurfaceState> removed;
     if (it != popovers_.end()) {
+      removed = std::move(*it);
       popovers_.erase(it);
     }
+    removed.reset();
     flushWaylandDisplay(shared_, "popover dismiss");
   }
 
@@ -2078,10 +2175,6 @@ private:
       renderPopupMenu(*state);
       commitPopupMenuBuffer(*state);
       state->committed = true;
-      if (!state->grabbed && state->popup && state->shared && state->shared->seat && state->grabSerial != 0) {
-        xdg_popup_grab(state->popup, state->shared->seat, state->grabSerial);
-        state->grabbed = true;
-      }
       flushWaylandDisplay(state->shared, "popup configure");
     }
   }
@@ -2108,11 +2201,6 @@ private:
       state->owner->renderPopover(*state, "initial-configure");
       state->committed = true;
       if (state->redrawRequested) state->owner->requestPopoverFrame(*state);
-      if (!state->grabbed && state->popup && state->shared && state->shared->seat &&
-          state->grabSerial != 0) {
-        xdg_popup_grab(state->popup, state->shared->seat, state->grabSerial);
-        state->grabbed = true;
-      }
       flushWaylandDisplay(state->shared, "popover configure");
     }
   }
@@ -2263,6 +2351,7 @@ private:
                                  static_cast<int>(std::lround(size_.height)));
     updateViewportDestination();
     updateBackgroundEffectRegion();
+    updateOpaqueRegion();
     if (lambdaWindow_) lambdaWindow_->updateCanvasDpiScale(dpiScaleX_, dpiScaleY_);
     queueResizeEvent();
     applyCursor(currentCursor_);
@@ -2304,6 +2393,18 @@ private:
     updateViewportDestination();
     if (lambdaWindow_) lambdaWindow_->updateCanvasDpiScale(dpiScaleX_, dpiScaleY_);
     resizeCanvasForCurrentSize();
+    for (auto& popover : popovers_) {
+      if (!popover || popover->closing) continue;
+      if (popover->surface && !popover->viewport) {
+        wl_surface_set_buffer_scale(popover->surface,
+                                    static_cast<std::int32_t>(std::max(1.f, std::round(scale))));
+      }
+      if (popover->canvas) {
+        popover->canvas->updateDpiScale(dpiScaleX_, dpiScaleY_);
+        popover->canvas->resize(popover->width, popover->height);
+        requestPopoverRedraw(*popover);
+      }
+    }
     Application::instance().eventQueue().post(WindowEvent{.kind = WindowEvent::Kind::DpiChanged,
                                                           .handle = handle_,
                                                           .dpi = dpiScaleX_,
@@ -2318,13 +2419,13 @@ private:
     if (!viewport_) return;
     int const logicalWidth = std::max(1, static_cast<int>(std::lround(size_.width)));
     int const logicalHeight = std::max(1, static_cast<int>(std::lround(size_.height)));
-    int const sourceWidth = std::max(1, static_cast<int>(std::lround(size_.width * dpiScaleX_)));
-    int const sourceHeight = std::max(1, static_cast<int>(std::lround(size_.height * dpiScaleY_)));
+    // Unset source rectangle (-1) so the compositor always maps the full attached buffer
+    // to the logical destination size regardless of integer buffer_scale or fractional DPI.
     wp_viewport_set_source(viewport_,
-                           wl_fixed_from_int(0),
-                           wl_fixed_from_int(0),
-                           wl_fixed_from_int(sourceWidth),
-                           wl_fixed_from_int(sourceHeight));
+                           wl_fixed_from_int(-1),
+                           wl_fixed_from_int(-1),
+                           wl_fixed_from_int(-1),
+                           wl_fixed_from_int(-1));
     wp_viewport_set_destination(viewport_, logicalWidth, logicalHeight);
   }
 
@@ -2360,7 +2461,8 @@ private:
   }
 
   void applyCursor(Cursor cursor) {
-    if (!shared_ || !shared_->pointer || pointerEnterSerial_ == 0 || !canSendWaylandRequests(shared_)) {
+    if (!shared_ || !shared_->pointer || shared_->pointerFocus != this || pointerEnterSerial_ == 0 ||
+        !canSendWaylandRequests(shared_)) {
       return;
     }
     int const scale = static_cast<int>(std::max(1.f, std::round(dpiScaleX_)));
@@ -2869,6 +2971,8 @@ void clipboardOfferAction(void*, wl_data_offer*, std::uint32_t) {}
 void clipboardSourceTarget(void*, wl_data_source*, char const*) {}
 
 void clipboardSourceSend(void* data, wl_data_source* source, char const* mimeType, int fd) {
+  static bool const ignoreSigpipe = (std::signal(SIGPIPE, SIG_IGN), true);
+  (void)ignoreSigpipe;
   auto* shared = static_cast<SharedWaylandConnection*>(data);
   if (!shared || source != shared->clipboardSource || !mimeType || !clipboardTextMime(mimeType)) {
     close(fd);
@@ -2989,7 +3093,7 @@ void sharedRegistryRemove(void* data, wl_registry*, std::uint32_t name) {
   for (WaylandWindow* window : shared->windows) {
     if (window) window->handleOutputRemoved(removed);
   }
-  if ((*it)->output) wl_output_destroy((*it)->output);
+  if ((*it)->output) releaseWlOutput((*it)->output);
   shared->outputs.erase(it);
 }
 
@@ -2999,13 +3103,29 @@ void sharedWmPing(void*, xdg_wm_base* base, std::uint32_t serial) {
 
 void sharedSeatCapabilities(void* data, wl_seat* seat, std::uint32_t caps) {
   auto* shared = static_cast<SharedWaylandConnection*>(data);
-  if ((caps & WL_SEAT_CAPABILITY_POINTER) && !shared->pointer) {
-    shared->pointer = wl_seat_get_pointer(seat);
-    wl_pointer_add_listener(shared->pointer, &sharedPointerListener, shared);
+  if (caps & WL_SEAT_CAPABILITY_POINTER) {
+    if (!shared->pointer) {
+      shared->pointer = wl_seat_get_pointer(seat);
+      wl_pointer_add_listener(shared->pointer, &sharedPointerListener, shared);
+    }
+  } else if (shared->pointer) {
+    releaseWlPointer(shared->pointer);
+    shared->pointer = nullptr;
+    shared->pointerFocus = nullptr;
+    shared->popupPointerFocus = nullptr;
+    shared->popupPointerSurface = nullptr;
   }
-  if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !shared->keyboard) {
-    shared->keyboard = wl_seat_get_keyboard(seat);
-    wl_keyboard_add_listener(shared->keyboard, &sharedKeyboardListener, shared);
+  if (caps & WL_SEAT_CAPABILITY_KEYBOARD) {
+    if (!shared->keyboard) {
+      shared->keyboard = wl_seat_get_keyboard(seat);
+      wl_keyboard_add_listener(shared->keyboard, &sharedKeyboardListener, shared);
+    }
+  } else if (shared->keyboard) {
+    stopKeyboardRepeat(shared);
+    releaseWlKeyboard(shared->keyboard);
+    shared->keyboard = nullptr;
+    shared->keyboardFocus = nullptr;
+    shared->keyboardSurface = nullptr;
   }
   ensureClipboardDataDevice(shared);
 }
@@ -3115,6 +3235,9 @@ void sharedKeyboardEnter(void* data, wl_keyboard*, std::uint32_t serial, wl_surf
   }
   shared->keyboardFocus = window;
   shared->keyboardSurface = window ? surface : nullptr;
+  if (window) {
+    window->syncKeyboardModifiers(shared->xkb.get());
+  }
   if (window && window != previousFocus) {
     Application::instance().eventQueue().post(WindowEvent{WindowEvent::Kind::FocusGained,
                                                           window->handle()});
