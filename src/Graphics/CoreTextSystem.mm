@@ -2965,7 +2965,7 @@ Size CoreTextSystem::measure(AttributedString const& text, float maxWidth, TextL
   if (text.utf8.empty()) {
     return {};
   }
-  if (options.maxLines > 0) {
+  if (options.maxLines > 0 || paragraphCachePredicate(text, options)) {
     std::shared_ptr<TextLayout const> const L = layout(text, maxWidth, options);
     return L ? L->measuredSize : Size{};
   }
@@ -3321,6 +3321,28 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedStri
   }
 
   float const maxWidth = options.wrapping == TextWrapping::NoWrap ? 0.f : box.width;
+  if (paragraphCachePredicate(text, options)) {
+    std::shared_ptr<TextLayout const> base = layout(text, maxWidth, options);
+    if (!base) {
+      return nullptr;
+    }
+    std::shared_ptr<TextLayout const> boxed;
+    if (options.horizontalAlignment == HorizontalAlignment::Leading &&
+        options.verticalAlignment == VerticalAlignment::Top) {
+      boxed = std::move(base);
+    } else {
+      std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
+      detail::applyBoxOptions(*mut, box, options);
+      boxed = std::shared_ptr<TextLayout const>(std::move(mut));
+    }
+    d->lastBoxed_.box = box;
+    d->lastBoxed_.prevOptions = options;
+    d->lastBoxed_.prevUtf8 = text.utf8;
+    d->lastBoxed_.prevRuns.assign(text.runs.begin(), text.runs.end());
+    d->lastBoxed_.layout = boxed;
+    return boxed;
+  }
+
   std::uint32_t const wq = quantizeWidth(maxWidth);
   std::int32_t const ml = options.maxLines;
   std::uint32_t const boxWQ = quantizeWidth(box.width);

@@ -137,8 +137,30 @@ AttributedString attributedText(TextInput const& input,
   return attributed;
 }
 
+struct CachedAttributedText {
+  std::string text;
+  ResolvedTextInputStyle style{};
+  AttributedString attributed{};
+  bool valid = false;
+};
+
+AttributedString const& cachedAttributedText(TextInput const& input,
+                                             ResolvedTextInputStyle const& style,
+                                             CachedAttributedText& cache) {
+  std::string const text = input.value.get();
+  if (cache.valid && cache.text == text && cache.style == style) {
+    return cache.attributed;
+  }
+  cache.text = text;
+  cache.style = style;
+  cache.attributed = attributedText(input, style);
+  cache.valid = true;
+  return cache.attributed;
+}
+
 Size textInputFrameSize(TextInput const& input, ResolvedTextInputStyle const& style,
-                        LayoutConstraints const& constraints, TextSystem& textSystem) {
+                        LayoutConstraints const& constraints, TextSystem& textSystem,
+                        CachedAttributedText* attrCache = nullptr) {
   float const borderInset = std::max(style.chrome.borderWidth, style.chrome.borderFocusWidth);
   float const padX = style.chrome.paddingH + borderInset;
   float const padY = style.chrome.paddingV + borderInset;
@@ -156,7 +178,11 @@ Size textInputFrameSize(TextInput const& input, ResolvedTextInputStyle const& st
     measured.width = constraints.maxWidth;
   } else {
     TextLayoutOptions const options = textInputLayoutOptions(input, style);
-    measured = textSystem.measure(attributedText(input, style), maxTextWidth, options);
+    if (attrCache) {
+      measured = textSystem.measure(cachedAttributedText(input, style, *attrCache), maxTextWidth, options);
+    } else {
+      measured = textSystem.measure(attributedText(input, style), maxTextWidth, options);
+    }
     measured.width += 2.f * padX;
     measured.height += 2.f * padY;
   }
@@ -198,12 +224,15 @@ Rect textBox(Size frameSize, ResolvedTextInputStyle const& style) {
 void setTextLayout(scenegraph::TextNode& node, TextInput const& input,
                    ResolvedTextInputStyle const& style, TextSystem& textSystem,
                    Size frameSize,
-                   std::shared_ptr<detail::TextEditLayoutResult> const& layoutResult = {}) {
+                   std::shared_ptr<detail::TextEditLayoutResult> const& layoutResult = {},
+                   CachedAttributedText* attrCache = nullptr) {
   Rect const box = textBox(frameSize, style);
   Rect const layoutBox = Rect::sharp(0.f, 0.f, box.width, box.height);
   node.setBounds(box);
-  auto layout = textSystem.layout(attributedText(input, style), layoutBox,
-                                  textInputLayoutOptions(input, style));
+  TextLayoutOptions const options = textInputLayoutOptions(input, style);
+  auto layout = attrCache
+                    ? textSystem.layout(cachedAttributedText(input, style, *attrCache), layoutBox, options)
+                    : textSystem.layout(attributedText(input, style), layoutBox, options);
   node.setLayout(layout);
   if (layoutResult) {
     *layoutResult = detail::makeTextEditLayoutResult(
@@ -218,7 +247,8 @@ void setTextLayoutIfNeeded(scenegraph::TextNode& node,
                            Size frameSize,
                            std::shared_ptr<detail::TextEditLayoutResult> const& layoutResult,
                            std::shared_ptr<std::string> const& lastLayoutText,
-                           std::shared_ptr<Rect> const& lastLayoutBox) {
+                           std::shared_ptr<Rect> const& lastLayoutBox,
+                           CachedAttributedText* attrCache = nullptr) {
   Rect const box = textBox(frameSize, style);
   node.setBounds(box);
   std::string const currentText = input.value.get();
@@ -230,7 +260,7 @@ void setTextLayoutIfNeeded(scenegraph::TextNode& node,
     }
     return;
   }
-  setTextLayout(node, input, style, textSystem, frameSize, layoutResult);
+  setTextLayout(node, input, style, textSystem, frameSize, layoutResult, attrCache);
   if (lastLayoutText) {
     *lastLayoutText = currentText;
   }
@@ -345,8 +375,9 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   Theme const theme = ctx.environmentBinding().value<ThemeKey>();
   ResolvedTextInputStyle const resolved = resolveTextInputStyle(style, theme);
   auto resolvedStyle = std::make_shared<ResolvedTextInputStyle>(resolved);
+  auto attrCache = std::make_shared<CachedAttributedText>();
   auto frameSize = std::make_shared<Size>(
-      textInputFrameSize(*this, resolved, ctx.constraints(), ctx.textSystem()));
+      textInputFrameSize(*this, resolved, ctx.constraints(), ctx.textSystem(), attrCache.get()));
 
   auto wrapper = std::make_unique<scenegraph::RectNode>(
       Rect{0.f, 0.f, frameSize->width, frameSize->height},
@@ -364,7 +395,7 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
           .anchorByte = static_cast<int>(value.get().size()),
       }});
   auto layoutResult = std::make_shared<detail::TextEditLayoutResult>();
-  setTextLayout(*rawText, *this, resolved, ctx.textSystem(), *frameSize, layoutResult);
+  setTextLayout(*rawText, *this, resolved, ctx.textSystem(), *frameSize, layoutResult, attrCache.get());
   auto lastLayoutText = std::make_shared<std::string>(valueState.peek());
   auto lastLayoutBox = std::make_shared<Rect>(textBox(*frameSize, resolved));
 
@@ -844,22 +875,22 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   TextSystem* textSystem = &ctx.textSystem();
   rawWrapper->setLayoutConstraints(ctx.constraints());
   rawWrapper->setRelayout([rawWrapper, rawText, rawSelectionLayer, rawCaretLayer, input = *this,
-                           resolvedStyle,
+                           resolvedStyle, attrCache,
                            frameSize, layoutResult, textSystem, lastLayoutText,
                            lastLayoutBox](LayoutConstraints const& constraints) mutable {
-    *frameSize = textInputFrameSize(input, *resolvedStyle, constraints, *textSystem);
+    *frameSize = textInputFrameSize(input, *resolvedStyle, constraints, *textSystem, attrCache.get());
     rawWrapper->setSize(*frameSize);
     rawSelectionLayer->setBounds(Rect{0.f, 0.f, frameSize->width, frameSize->height});
     rawCaretLayer->setBounds(Rect{0.f, 0.f, frameSize->width, frameSize->height});
     setTextLayoutIfNeeded(*rawText, input, *resolvedStyle, *textSystem, *frameSize,
-                          layoutResult, lastLayoutText, lastLayoutBox);
+                          layoutResult, lastLayoutText, lastLayoutBox, attrCache.get());
   });
 
   Reactive::withOwner(ctx.owner(), [rawWrapper, rawText, rawSelectionLayer, rawCaretLayer,
                                     valueState, selectionState, focusState, caretOpacity,
                                     draggingSelection,
                                     input = *this,
-                                    theme, themeSignal, resolvedStyle, frameSize, layoutResult,
+                                    theme, themeSignal, resolvedStyle, attrCache, frameSize, layoutResult,
                                     textSystem = &ctx.textSystem(),
                                     lastLayoutText, lastLayoutBox,
                                     requestRedraw = ctx.redrawCallback()] {
@@ -869,7 +900,7 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
     });
     Reactive::Effect([rawWrapper, rawText, rawSelectionLayer, rawCaretLayer, valueState,
                       selectionState, focusState, caretOpacity, draggingSelection,
-                      input, theme, themeSignal, resolvedStyle, frameSize,
+                      input, theme, themeSignal, resolvedStyle, attrCache, frameSize,
                       layoutResult, textSystem, lastLayoutText, lastLayoutBox,
                       lastMeasuredText, requestRedraw] {
       Theme const& currentTheme = themeSignal ? themeSignal->get() : theme;
@@ -890,7 +921,7 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
           intrinsicConstraints.minHeight = 0.f;
           intrinsicConstraints.maxHeight = std::numeric_limits<float>::infinity();
           Size const nextFrame = textInputFrameSize(
-              input, *resolvedStyle, intrinsicConstraints, *textSystem);
+              input, *resolvedStyle, intrinsicConstraints, *textSystem, attrCache.get());
           if (std::fabs(nextFrame.width - frameSize->width) <= 0.01f &&
               std::fabs(nextFrame.height - frameSize->height) <= 0.01f) {
             needsAncestorRelayout = false;
@@ -907,7 +938,8 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
         selectionState = clamped;
       }
       if (styleChanged) {
-        setTextLayout(*rawText, input, *resolvedStyle, *textSystem, *frameSize, layoutResult);
+        setTextLayout(*rawText, input, *resolvedStyle, *textSystem, *frameSize, layoutResult,
+                      attrCache.get());
         if (lastLayoutText) {
           *lastLayoutText = text;
         }
@@ -916,7 +948,7 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
         }
       } else {
         setTextLayoutIfNeeded(*rawText, input, *resolvedStyle, *textSystem, *frameSize,
-                              layoutResult, lastLayoutText, lastLayoutBox);
+                              layoutResult, lastLayoutText, lastLayoutBox, attrCache.get());
       }
       bool const focused = focusState.get();
       if (!focused) {
