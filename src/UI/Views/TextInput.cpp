@@ -2,9 +2,10 @@
 
 #include <Lambda/UI/Application.hpp>
 #include <Lambda/UI/Detail/Runtime.hpp>
+#include <Lambda/UI/EventQueue.hpp>
+#include <Lambda/UI/Events.hpp>
 #include <Lambda/UI/KeyCodes.hpp>
 #include <Lambda/Graphics/TextSystem.hpp>
-#include <Lambda/Reactive/Animation.hpp>
 #include <Lambda/Reactive/Effect.hpp>
 #include <Lambda/UI/InteractionData.hpp>
 #include <Lambda/SceneGraph/RectNode.hpp>
@@ -18,6 +19,7 @@
 #include <Lambda/UI/Views/Text.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -411,7 +413,22 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   interaction->focusable_ = !disabled;
   Signal<bool> focusState{false};
   interaction->focusSignals.push_back(focusState);
-  Animated<float> caretOpacity{1.f};
+  struct CaretBlinkState {
+    bool visible = true;
+    std::uint64_t timerId = 0;
+    EventSubscription subscription;
+
+    void stop() {
+      if (timerId != 0) {
+        if (Application::hasInstance()) {
+          Application::instance().cancelTimer(timerId);
+        }
+        timerId = 0;
+      }
+      subscription.reset();
+    }
+  };
+  auto caretBlink = std::make_shared<CaretBlinkState>();
   bool const hasControlledSelection = selection.has_value();
 
   auto selectionLayer = std::make_unique<scenegraph::RenderNode>(
@@ -431,10 +448,10 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
 
   auto caretLayer = std::make_unique<scenegraph::RenderNode>(
       Rect{0.f, 0.f, frameSize->width, frameSize->height},
-      [layoutResult, selectionState, focusState, frameSize, resolvedStyle, caretOpacity,
+      [layoutResult, selectionState, focusState, frameSize, resolvedStyle, caretBlink,
        hasControlledSelection](
           Canvas& canvas, Rect) {
-        if ((!focusState.peek() && !hasControlledSelection) || caretOpacity.peek() < 0.5f) {
+        if ((!focusState.peek() && !hasControlledSelection) || !caretBlink->visible) {
           return;
         }
         drawCaret(canvas, *layoutResult, selectionState.peek(), *frameSize, *resolvedStyle);
@@ -887,7 +904,7 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   });
 
   Reactive::withOwner(ctx.owner(), [rawWrapper, rawText, rawSelectionLayer, rawCaretLayer,
-                                    valueState, selectionState, focusState, caretOpacity,
+                                    valueState, selectionState, focusState, caretBlink,
                                     draggingSelection,
                                     input = *this,
                                     theme, themeSignal, resolvedStyle, attrCache, frameSize, layoutResult,
@@ -895,11 +912,11 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
                                     lastLayoutText, lastLayoutBox,
                                     requestRedraw = ctx.redrawCallback()] {
     auto lastMeasuredText = std::make_shared<std::string>(valueState.peek());
-    Reactive::onCleanup([caretOpacity] {
-      caretOpacity.stop();
+    Reactive::onCleanup([caretBlink] {
+      caretBlink->stop();
     });
     Reactive::Effect([rawWrapper, rawText, rawSelectionLayer, rawCaretLayer, valueState,
-                      selectionState, focusState, caretOpacity, draggingSelection,
+                      selectionState, focusState, caretBlink, draggingSelection,
                       input, theme, themeSignal, resolvedStyle, attrCache, frameSize,
                       layoutResult, textSystem, lastLayoutText, lastLayoutBox,
                       lastMeasuredText, requestRedraw] {
@@ -955,14 +972,32 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
         *draggingSelection = false;
       }
       if (focused && !input.disabled) {
-        caretOpacity.set(1.f, Transition::instant());
-        caretOpacity.play(0.f, AnimationOptions{
-            .transition = Transition::custom([](float t) { return t < 0.5f ? 0.f : 1.f; }, 1.06f),
-            .repeat = AnimationOptions::kRepeatForever,
-        });
+        caretBlink->visible = true;
+        caretBlink->stop();
+        if (Application::hasInstance()) {
+          auto& app = Application::instance();
+          std::uint64_t const tid =
+              app.scheduleRepeatingTimer(std::chrono::milliseconds(530));
+          if (tid != 0) {
+            caretBlink->timerId = tid;
+            std::weak_ptr<CaretBlinkState> weakBlink = caretBlink;
+            caretBlink->subscription = app.eventQueue().on<TimerEvent>(
+                [weakBlink, rawCaretLayer, requestRedraw](TimerEvent const& event) {
+                  auto blink = weakBlink.lock();
+                  if (!blink || event.timerId == 0 || event.timerId != blink->timerId) {
+                    return;
+                  }
+                  blink->visible = !blink->visible;
+                  rawCaretLayer->invalidate();
+                  if (requestRedraw) {
+                    requestRedraw();
+                  }
+                });
+          }
+        }
       } else {
-        caretOpacity.stop();
-        caretOpacity.set(1.f, Transition::instant());
+        caretBlink->stop();
+        caretBlink->visible = true;
       }
       rawWrapper->setStroke(focused && !input.disabled
                                 ? StrokeStyle::solid(resolvedStyle->chrome.borderFocusColor,
@@ -970,14 +1005,6 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
                                 : StrokeStyle::solid(resolvedStyle->chrome.borderColor,
                                                      resolvedStyle->chrome.borderWidth));
       rawSelectionLayer->invalidate();
-      rawCaretLayer->invalidate();
-      if (requestRedraw) {
-        requestRedraw();
-      }
-    });
-    Reactive::Effect([rawCaretLayer, caretOpacity, focusState, requestRedraw] {
-      (void)caretOpacity.get();
-      (void)focusState.get();
       rawCaretLayer->invalidate();
       if (requestRedraw) {
         requestRedraw();
