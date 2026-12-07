@@ -37,7 +37,9 @@ void MacClipboard::writeText(std::string text) {
 }
 
 bool MacClipboard::hasText() const {
-  return readText().has_value();
+  NSPasteboard* pb = [NSPasteboard generalPasteboard];
+  NSString* s = [pb stringForType:NSPasteboardTypeString];
+  return s != nil && s.length > 0;
 }
 
 } // namespace lambdaui

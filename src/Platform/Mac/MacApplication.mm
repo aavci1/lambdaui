@@ -216,6 +216,16 @@ NSURL* directoryURL(NSSearchPathDirectory directory, std::string const& explicit
 
 class MacApplication final : public platform::Application {
 public:
+  ~MacApplication() override {
+    if (delegate_) {
+      delegate_.owner = nullptr;
+      if (NSApp && [NSApp delegate] == delegate_) {
+        [NSApp setDelegate:nil];
+      }
+      delegate_ = nil;
+    }
+  }
+
   void initialize() override {
     [NSApplication sharedApplication];
 #if defined(LAMBDAUI_TESTING)
@@ -433,7 +443,8 @@ private:
     if (shortcut.key == 0 && shortcut.modifiers == Modifiers::None) {
       shortcut = roleShortcut(item.role);
     }
-    NSString* key = keyEquivalent(shortcut.key);
+    bool const hasShortcut = shortcut.matches(shortcut.key, shortcut.modifiers);
+    NSString* key = hasShortcut ? keyEquivalent(shortcut.key) : @"";
     NSMenuItem* nsItem = [[NSMenuItem alloc] initWithTitle:ns(title)
                                                     action:@selector(lambdaMenuAction:)
                                              keyEquivalent:(key ? key : @"")];
@@ -442,7 +453,7 @@ private:
       nsItem.representedObject = ns(actionName);
     }
     nsItem.state = item.checked ? NSControlStateValueOn : NSControlStateValueOff;
-    if (shortcut.matches(shortcut.key, shortcut.modifiers)) {
+    if (hasShortcut) {
       nsItem.keyEquivalentModifierMask = modifierMask(shortcut.modifiers);
       claimedShortcuts_.insert(shortcut);
     }

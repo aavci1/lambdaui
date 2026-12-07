@@ -42,6 +42,15 @@ class Window;
 CVReturn lambdaHandleDisplayLinkTick(MacMetalWindow* platform);
 
 namespace {
+CGFloat safeBackingScale(NSWindow* window) {
+  CGFloat scale = window ? window.backingScaleFactor : 0.0;
+  if (scale <= 0.0) {
+    NSScreen* screen = [NSScreen mainScreen];
+    scale = screen ? screen.backingScaleFactor : 0.0;
+  }
+  return scale > 0.0 ? scale : 1.0;
+}
+
 bool liveResizeDispatchFilter(Event const& event) {
   return std::visit(
       [](auto const& value) -> bool {
@@ -107,7 +116,7 @@ void postTextInput(LambdaMetalView* view, std::string text);
   }
   metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   metalLayer.framebufferOnly = YES;
-  metalLayer.contentsScale = [NSScreen mainScreen].backingScaleFactor;
+  metalLayer.contentsScale = lambdaui::safeBackingScale(nil);
   metalLayer.contentsGravity = kCAGravityTopLeft;
   metalLayer.opaque = NO;
   metalLayer.backgroundColor = [[NSColor clearColor] CGColor];
@@ -155,11 +164,7 @@ void postTextInput(LambdaMetalView* view, std::string text);
 }
 
 - (CGFloat)lambdaBackingScale {
-  NSWindow* w = self.window;
-  if (w) {
-    return w.backingScaleFactor;
-  }
-  return [NSScreen mainScreen].backingScaleFactor;
+  return lambdaui::safeBackingScale(self.window);
 }
 
 - (void)layout {
@@ -317,7 +322,7 @@ void postTextInput(LambdaMetalView* view, std::string text);
   (void)range;
   (void)actualRange;
   NSWindow* w = self.window;
-  return w ? [w convertRectToScreen:w.frame] : NSZeroRect;
+  return w ? w.frame : NSZeroRect;
 }
 
 @end
@@ -564,7 +569,7 @@ struct MacMetalWindow::Impl {
   unsigned int handle_{0};
   id displayLink_ = nil;
   CVDisplayLinkRef legacyDisplayLink_{nullptr};
-  std::atomic<bool> frameRequested_{false};
+  std::shared_ptr<std::atomic<bool>> frameRequested_{std::make_shared<std::atomic<bool>>(false)};
   std::atomic<bool> frameEventQueued_{false};
   std::atomic<bool> legacyDisplayLinkRunning_{false};
   Cursor currentCursor_{Cursor::Inherit};
@@ -807,16 +812,21 @@ bool MacPopoverSurface::show(LambdaMetalView* parentView, Rect anchor) {
   if (!canvas_) {
     return false;
   }
-  canvas_->updateDpiScale(static_cast<float>([parentView window].backingScaleFactor),
-                          static_cast<float>([parentView window].backingScaleFactor));
+  float const initialScale = static_cast<float>(safeBackingScale([parentView window]));
+  canvas_->updateDpiScale(initialScale, initialScale);
   canvas_->resize(static_cast<int>(std::lround(size_.width)), static_cast<int>(std::lround(size_.height)));
   host_->mount(size_);
 
-  [nativePopover_ showRelativeToRect:nsRect(anchor) ofView:parentView preferredEdge:preferredEdge()];
-  if (view_.window) {
-    [view_.window makeFirstResponder:view_];
+  {
+    EventScope showScope(*this);
+    [nativePopover_ showRelativeToRect:nsRect(anchor) ofView:parentView preferredEdge:preferredEdge()];
+    if (view_.window) {
+      [view_.window makeFirstResponder:view_];
+    }
+    if (!closeAfterEvent_ && !closing_) {
+      render();
+    }
   }
-  render();
   return true;
 }
 
@@ -861,6 +871,8 @@ void MacPopoverSurface::render() {
     return;
   }
   [view_ updateDrawableSize];
+  float const dpiScale = static_cast<float>(safeBackingScale(view_.window ? view_.window : (parentView_ ? parentView_.window : nil)));
+  canvas_->updateDpiScale(dpiScale, dpiScale);
   canvas_->resize(static_cast<int>(std::lround(std::max(1.f, size_.width))),
                   static_cast<int>(std::lround(std::max(1.f, size_.height))));
   canvas_->beginFrame();
@@ -964,9 +976,13 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
   if (!w) {
     return;
   }
+  unsigned int const windowHandle = w->handle();
   void (^block)(void) = ^{
+    if (!lambdaui::Application::hasInstance()) {
+      return;
+    }
     lambdaui::Application::instance().eventQueue().post(lambdaui::WindowEvent{lambdaui::WindowEvent::Kind::CloseRequest,
-                                                                        w->handle(), lambdaui::Size{}, 1.0f});
+                                                                        windowHandle, lambdaui::Size{}, 1.0f});
   };
   if ([NSThread isMainThread]) {
     block();
@@ -1079,6 +1095,16 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerMove, event);
 }
 
+- (void)rightMouseDragged:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerMove(event); return; }
+  lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerMove, event);
+}
+
+- (void)otherMouseDragged:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerMove(event); return; }
+  lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerMove, event);
+}
+
 - (void)rightMouseDown:(NSEvent*)event {
   if (self.popoverSurface) { self.popoverSurface->handlePointerDown(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerDown, event);
@@ -1166,9 +1192,13 @@ void MacMetalWindow::applyTitlebarMode() {
   }
 
   if (d->titlebarMode_ == WindowTitlebarMode::System) {
+    [d->window_ setStyleMask:([d->window_ styleMask] & ~NSWindowStyleMaskFullSizeContentView)];
     [d->window_ setTitleVisibility:NSWindowTitleVisible];
     [d->window_ setTitlebarAppearsTransparent:NO];
     [d->window_ setMovableByWindowBackground:NO];
+    if (@available(macOS 11.0, *)) {
+      [d->window_ setTitlebarSeparatorStyle:NSTitlebarSeparatorStyleAutomatic];
+    }
     setStandardWindowButtonsHidden(d->window_, NO);
     return;
   }
@@ -1255,11 +1285,13 @@ void MacMetalWindow::applyBackground() {
                                    green:std::clamp(tint.g, 0.f, 1.f)
                                     blue:std::clamp(tint.b, 0.f, 1.f)
                                    alpha:std::clamp(tint.a, 0.f, 1.f)] CGColor];
-    [d->metalView_ removeFromSuperview];
     d->metalView_.frame = d->materialView_.bounds;
-    [d->materialView_ addSubview:d->metalView_
-                       positioned:NSWindowAbove
-                       relativeTo:d->tintView_];
+    if ([d->metalView_ superview] != d->materialView_) {
+      [d->metalView_ removeFromSuperview];
+      [d->materialView_ addSubview:d->metalView_
+                         positioned:NSWindowAbove
+                         relativeTo:d->tintView_];
+    }
   } else {
     if (d->tintView_) {
       [d->tintView_ removeFromSuperview];
@@ -1272,6 +1304,7 @@ void MacMetalWindow::applyBackground() {
       [d->window_ setContentView:d->metalView_];
       d->materialView_ = nil;
     }
+    [d->window_ setAppearance:nil];
     [d->window_ setOpaque:d->background_.kind != WindowBackgroundKind::Transparent];
     [d->window_ setBackgroundColor:d->background_.kind == WindowBackgroundKind::Transparent
                                       ? [NSColor clearColor]
@@ -1298,8 +1331,8 @@ MacMetalWindow::MacMetalWindow(const WindowConfig& config) : d(std::make_unique<
   }
 
   NSScreen* screen = [NSScreen mainScreen];
-  NSRect visible = screen.visibleFrame;
   NSSize size = NSMakeSize(static_cast<CGFloat>(config.size.width), static_cast<CGFloat>(config.size.height));
+  NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, size.width, size.height);
   CGFloat x = visible.origin.x + (visible.size.width - size.width) * 0.5;
   CGFloat y = visible.origin.y + (visible.size.height - size.height) * 0.5;
   NSRect contentRect = NSMakeRect(x, y, size.width, size.height);
@@ -1343,9 +1376,12 @@ MacMetalWindow::MacMetalWindow(const WindowConfig& config) : d(std::make_unique<
   [d->window_ setDelegate:d->delegate_];
 
   if (config.fullscreen) {
-    NSWindow* w = d->window_;
+    __weak NSWindow* weakWindow = d->window_;
     dispatch_async(dispatch_get_main_queue(), ^{
-      [w toggleFullScreen:nil];
+      NSWindow* w = weakWindow;
+      if (w) {
+        [w toggleFullScreen:nil];
+      }
     });
   }
   if (@available(macOS 14.0, *)) {
@@ -1369,25 +1405,38 @@ MacMetalWindow::MacMetalWindow(const WindowConfig& config) : d(std::make_unique<
 }
 
 MacMetalWindow::~MacMetalWindow() {
-  if (d && d->displayLink_) {
-    [d->displayLink_ invalidate];
-    d->displayLink_ = nil;
-  }
-  if (d && d->legacyDisplayLink_) {
+  if (d) {
+    if (d->frameRequested_) {
+      d->frameRequested_->store(false, std::memory_order_release);
+    }
+    if (d->displayLink_) {
+      [d->displayLink_ invalidate];
+      d->displayLink_ = nil;
+    }
+    if (d->legacyDisplayLink_) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    CVDisplayLinkStop(d->legacyDisplayLink_);
-    CVDisplayLinkRelease(d->legacyDisplayLink_);
+      CVDisplayLinkStop(d->legacyDisplayLink_);
+      CVDisplayLinkRelease(d->legacyDisplayLink_);
 #pragma clang diagnostic pop
-    d->legacyDisplayLink_ = nullptr;
-  }
-  if (d && d->delegate_) {
-    d->delegate_.platform = nullptr;
-  }
-  if (d && d->window_) {
-    [d->window_ setDelegate:nil];
-  }
-  if (d) {
+      d->legacyDisplayLink_ = nullptr;
+    }
+    auto popovers = std::move(d->popovers_);
+    d->popovers_.clear();
+    for (auto& popover : popovers) {
+      if (popover) {
+        popover->close();
+      }
+    }
+    popovers.clear();
+    if (d->delegate_) {
+      d->delegate_.platform = nullptr;
+    }
+    if (d->window_) {
+      [d->window_ setDelegate:nil];
+      [d->window_ orderOut:nil];
+      [d->window_ close];
+    }
     if (d->metalView_) {
       d->metalView_.lambdaPlatform = nullptr;
     }
@@ -1546,7 +1595,7 @@ bool MacMetalWindow::showPopupMenu(PopupMenu menu, Rect anchor, std::uint32_t pl
     return false;
   }
 
-  LambdaPopupMenuTarget* target = [[LambdaPopupMenuTarget alloc] init];
+  __attribute__((objc_precise_lifetime)) LambdaPopupMenuTarget* target = [[LambdaPopupMenuTarget alloc] init];
   target->lambdaWindow = d->lambdaWindow_;
   NSMenu* nsMenu = [[NSMenu alloc] initWithTitle:@""];
   for (MenuItem const& item : menu.items) {
@@ -1569,10 +1618,12 @@ PopoverSurfaceId MacMetalWindow::showPopover(Popover popover, Rect anchor, std::
   }
   PopoverSurfaceId const id{d->nextPopoverId_++};
   auto surface = std::make_unique<MacPopoverSurface>(this, id, std::move(popover));
-  if (!surface->show(d->metalView_, anchor)) {
+  MacPopoverSurface* const rawSurface = surface.get();
+  d->popovers_.push_back(std::move(surface));
+  if (!rawSurface->show(d->metalView_, anchor)) {
+    dismissPopover(id);
     return kInvalidPopoverSurfaceId;
   }
-  d->popovers_.push_back(std::move(surface));
   return id;
 }
 
@@ -1604,8 +1655,9 @@ void MacMetalWindow::dismissPopover(PopoverSurfaceId id) {
     (*it)->requestCloseAfterEvent();
     return;
   }
-  (*it)->close();
+  auto surface = std::move(*it);
   d->popovers_.erase(it);
+  surface->close();
 }
 
 void MacMetalWindow::handlePopoverClosed(PopoverSurfaceId id) {
@@ -1623,8 +1675,9 @@ void MacMetalWindow::handlePopoverClosed(PopoverSurfaceId id) {
     (*it)->requestCloseAfterEvent();
     return;
   }
-  (*it)->notifyNativeClosed();
+  auto surface = std::move(*it);
   d->popovers_.erase(it);
+  surface->notifyNativeClosed();
 }
 
 Size MacMetalWindow::currentSize() const {
@@ -1775,7 +1828,7 @@ void MacMetalWindow::wakeEventLoop() {
 }
 
 void MacMetalWindow::requestAnimationFrame() {
-  bool const wasRequested = d->frameRequested_.exchange(true, std::memory_order_acq_rel);
+  bool const wasRequested = d->frameRequested_->exchange(true, std::memory_order_acq_rel);
   if (wasRequested) {
     return;
   }
@@ -1799,14 +1852,21 @@ void MacMetalWindow::acknowledgeAnimationFrameTick() {
 }
 
 void MacMetalWindow::completeAnimationFrame(bool needsAnotherFrame) {
-  d->frameRequested_.store(needsAnotherFrame, std::memory_order_release);
+  d->frameRequested_->store(needsAnotherFrame, std::memory_order_release);
   if (d->displayLink_) {
-    if (!needsAnotherFrame) {
-      setModernDisplayLinkPaused(true);
-    }
+    setModernDisplayLinkPaused(!needsAnotherFrame);
     return;
   }
-  if (needsAnotherFrame || !d->legacyDisplayLink_) {
+  if (!d->legacyDisplayLink_) {
+    return;
+  }
+  if (needsAnotherFrame) {
+    if (!d->legacyDisplayLinkRunning_.exchange(true, std::memory_order_acq_rel)) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      CVDisplayLinkStart(d->legacyDisplayLink_);
+#pragma clang diagnostic pop
+    }
     return;
   }
   if (d->legacyDisplayLinkRunning_.exchange(false, std::memory_order_acq_rel)) {
@@ -1820,7 +1880,7 @@ void MacMetalWindow::completeAnimationFrame(bool needsAnotherFrame) {
 CVReturn MacMetalWindow::onDisplayLinkTick() {
   @autoreleasepool {
   Reactive::detail::profile::frameBoundary();
-  if (!d->frameRequested_.load(std::memory_order_acquire)) {
+  if (!d->frameRequested_->load(std::memory_order_acquire)) {
     setModernDisplayLinkPaused(true);
     return kCVReturnSuccess;
   }
@@ -1860,9 +1920,9 @@ void MacMetalWindow::setModernDisplayLinkPaused(bool /*paused*/) {
   if (!link) {
     return;
   }
-  auto* self = this;
+  std::shared_ptr<std::atomic<bool>> frameRequested = d->frameRequested_;
   void (^updatePausedState)(void) = ^{
-    bool const shouldPause = !self->d || !self->d->frameRequested_.load(std::memory_order_acquire);
+    bool const shouldPause = !frameRequested || !frameRequested->load(std::memory_order_acquire);
     [link setPaused:shouldPause ? YES : NO];
   };
   if ([NSThread isMainThread]) {
@@ -1874,12 +1934,13 @@ void MacMetalWindow::setModernDisplayLinkPaused(bool /*paused*/) {
 }
 
 void MacMetalWindow::setCursor(Cursor kind) {
-  if (kind == d->currentCursor_) return;
-  d->currentCursor_ = kind;
-
+  int const idx = static_cast<int>(kind);
+  if (idx < 0 || idx >= 11) {
+    return;
+  }
   // Lazily cached NSCursor objects per Cursor kind.
   static NSCursor* cache[11] = { nil };
-  NSCursor* c = cache[(int)kind];
+  NSCursor* c = cache[idx];
   if (!c) {
     switch (kind) {
     case Cursor::Inherit:    c = [NSCursor arrowCursor]; break;
@@ -1888,14 +1949,23 @@ void MacMetalWindow::setCursor(Cursor kind) {
     case Cursor::Hand:       c = [NSCursor pointingHandCursor]; break;
     case Cursor::ResizeEW:   c = [NSCursor resizeLeftRightCursor]; break;
     case Cursor::ResizeNS:   c = [NSCursor resizeUpDownCursor]; break;
-    case Cursor::ResizeNESW: c = [NSCursor _windowResizeNorthEastSouthWestCursor]; break;
-    case Cursor::ResizeNWSE: c = [NSCursor _windowResizeNorthWestSouthEastCursor]; break;
+    case Cursor::ResizeNESW:
+      c = [NSCursor respondsToSelector:@selector(_windowResizeNorthEastSouthWestCursor)]
+              ? [NSCursor _windowResizeNorthEastSouthWestCursor]
+              : [NSCursor arrowCursor];
+      break;
+    case Cursor::ResizeNWSE:
+      c = [NSCursor respondsToSelector:@selector(_windowResizeNorthWestSouthEastCursor)]
+              ? [NSCursor _windowResizeNorthWestSouthEastCursor]
+              : [NSCursor arrowCursor];
+      break;
     case Cursor::ResizeAll:  c = [NSCursor openHandCursor]; break;
     case Cursor::Crosshair:  c = [NSCursor crosshairCursor]; break;
     case Cursor::NotAllowed: c = [NSCursor operationNotAllowedCursor]; break;
     }
-    cache[(int)kind] = c;  // these are shared singletons; safe to retain implicitly
+    cache[idx] = c;  // these are shared singletons; safe to retain implicitly
   }
+  d->currentCursor_ = kind;
   if (c && [NSCursor currentCursor] != c) {
     [c set];
   }
