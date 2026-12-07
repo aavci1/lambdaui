@@ -22,7 +22,7 @@ namespace {
 
 TextLayout::LineRange const* findLine(TextLayout const& layout, std::uint32_t ctLineIndex) {
     for (auto const& line : layout.lines) {
-        if (line.ctLineIndex == ctLineIndex) {
+        if (line.lineIndex == ctLineIndex) {
             return &line;
         }
     }
@@ -212,14 +212,14 @@ TEST_CASE("CoreText boxed layout centers each line independently") {
     REQUIRE(leading->lines.size() >= 4);
 
     for (auto const& baseLine : leading->lines) {
-        TextLayout::LineRange const* centeredLine = findLine(*centered, baseLine.ctLineIndex);
+        TextLayout::LineRange const* centeredLine = findLine(*centered, baseLine.lineIndex);
         REQUIRE(centeredLine != nullptr);
 
         bool sawRun = false;
         float minL = std::numeric_limits<float>::infinity();
         float maxR = -std::numeric_limits<float>::infinity();
         for (auto const& pr : leading->runs) {
-            if (pr.ctLineIndex != baseLine.ctLineIndex) {
+            if (pr.lineIndex != baseLine.lineIndex) {
                 continue;
             }
             sawRun = true;
@@ -232,13 +232,13 @@ TEST_CASE("CoreText boxed layout centers each line independently") {
         CHECK(centeredLine->lineMinX == doctest::Approx(baseLine.lineMinX + dx).epsilon(0.001f));
 
         for (auto const& pr : leading->runs) {
-            if (pr.ctLineIndex != baseLine.ctLineIndex) {
+            if (pr.lineIndex != baseLine.lineIndex) {
                 continue;
             }
 
             bool foundMatch = false;
             for (auto const& shifted : centered->runs) {
-                if (shifted.ctLineIndex != pr.ctLineIndex || shifted.utf8Begin != pr.utf8Begin ||
+                if (shifted.lineIndex != pr.lineIndex || shifted.utf8Begin != pr.utf8Begin ||
                     shifted.utf8End != pr.utf8End) {
                     continue;
                 }

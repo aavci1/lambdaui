@@ -68,7 +68,7 @@ private:
       std::size_t const lineEnd = newline == std::string::npos ? text.size() : newline;
       float const top = static_cast<float>(lineIndex) * lineHeight;
       layout->lines.push_back(lambdaui::TextLayout::LineRange{
-          .ctLineIndex = lineIndex,
+          .lineIndex = lineIndex,
           .byteStart = static_cast<int>(lineStart),
           .byteEnd = static_cast<int>(lineEnd),
           .lineMinX = 0.f,

@@ -458,7 +458,7 @@ std::vector<TextLayout::PlacedRun const *> runsForLineSorted(TextLayout const &l
                                                              std::uint32_t ctLine) {
     std::vector<TextLayout::PlacedRun const *> out;
     for (auto const &pr : layout.runs) {
-        if (pr.ctLineIndex == ctLine) {
+        if (pr.lineIndex == ctLine) {
             out.push_back(&pr);
         }
     }
@@ -577,13 +577,13 @@ std::vector<LineMetrics> buildLineMetrics(TextLayout const &layout) {
     if (!layout.lines.empty()) {
         std::uint32_t maxCtLine = 0;
         for (auto const &lr : layout.lines) {
-            maxCtLine = std::max(maxCtLine, lr.ctLineIndex);
+            maxCtLine = std::max(maxCtLine, lr.lineIndex);
         }
         std::vector<float> minXByCtLine(static_cast<std::size_t>(maxCtLine) + 1u,
                                         std::numeric_limits<float>::infinity());
         for (auto const &pr : layout.runs) {
-            if (pr.ctLineIndex <= maxCtLine) {
-                float &slot = minXByCtLine[pr.ctLineIndex];
+            if (pr.lineIndex <= maxCtLine) {
+                float &slot = minXByCtLine[pr.lineIndex];
                 slot = std::min(slot, pr.origin.x);
             }
         }
@@ -595,8 +595,8 @@ std::vector<LineMetrics> buildLineMetrics(TextLayout const &layout) {
             lm.baseline = lr.baseline;
             lm.byteStart = lr.byteStart;
             lm.byteEnd = lr.byteEnd;
-            lm.ctLineIndex = lr.ctLineIndex;
-            float const scanned = minXByCtLine[lr.ctLineIndex];
+            lm.lineIndex = lr.lineIndex;
+            float const scanned = minXByCtLine[lr.lineIndex];
             lm.lineMinX = std::isfinite(scanned) ? scanned : lr.lineMinX;
             out.push_back(lm);
         }
@@ -610,7 +610,7 @@ std::vector<LineMetrics> buildLineMetrics(TextLayout const &layout) {
         return out;
     }
 
-    std::uint32_t curLine = layout.runs[0].ctLineIndex;
+    std::uint32_t curLine = layout.runs[0].lineIndex;
     std::vector<TextLayout::PlacedRun const *> grp;
     auto flush = [&]() {
         if (grp.empty()) {
@@ -637,18 +637,18 @@ std::vector<LineMetrics> buildLineMetrics(TextLayout const &layout) {
         lm.lineMinX = std::isfinite(minOriginX) ? minOriginX : 0.f;
         lm.byteStart = b0;
         lm.byteEnd = b1;
-        lm.ctLineIndex = grp.front()->ctLineIndex;
+        lm.lineIndex = grp.front()->lineIndex;
         out.push_back(lm);
         grp.clear();
     };
 
     for (auto const &pr : layout.runs) {
-        if (!grp.empty() && pr.ctLineIndex != curLine) {
+        if (!grp.empty() && pr.lineIndex != curLine) {
             flush();
-            curLine = pr.ctLineIndex;
+            curLine = pr.lineIndex;
         }
         if (grp.empty()) {
-            curLine = pr.ctLineIndex;
+            curLine = pr.lineIndex;
         }
         grp.push_back(&pr);
     }
@@ -734,18 +734,18 @@ TextEditLayoutResult makeTextEditLayoutResult(std::shared_ptr<TextLayout const> 
         if (lineCount > 0 && !tl.runs.empty()) {
             std::uint32_t maxCtLine = 0;
             for (auto const &lm : result.lines) {
-                maxCtLine = std::max(maxCtLine, lm.ctLineIndex);
+                maxCtLine = std::max(maxCtLine, lm.lineIndex);
             }
             constexpr std::uint32_t kNoLine = std::numeric_limits<std::uint32_t>::max();
             std::vector<std::uint32_t> ctLineToRow(static_cast<std::size_t>(maxCtLine) + 1u, kNoLine);
             for (std::size_t i = 0; i < lineCount; ++i) {
-                ctLineToRow[result.lines[i].ctLineIndex] = static_cast<std::uint32_t>(i);
+                ctLineToRow[result.lines[i].lineIndex] = static_cast<std::uint32_t>(i);
             }
             std::vector<std::uint32_t> counts(lineCount, 0u);
             std::size_t totalMatched = 0;
             for (auto const &pr : tl.runs) {
-                if (pr.ctLineIndex <= maxCtLine) {
-                    std::uint32_t const row = ctLineToRow[pr.ctLineIndex];
+                if (pr.lineIndex <= maxCtLine) {
+                    std::uint32_t const row = ctLineToRow[pr.lineIndex];
                     if (row != kNoLine) {
                         ++counts[row];
                         ++totalMatched;
@@ -760,7 +760,7 @@ TextEditLayoutResult makeTextEditLayoutResult(std::shared_ptr<TextLayout const> 
             }
             result.sortedRunIndices.resize(totalMatched);
             for (std::uint32_t r = 0; r < static_cast<std::uint32_t>(tl.runs.size()); ++r) {
-                std::uint32_t const ct = tl.runs[r].ctLineIndex;
+                std::uint32_t const ct = tl.runs[r].lineIndex;
                 if (ct <= maxCtLine) {
                     std::uint32_t const row = ctLineToRow[ct];
                     if (row != kNoLine) {
@@ -1247,7 +1247,7 @@ TextEditLineHit lineHitAtY(TextEditLayoutResult const &result, float layoutY) no
 }
 
 float caretXForByte(TextLayout const &layout, LineMetrics const &line, int byteOffset) noexcept {
-    auto sorted = runsForLineSorted(layout, line.ctLineIndex);
+    auto sorted = runsForLineSorted(layout, line.lineIndex);
     if (sorted.empty()) {
         return 0.f;
     }
@@ -1325,7 +1325,7 @@ std::pair<float, float> lineCaretYRangeInLayout(TextLayout const &layout, LineMe
     float minTop = std::numeric_limits<float>::infinity();
     float maxBot = -std::numeric_limits<float>::infinity();
     for (auto const &pr : layout.runs) {
-        if (pr.ctLineIndex == line.ctLineIndex) {
+        if (pr.lineIndex == line.lineIndex) {
             minTop = std::min(minTop, pr.origin.y - pr.run.ascent);
             maxBot = std::max(maxBot, pr.origin.y + pr.run.descent);
         }
@@ -1372,7 +1372,7 @@ std::pair<float, float> lineCaretYRangeInLayout(TextEditLayoutResult const &resu
 }
 
 int caretByteAtX(TextLayout const &layout, LineMetrics const &line, float layoutX, std::string const &buf) noexcept {
-    auto sorted = runsForLineSorted(layout, line.ctLineIndex);
+    auto sorted = runsForLineSorted(layout, line.lineIndex);
     if (sorted.empty()) {
         return utf8Clamp(buf, visualLineEndByte(line, buf));
     }

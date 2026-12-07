@@ -29,10 +29,10 @@ struct TextLayoutStorage {
 /// Laid-out text: runs plus placement in layout space. `origin` passed to `Canvas::drawTextLayout` is the layout
 /// top-left; each `PlacedRun::origin` is the baseline-left of that run relative to that point (`y` down).
 struct TextLayout {
-  /// One visual line from Core Text (`CTLine`): UTF-8 byte span and geometry in layout space (after the same
-  /// transforms as `runs`: normalize, horizontal alignment, vertical box offset). Populated by CoreTextSystem.
+  /// One visual line: UTF-8 byte span and geometry in layout space (after the same
+  /// transforms as `runs`: normalize, horizontal alignment, vertical box offset).
   struct LineRange {
-    std::uint32_t ctLineIndex = 0;
+    std::uint32_t lineIndex = 0;
     int byteStart = 0;
     int byteEnd = 0; ///< Half-open [byteStart, byteEnd) in UTF-8 source bytes.
     float lineMinX = 0.f;
@@ -41,23 +41,20 @@ struct TextLayout {
     float baseline = 0.f;
   };
 
-  /// Alternate name for `LineRange` (per-line UTF-8 span from Core Text); useful in documentation.
-  using VisualLine = LineRange;
-
   struct PlacedRun {
     TextRun run{};
     Point origin{}; ///< Baseline-left relative to layout origin (top-left).
-    /// Half-open UTF-8 byte range in the source string this run maps to (from Core Text).
+    /// Half-open UTF-8 byte range in the source string this run maps to.
     std::uint32_t utf8Begin = 0;
     std::uint32_t utf8End = 0;
-    /// Index of the `CTLine` this run came from (stable grouping for hit-testing vs. baseline epsilon).
-    std::uint32_t ctLineIndex = 0;
+    /// Visual line index this run belongs to (stable grouping for hit-testing).
+    std::uint32_t lineIndex = 0;
   };
 
   std::uint64_t const identity = detail::nextTextLayoutIdentity();
 
   std::vector<PlacedRun> runs;
-  /// Empty for legacy layouts; when non-empty, byte ranges match `CTLineGetStringRange` (UTF-8 mapped).
+  /// Per-line UTF-8 byte ranges and layout-space line geometry.
   std::vector<LineRange> lines;
   Size measuredSize{};
   float firstBaseline = 0.f; ///< Distance from layout top to first line baseline.

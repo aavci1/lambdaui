@@ -235,7 +235,7 @@ TEST_CASE("TextEditUtils: lineIndexForByte keeps caret on the current visual lin
 TEST_CASE("TextEditUtils: makeTextEditLayoutResult builds line metrics") {
     auto layout = std::make_shared<TextLayout>();
     layout->lines.push_back(TextLayout::LineRange {
-        .ctLineIndex = 4,
+        .lineIndex = 4,
         .byteStart = 0,
         .byteEnd = 5,
         .lineMinX = 2.f,
@@ -249,16 +249,16 @@ TEST_CASE("TextEditUtils: makeTextEditLayoutResult builds line metrics") {
     REQUIRE(result.lines.size() == 1);
     CHECK(result.textByteCount == 5);
     CHECK(result.contentWidth == doctest::Approx(120.f));
-    CHECK(result.lines[0].ctLineIndex == 4);
+    CHECK(result.lines[0].lineIndex == 4);
     CHECK(result.lines[0].byteStart == 0);
     CHECK(result.lines[0].byteEnd == 5);
 }
 
 TEST_CASE("TextEditUtils: normalizeLineMetricsForEditing repairs zero-length empty lines from neighboring spans") {
     std::vector<LineMetrics> lines = {
-        LineMetrics {.byteStart = 0, .byteEnd = 20, .ctLineIndex = 0},
-        LineMetrics {.byteStart = 42, .byteEnd = 42, .ctLineIndex = 1},
-        LineMetrics {.byteStart = 22, .byteEnd = 46, .ctLineIndex = 2},
+        LineMetrics {.byteStart = 0, .byteEnd = 20, .lineIndex = 0},
+        LineMetrics {.byteStart = 42, .byteEnd = 42, .lineIndex = 1},
+        LineMetrics {.byteStart = 22, .byteEnd = 46, .lineIndex = 2},
     };
 
     normalizeLineMetricsForEditing(lines, 64);
@@ -276,9 +276,9 @@ TEST_CASE("TextEditUtils: normalizeLineMetricsForEditing repairs zero-length emp
 TEST_CASE("TextEditUtils: moveCaretVertically preserves empty visual lines") {
     auto layout = std::make_shared<TextLayout>();
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
-        TextLayout::LineRange {.ctLineIndex = 1, .byteStart = 2, .byteEnd = 2, .lineMinX = 0.f, .top = 10.f, .bottom = 20.f, .baseline = 18.f},
-        TextLayout::LineRange {.ctLineIndex = 2, .byteStart = 3, .byteEnd = 5, .lineMinX = 0.f, .top = 20.f, .bottom = 30.f, .baseline = 28.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 1, .byteStart = 2, .byteEnd = 2, .lineMinX = 0.f, .top = 10.f, .bottom = 20.f, .baseline = 18.f},
+        TextLayout::LineRange {.lineIndex = 2, .byteStart = 3, .byteEnd = 5, .lineMinX = 0.f, .top = 20.f, .bottom = 30.f, .baseline = 28.f},
     };
     TextEditLayoutResult const result = makeTextEditLayoutResult(layout, 5, 120.f);
 
@@ -289,9 +289,9 @@ TEST_CASE("TextEditUtils: moveCaretVertically preserves empty visual lines") {
 TEST_CASE("TextEditUtils: scrollOffsetYToKeepCaretVisible handles empty visual lines") {
     auto layout = std::make_shared<TextLayout>();
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
-        TextLayout::LineRange {.ctLineIndex = 1, .byteStart = 2, .byteEnd = 2, .lineMinX = 0.f, .top = 10.f, .bottom = 20.f, .baseline = 18.f},
-        TextLayout::LineRange {.ctLineIndex = 2, .byteStart = 3, .byteEnd = 5, .lineMinX = 0.f, .top = 20.f, .bottom = 30.f, .baseline = 28.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 1, .byteStart = 2, .byteEnd = 2, .lineMinX = 0.f, .top = 10.f, .bottom = 20.f, .baseline = 18.f},
+        TextLayout::LineRange {.lineIndex = 2, .byteStart = 3, .byteEnd = 5, .lineMinX = 0.f, .top = 20.f, .bottom = 30.f, .baseline = 28.f},
     };
     TextEditLayoutResult const result = makeTextEditLayoutResult(layout, 5, 120.f);
 
@@ -314,7 +314,7 @@ TEST_CASE("TextEditUtils: selectionRects spans wrapped lines") {
     run0.origin = {0.f, 8.f};
     run0.utf8Begin = 0;
     run0.utf8End = 2;
-    run0.ctLineIndex = 0;
+    run0.lineIndex = 0;
 
     TextLayout::PlacedRun run1 = run0;
     run1.run.glyphIds = std::span<std::uint32_t const>(storage->glyphArena.data() + 2, 2);
@@ -322,12 +322,12 @@ TEST_CASE("TextEditUtils: selectionRects spans wrapped lines") {
     run1.origin = {0.f, 24.f};
     run1.utf8Begin = 2;
     run1.utf8End = 4;
-    run1.ctLineIndex = 1;
+    run1.lineIndex = 1;
 
     layout->runs = {run0, run1};
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
-        TextLayout::LineRange {.ctLineIndex = 1, .byteStart = 2, .byteEnd = 4, .lineMinX = 0.f, .top = 16.f, .bottom = 26.f, .baseline = 24.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 1, .byteStart = 2, .byteEnd = 4, .lineMinX = 0.f, .top = 16.f, .bottom = 26.f, .baseline = 24.f},
     };
     layout->ownedStorage = std::move(storage);
 
@@ -349,7 +349,7 @@ TEST_CASE("TextEditUtils: selectionRects spans wrapped lines") {
 TEST_CASE("TextEditUtils: selectionRects uses caret-width highlight for empty visual line") {
     auto layout = std::make_shared<TextLayout>();
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 1, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 1, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
     };
 
     TextEditLayoutResult const result = makeTextEditLayoutResult(layout, 1, 100.f);
@@ -396,13 +396,13 @@ TEST_CASE("TextEditUtils: lineHitAtY uses nearest-line partition for empty lines
     run.origin = {0.f, 8.f};
     run.utf8Begin = 0;
     run.utf8End = 1;
-    run.ctLineIndex = 0;
+    run.lineIndex = 0;
 
     layout->runs = {run};
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
-        TextLayout::LineRange {.ctLineIndex = 1, .byteStart = 2, .byteEnd = 3, .lineMinX = 0.f, .top = 11.f, .bottom = 11.5f, .baseline = 18.f},
-        TextLayout::LineRange {.ctLineIndex = 2, .byteStart = 3, .byteEnd = 4, .lineMinX = 0.f, .top = 24.f, .bottom = 34.f, .baseline = 32.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 1, .byteStart = 2, .byteEnd = 3, .lineMinX = 0.f, .top = 11.f, .bottom = 11.5f, .baseline = 18.f},
+        TextLayout::LineRange {.lineIndex = 2, .byteStart = 3, .byteEnd = 4, .lineMinX = 0.f, .top = 24.f, .bottom = 34.f, .baseline = 32.f},
     };
     layout->ownedStorage = std::move(storage);
 
@@ -426,7 +426,7 @@ TEST_CASE("TextEditUtils: caretByteAtPoint and moveCaretVertically use layout re
     run0.origin = {0.f, 8.f};
     run0.utf8Begin = 0;
     run0.utf8End = 2;
-    run0.ctLineIndex = 0;
+    run0.lineIndex = 0;
 
     TextLayout::PlacedRun run1 = run0;
     run1.run.glyphIds = std::span<std::uint32_t const>(storage->glyphArena.data() + 2, 2);
@@ -434,12 +434,12 @@ TEST_CASE("TextEditUtils: caretByteAtPoint and moveCaretVertically use layout re
     run1.origin = {0.f, 24.f};
     run1.utf8Begin = 2;
     run1.utf8End = 4;
-    run1.ctLineIndex = 1;
+    run1.lineIndex = 1;
 
     layout->runs = {run0, run1};
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
-        TextLayout::LineRange {.ctLineIndex = 1, .byteStart = 2, .byteEnd = 4, .lineMinX = 0.f, .top = 16.f, .bottom = 26.f, .baseline = 24.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 1, .byteStart = 2, .byteEnd = 4, .lineMinX = 0.f, .top = 16.f, .bottom = 26.f, .baseline = 24.f},
     };
     layout->ownedStorage = std::move(storage);
 
@@ -465,12 +465,12 @@ TEST_CASE("TextEditUtils: caretByteAtPoint clamps to visual line end before newl
     run.origin = {0.f, 8.f};
     run.utf8Begin = 0;
     run.utf8End = 3;
-    run.ctLineIndex = 0;
+    run.lineIndex = 0;
 
     layout->runs = {run};
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 4, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
-        TextLayout::LineRange {.ctLineIndex = 1, .byteStart = 4, .byteEnd = 5, .lineMinX = 0.f, .top = 16.f, .bottom = 26.f, .baseline = 24.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 4, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 1, .byteStart = 4, .byteEnd = 5, .lineMinX = 0.f, .top = 16.f, .bottom = 26.f, .baseline = 24.f},
     };
     layout->ownedStorage = std::move(storage);
 
@@ -493,11 +493,11 @@ TEST_CASE("TextEditUtils: caretRect returns caret geometry for a byte") {
     run.origin = {0.f, 8.f};
     run.utf8Begin = 0;
     run.utf8End = 2;
-    run.ctLineIndex = 0;
+    run.lineIndex = 0;
 
     layout->runs = {run};
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 2, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
     };
     layout->ownedStorage = std::move(storage);
 
@@ -524,11 +524,11 @@ TEST_CASE("TextEditUtils: scrollOffsetXForByte and scrollByteToKeepCaretVisible"
     run.origin = {0.f, 8.f};
     run.utf8Begin = 0;
     run.utf8End = 4;
-    run.ctLineIndex = 0;
+    run.lineIndex = 0;
 
     layout->runs = {run};
     layout->lines = {
-        TextLayout::LineRange {.ctLineIndex = 0, .byteStart = 0, .byteEnd = 4, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
+        TextLayout::LineRange {.lineIndex = 0, .byteStart = 0, .byteEnd = 4, .lineMinX = 0.f, .top = 0.f, .bottom = 10.f, .baseline = 8.f},
     };
     layout->ownedStorage = std::move(storage);
 

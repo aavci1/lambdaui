@@ -796,7 +796,7 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
     placed.origin = {0.f, y};
     placed.utf8Begin = builder.begin;
     placed.utf8End = byteEnd;
-    placed.ctLineIndex = builder.line;
+    placed.lineIndex = builder.line;
     result->runs.push_back(placed);
     builder.active = false;
   };
@@ -857,8 +857,8 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
 
   flushLine(static_cast<std::uint32_t>(text.utf8.size()));
   for (auto& run : result->runs) {
-    if (run.ctLineIndex < lineWidths.size()) {
-      run.run.width = lineWidths[run.ctLineIndex];
+    if (run.lineIndex < lineWidths.size()) {
+      run.run.width = lineWidths[run.lineIndex];
     }
   }
   result->measuredSize = {maxLineWidth, result->lines.empty() ? 0.f : result->lines.back().bottom};
@@ -901,33 +901,30 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layoutBoxedImpl(Attributed
   }
 
   std::vector<float> boxedLineWidths(layoutResult->lines.size(), 0.f);
-  for (auto& run : layoutResult->runs) {
-    if (run.ctLineIndex < boxedLineWidths.size()) {
-      boxedLineWidths[run.ctLineIndex] = std::max(boxedLineWidths[run.ctLineIndex], run.run.width);
+  for (auto const& run : layoutResult->runs) {
+    if (run.lineIndex < boxedLineWidths.size()) {
+      boxedLineWidths[run.lineIndex] = std::max(boxedLineWidths[run.lineIndex], run.run.width);
     }
-    float dx = 0.f;
+  }
+  auto lineAlignDx = [&](std::uint32_t idx, float fallbackWidth) {
+    float const lineWidth = idx < boxedLineWidths.size() ? boxedLineWidths[idx] : fallbackWidth;
     if (options.horizontalAlignment == HorizontalAlignment::Center) {
-      dx = (box.width - run.run.width) * 0.5f;
-    } else if (options.horizontalAlignment == HorizontalAlignment::Trailing) {
-      dx = box.width - run.run.width;
+      return (box.width - lineWidth) * 0.5f;
     }
-    run.origin.x += box.x;
-    run.origin.x += dx;
-    run.origin.y += box.y + dy;
+    if (options.horizontalAlignment == HorizontalAlignment::Trailing) {
+      return box.width - lineWidth;
+    }
+    return 0.f;
+  };
+  for (auto& run : layoutResult->runs) {
+    run.origin.x += lineAlignDx(run.lineIndex, run.run.width);
+    run.origin.y += dy;
   }
   for (auto& line : layoutResult->lines) {
-    float const lineWidth =
-        line.ctLineIndex < boxedLineWidths.size() ? boxedLineWidths[line.ctLineIndex] : 0.f;
-    float dx = 0.f;
-    if (options.horizontalAlignment == HorizontalAlignment::Center) {
-      dx = (box.width - lineWidth) * 0.5f;
-    } else if (options.horizontalAlignment == HorizontalAlignment::Trailing) {
-      dx = box.width - lineWidth;
-    }
-    line.lineMinX += box.x + dx;
-    line.top += box.y + dy;
-    line.bottom += box.y + dy;
-    line.baseline += box.y + dy;
+    line.lineMinX += lineAlignDx(line.lineIndex, 0.f);
+    line.top += dy;
+    line.bottom += dy;
+    line.baseline += dy;
   }
   layoutResult->measuredSize.width = std::min(layoutResult->measuredSize.width, box.width);
   layoutResult->measuredSize.height = std::min(layoutResult->measuredSize.height, box.height);

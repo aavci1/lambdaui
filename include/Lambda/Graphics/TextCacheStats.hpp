@@ -2,7 +2,7 @@
 
 /// \file Lambda/Graphics/TextCacheStats.hpp
 ///
-/// Diagnostics for the Core Text caching layers (see TextSystem::stats()).
+/// Diagnostics for text layout caching layers (see TextSystem::stats()).
 
 #include <cstdint>
 
@@ -17,11 +17,6 @@ struct TextCacheStats {
     std::uint64_t peakBytes = 0;
   };
 
-  LayerStats l0_sizedFont{};
-  LayerStats l1_color{};
-  LayerStats l1_runAttr{};
-  LayerStats l1_paraStyle{};
-  LayerStats l2_framesetter{};
   LayerStats l3_layout{};
   LayerStats l4_boxLayout{};
   LayerStats l2_5_paragraph{};

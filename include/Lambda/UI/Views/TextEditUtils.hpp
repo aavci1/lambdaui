@@ -41,7 +41,7 @@ struct LineMetrics {
     float lineMinX {};
     int byteStart = 0;
     int byteEnd = 0;
-    std::uint32_t ctLineIndex = 0;
+    std::uint32_t lineIndex = 0;
 };
 
 struct TextEditSelection {

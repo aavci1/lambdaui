@@ -95,14 +95,14 @@ void applyHorizontalPerLine(TextLayout &layout, Rect const &box, HorizontalAlign
         return;
     }
 
-    // Runs are appended in ctLineIndex order, so group their contiguous ranges once and then operate on
+    // Runs are appended in lineIndex order, so group their contiguous ranges once and then operate on
     // each line slice directly instead of rescanning all runs for every visual line.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> lineRunRanges;
     lineRunRanges.reserve(layout.lines.empty() ? layout.runs.size() : layout.lines.size());
     std::uint32_t begin = 0;
-    std::uint32_t prevLineId = layout.runs.front().ctLineIndex;
+    std::uint32_t prevLineId = layout.runs.front().lineIndex;
     for (std::uint32_t i = 1; i < layout.runs.size(); ++i) {
-        std::uint32_t const lineId = layout.runs[i].ctLineIndex;
+        std::uint32_t const lineId = layout.runs[i].lineIndex;
         if (lineId != prevLineId) {
             lineRunRanges.emplace_back(begin, i);
             begin = i;
@@ -113,7 +113,7 @@ void applyHorizontalPerLine(TextLayout &layout, Rect const &box, HorizontalAlign
 
     std::size_t lineCursor = 0;
     for (auto const &[runBegin, runEnd] : lineRunRanges) {
-        std::uint32_t const lineId = layout.runs[runBegin].ctLineIndex;
+        std::uint32_t const lineId = layout.runs[runBegin].lineIndex;
         float minL = layout.runs[runBegin].origin.x;
         float maxR = layout.runs[runBegin].origin.x + layout.runs[runBegin].run.width;
         for (std::uint32_t i = runBegin + 1; i < runEnd; ++i) {
@@ -133,10 +133,10 @@ void applyHorizontalPerLine(TextLayout &layout, Rect const &box, HorizontalAlign
             layout.runs[i].origin.x += lineDx;
         }
 
-        while (lineCursor < layout.lines.size() && layout.lines[lineCursor].ctLineIndex < lineId) {
+        while (lineCursor < layout.lines.size() && layout.lines[lineCursor].lineIndex < lineId) {
             ++lineCursor;
         }
-        if (lineCursor < layout.lines.size() && layout.lines[lineCursor].ctLineIndex == lineId) {
+        if (lineCursor < layout.lines.size() && layout.lines[lineCursor].lineIndex == lineId) {
             layout.lines[lineCursor].lineMinX += lineDx;
             ++lineCursor;
         }
@@ -331,15 +331,15 @@ bool paragraphCacheLayoutsStructurallyEqual(TextLayout const &a, TextLayout cons
         if (x.utf8Begin != y.utf8Begin || x.utf8End != y.utf8End) {
             return fail("PlacedRun utf8 range mismatch");
         }
-        if (x.ctLineIndex != y.ctLineIndex) {
-            return fail("ctLineIndex mismatch");
+        if (x.lineIndex != y.lineIndex) {
+            return fail("lineIndex mismatch");
         }
     }
     for (std::size_t i = 0; i < a.lines.size(); ++i) {
         auto const &x = a.lines[i];
         auto const &y = b.lines[i];
-        if (x.ctLineIndex != y.ctLineIndex) {
-            return fail("LineRange ctLineIndex mismatch");
+        if (x.lineIndex != y.lineIndex) {
+            return fail("LineRange lineIndex mismatch");
         }
         if (x.byteStart != y.byteStart || x.byteEnd != y.byteEnd) {
             return fail("LineRange byte range mismatch");
@@ -436,15 +436,15 @@ void trimTextLayoutToMaxLines(TextLayout &layout, int maxLines, bool normalizeAf
     if (!layout.lines.empty()) {
         lineOrder.reserve(layout.lines.size());
         for (auto const &lr : layout.lines) {
-            lineOrder.push_back(lr.ctLineIndex);
+            lineOrder.push_back(lr.lineIndex);
         }
     } else {
         std::unordered_set<std::uint32_t> seenLine;
         lineOrder.reserve(layout.runs.size());
         seenLine.reserve(layout.runs.size());
         for (auto const &pr : layout.runs) {
-            if (seenLine.insert(pr.ctLineIndex).second) {
-                lineOrder.push_back(pr.ctLineIndex);
+            if (seenLine.insert(pr.lineIndex).second) {
+                lineOrder.push_back(pr.lineIndex);
             }
         }
     }
@@ -459,13 +459,13 @@ void trimTextLayoutToMaxLines(TextLayout &layout, int maxLines, bool normalizeAf
     }
 
     auto newEnd = std::remove_if(layout.runs.begin(), layout.runs.end(), [&](TextLayout::PlacedRun const &pr) {
-        return keptLineIndices.count(pr.ctLineIndex) == 0;
+        return keptLineIndices.count(pr.lineIndex) == 0;
     });
     layout.runs.erase(newEnd, layout.runs.end());
 
     layout.lines.erase(std::remove_if(layout.lines.begin(), layout.lines.end(),
                                       [&](TextLayout::LineRange const &lr) {
-                                          return keptLineIndices.count(lr.ctLineIndex) == 0;
+                                          return keptLineIndices.count(lr.lineIndex) == 0;
                                       }),
                        layout.lines.end());
 

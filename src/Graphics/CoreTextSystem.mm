@@ -212,7 +212,6 @@ public:
       release_(last.second);
       map_.erase(last.first);
       order_.pop_back();
-      ++evictions_;
     }
     order_.push_front({std::move(k), std::move(v)});
     map_[order_.front().first] = order_.begin();
@@ -227,7 +226,6 @@ public:
       release_(last.second);
       map_.erase(last.first);
       order_.pop_back();
-      ++evictions_;
     }
     order_.push_front({std::move(k), std::move(v)});
     map_[order_.front().first] = order_.begin();
@@ -242,18 +240,11 @@ public:
     map_.clear();
   }
 
-  std::size_t evictionsConsumed() noexcept {
-    std::size_t const e = evictions_;
-    evictions_ = 0;
-    return e;
-  }
-
 private:
   std::list<std::pair<Key, Value>> order_;
   std::unordered_map<Key, typename std::list<std::pair<Key, Value>>::iterator, Hash, Eq> map_;
   std::size_t capacity_ = 0;
   void (*release_)(Value) = nullptr;
-  std::size_t evictions_ = 0;
 };
 
 template<typename T>
@@ -932,7 +923,7 @@ static void appendPlacedRunToStorage(CTRunRef run, CGPoint lineOrigin, CGFloat f
   CFRange const strRange = CTRunGetStringRange(run);
   NSRange const nsr = NSMakeRange(static_cast<NSUInteger>(strRange.location), static_cast<NSUInteger>(strRange.length));
   utf16RangeToUtf8ByteRange(utf16ToUtf8PrefixMap, nsr, placed.utf8Begin, placed.utf8End);
-  placed.ctLineIndex = static_cast<std::uint32_t>(ctLineIndex);
+  placed.lineIndex = static_cast<std::uint32_t>(ctLineIndex);
 
   layout.runs.push_back(std::move(placed));
 }
@@ -1485,6 +1476,25 @@ struct CoreTextSystem::Impl {
                                                  std::vector<ResolvedStyle> const& resolved,
                                                  TextLayoutOptions const& options, CoreTextSystem& sys);
 
+  FramesetterEntry& findOrInsertPlainFramesetter(ContentHash const& h, std::string_view utf8,
+                                                 Font const& font, Color const& color,
+                                                 TextLayoutOptions const& options, CoreTextSystem& sys) {
+    auto it = frameMap_.find(h);
+    if (it != frameMap_.end()) {
+      it->second->lastTouchFrame = currentFrame_;
+      return *it->second;
+    }
+    AttributedString as;
+    as.utf8 = std::string(utf8);
+    as.runs.push_back({.start = 0,
+                       .end = static_cast<std::uint32_t>(utf8.size()),
+                       .font = font,
+                       .color = color});
+    lambdaui::detail::SmallVector<ResolvedStyle, 4> resolved;
+    accumulateInheritance(resolved, as);
+    return insertFramesetterMiss(h, as, {resolved.data(), resolved.size()}, options, sys);
+  }
+
   ContentHash computeContentHash(CoreTextSystem& sys, AttributedString const& text,
                                  std::vector<ResolvedStyle> const& resolved, TextLayoutOptions const& opt);
 
@@ -1493,10 +1503,8 @@ struct CoreTextSystem::Impl {
 
   CGColorRef colorRef(std::uint32_t rgba) {
     if (CGColorRef* p = colorCache_.find(rgba)) {
-      ++stats_.l1_color.hits;
       return *p;
     }
-    ++stats_.l1_color.misses;
     float const r = static_cast<float>((rgba >> 24) & 0xFF) / 255.f;
     float const g = static_cast<float>((rgba >> 16) & 0xFF) / 255.f;
     float const b = static_cast<float>((rgba >> 8) & 0xFF) / 255.f;
@@ -1506,19 +1514,15 @@ struct CoreTextSystem::Impl {
       rgbColorSpace_ = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     }
     CGColorRef cg = CGColorCreate(rgbColorSpace_, comp);
-    CGColorRef const result = colorCache_.insert(rgba, cg);
-    stats_.l1_color.evictions += colorCache_.evictionsConsumed();
-    return result;
+    return colorCache_.insert(rgba, cg);
   }
 
   CTFontRef sizedFont(std::uint32_t fontId, std::uint32_t sizeQ8) {
     std::uint64_t const key = (static_cast<std::uint64_t>(fontId) << 32) |
                               static_cast<std::uint64_t>(sizeQ8);
     if (CTFontRef* p = sizedFontCache_.find(key)) {
-      ++stats_.l0_sizedFont.hits;
       return *p;
     }
-    ++stats_.l0_sizedFont.misses;
     if (fontId >= fontById_.size()) {
       return nullptr;
     }
@@ -1531,31 +1535,23 @@ struct CoreTextSystem::Impl {
     if (result) {
       sizedFontLookup_[result] = {fontId, pt};
     }
-    stats_.l0_sizedFont.evictions += sizedFontCache_.evictionsConsumed();
     return result;
   }
 
   CTParagraphStyleRef paragraphStyleRef(TextLayoutOptions const& opt) {
     ParagraphStyleKey const pk = paragraphKeyFor(opt);
     if (CTParagraphStyleRef* p = paraStyleCache_.find(pk)) {
-      ++stats_.l1_paraStyle.hits;
       return *p;
     }
-    ++stats_.l1_paraStyle.misses;
-    CTParagraphStyleRef ps = createParagraphStyleRef(opt);
-    CTParagraphStyleRef const result = paraStyleCache_.insert(pk, ps);
-    stats_.l1_paraStyle.evictions += paraStyleCache_.evictionsConsumed();
-    return result;
+    return paraStyleCache_.insert(pk, createParagraphStyleRef(opt));
   }
 
   CFDictionaryRef runAttrDict(std::uint32_t fontId, std::uint32_t sizeQ8, std::uint32_t rgba,
                               std::uint32_t backgroundRgba) {
     RunAttrKey const key{fontId, sizeQ8, rgba, backgroundRgba};
     if (CFDictionaryRef* p = runAttrCache_.find(key)) {
-      ++stats_.l1_runAttr.hits;
       return *p;
     }
-    ++stats_.l1_runAttr.misses;
     CTFontRef font = sizedFont(fontId, sizeQ8);
     CGColorRef cg = colorRef(rgba);
     NSDictionary* attrs = nil;
@@ -1572,9 +1568,7 @@ struct CoreTextSystem::Impl {
       };
     }
     CFDictionaryRef stored = (__bridge_retained CFDictionaryRef)attrs;
-    CFDictionaryRef const result = runAttrCache_.insert(key, stored);
-    stats_.l1_runAttr.evictions += runAttrCache_.evictionsConsumed();
-    return result;
+    return runAttrCache_.insert(key, stored);
   }
 
   CFAttributedStringRef createCFAttributed(CoreTextSystem& sys, AttributedString const& text,
@@ -1725,9 +1719,6 @@ FramesetterEntry& CoreTextSystem::Impl::insertFramesetterMiss(ContentHash const&
                                                               std::span<ResolvedStyle const> resolved,
                                                               TextLayoutOptions const& options,
                                                               CoreTextSystem& sys) {
-  if (!options.suppressCacheStats) {
-    ++stats_.l2_framesetter.misses;
-  }
   auto entry = std::make_unique<FramesetterEntry>();
   CFAttributedStringRef cf = createCFAttributed(sys, text, resolved, options);
   entry->attrString = cf;
@@ -1752,9 +1743,6 @@ FramesetterEntry& CoreTextSystem::Impl::findOrInsertFramesetterEntry(ContentHash
                                                                      CoreTextSystem& sys) {
   auto it = frameMap_.find(h);
   if (it != frameMap_.end()) {
-    if (!options.suppressCacheStats) {
-      ++stats_.l2_framesetter.hits;
-    }
     it->second->lastTouchFrame = currentFrame_;
     return *it->second;
   }
@@ -2055,7 +2043,7 @@ static void fillTextLayoutFromFramesetter(CoreTextSystem& sys,
   assert(arenaWrite == totalGlyphs);
 #ifndef NDEBUG
   for (std::size_t i = 1; i < out.runs.size(); ++i) {
-    assert(out.runs[i - 1].ctLineIndex <= out.runs[i].ctLineIndex);
+    assert(out.runs[i - 1].lineIndex <= out.runs[i].lineIndex);
   }
 #endif
 
@@ -2074,7 +2062,7 @@ static void fillTextLayoutFromFramesetter(CoreTextSystem& sys,
     CFRange const rng = CTLineGetStringRange(line);
     NSRange const nsr = NSMakeRange(static_cast<NSUInteger>(rng.location), static_cast<NSUInteger>(rng.length));
     TextLayout::LineRange lr{};
-    lr.ctLineIndex = static_cast<std::uint32_t>(li);
+    lr.lineIndex = static_cast<std::uint32_t>(li);
     std::uint32_t b0 = 0;
     std::uint32_t b1 = 0;
     utf16RangeToUtf8ByteRange(utf16ToUtf8PrefixMap, nsr, b0, b1);
@@ -2232,7 +2220,7 @@ std::shared_ptr<ParagraphLayoutVariant> CoreTextSystem::Impl::buildParagraphVari
         lineH *= options.lineHeightMultiple;
       }
       TextLayout::LineRange lr{};
-      lr.ctLineIndex = 0;
+      lr.lineIndex = 0;
       lr.top = 0.f;
       lr.baseline = static_cast<float>(ascent);
       lr.bottom = lineH;
@@ -2638,7 +2626,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::Impl::layoutViaParagraphCache(
       dst.origin.y    += yCursor;
       dst.utf8Begin   += para.byteStart;
       dst.utf8End     += para.byteStart;
-      dst.ctLineIndex += ctBase;
+      dst.lineIndex += ctBase;
     }
     std::size_t const lineBase = out->lines.size();
     out->lines.resize(lineBase + v->lines.size());
@@ -2650,7 +2638,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::Impl::layoutViaParagraphCache(
       dst.baseline    += yCursor;
       dst.byteStart   += static_cast<int>(para.byteStart);
       dst.byteEnd     += static_cast<int>(para.byteStart);
-      dst.ctLineIndex += ctBase;
+      dst.lineIndex += ctBase;
     }
     yCursor     += v->height;
     ctBase      += static_cast<std::uint32_t>(v->lines.size());
@@ -2727,8 +2715,8 @@ std::shared_ptr<TextLayout const> CoreTextSystem::Impl::layoutViaParagraphCache(
           static_cast<std::int32_t>(out->runs[i].utf8Begin) + bd);
       out->runs[i].utf8End     = static_cast<std::uint32_t>(
           static_cast<std::int32_t>(out->runs[i].utf8End) + bd);
-      out->runs[i].ctLineIndex = static_cast<std::uint32_t>(
-          static_cast<std::int32_t>(out->runs[i].ctLineIndex) + dCt);
+      out->runs[i].lineIndex = static_cast<std::uint32_t>(
+          static_cast<std::int32_t>(out->runs[i].lineIndex) + dCt);
     }
     for (std::size_t i = sufLineBase; i < out->lines.size(); ++i) {
       out->lines[i].top       += deltaY;
@@ -2736,8 +2724,8 @@ std::shared_ptr<TextLayout const> CoreTextSystem::Impl::layoutViaParagraphCache(
       out->lines[i].baseline  += deltaY;
       out->lines[i].byteStart += bd;
       out->lines[i].byteEnd   += bd;
-      out->lines[i].ctLineIndex = static_cast<std::uint32_t>(
-          static_cast<std::int32_t>(out->lines[i].ctLineIndex) + dCt);
+      out->lines[i].lineIndex = static_cast<std::uint32_t>(
+          static_cast<std::int32_t>(out->lines[i].lineIndex) + dCt);
     }
     for (std::size_t i = lceo; i < prev.variantRefs.size(); ++i) {
       out->variantRefs.push_back(prev.variantRefs[i]);
@@ -2938,25 +2926,7 @@ Size CoreTextSystem::measure(std::string_view utf8, Font const& font, Color cons
   std::uint32_t const wq = quantizeWidth(maxWidth);
   std::int32_t const ml = options.maxLines;
 
-  FramesetterEntry& e = [&]() -> FramesetterEntry& {
-    auto it = d->frameMap_.find(h);
-    if (it != d->frameMap_.end()) {
-      if (!options.suppressCacheStats) {
-        ++d->stats_.l2_framesetter.hits;
-      }
-      it->second->lastTouchFrame = d->currentFrame_;
-      return *it->second;
-    }
-    AttributedString as;
-    as.utf8 = std::string(utf8);
-    as.runs.push_back({.start = 0,
-                       .end = static_cast<std::uint32_t>(utf8.size()),
-                       .font = font,
-                       .color = color});
-    lambdaui::detail::SmallVector<ResolvedStyle, 4> resolved;
-    accumulateInheritance(resolved, as);
-    return d->insertFramesetterMiss(h, as, {resolved.data(), resolved.size()}, options, *this);
-  }();
+  FramesetterEntry& e = d->findOrInsertPlainFramesetter(h, utf8, font, color, options, *this);
 
   if (Size const* cached = d->findMeasureSlot(e, wq, ml)) {
     return *cached;
@@ -3047,25 +3017,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(std::string_view utf8, 
   ContentHash const h = d->computeContentHashPlain(*this, utf8, font, color, options);
   std::int32_t const ml = options.maxLines;
 
-  FramesetterEntry& e = [&]() -> FramesetterEntry& {
-    auto it = d->frameMap_.find(h);
-    if (it != d->frameMap_.end()) {
-      if (!options.suppressCacheStats) {
-        ++d->stats_.l2_framesetter.hits;
-      }
-      it->second->lastTouchFrame = d->currentFrame_;
-      return *it->second;
-    }
-    AttributedString as;
-    as.utf8 = std::string(utf8);
-    as.runs.push_back({.start = 0,
-                       .end = static_cast<std::uint32_t>(utf8.size()),
-                       .font = font,
-                       .color = color});
-    lambdaui::detail::SmallVector<ResolvedStyle, 4> resolved;
-    accumulateInheritance(resolved, as);
-    return d->insertFramesetterMiss(h, as, {resolved.data(), resolved.size()}, options, *this);
-  }();
+  FramesetterEntry& e = d->findOrInsertPlainFramesetter(h, utf8, font, color, options, *this);
 
   if (auto cached = d->findLayoutSlot(e, wq, maxWidth, ml, options.suppressCacheStats)) {
     debug::perf::recordTextLayoutCacheHit();
@@ -3298,12 +3250,7 @@ void CoreTextSystem::onFrameEnd() {
       d->frameMapBytes_ -= it->second->approxBytes;
       d->releaseFramesetterEntry(*it->second);
       d->frameMap_.erase(it);
-      ++d->stats_.l2_framesetter.evictions;
     }
-  }
-  d->stats_.l2_framesetter.currentBytes = d->frameMapBytes_;
-  if (d->frameMapBytes_ > d->stats_.l2_framesetter.peakBytes) {
-    d->stats_.l2_framesetter.peakBytes = d->frameMapBytes_;
   }
 
   std::vector<ParagraphHash> const evictedPara =
