@@ -79,6 +79,7 @@ struct ElementModifiers : InteractionSpec {
   Reactive::Bindable<float> opacity{1.f};
   std::optional<bool> flattenOpacity;
   Reactive::Bindable<Mat3> transform{Mat3::identity()};
+  Vec2 transformOrigin{0.f, 0.f};
   bool clip = false;
   Reactive::Bindable<float> positionX{0.f};
   Reactive::Bindable<float> positionY{0.f};

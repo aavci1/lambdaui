@@ -27,9 +27,6 @@ struct Badge : ViewModifiers<Badge> {
     std::string label;
     Style style {};
 
-    bool operator==(Badge const& other) const {
-        return label == other.label && style == other.style;
-    }
     Element body() const;
 };
 

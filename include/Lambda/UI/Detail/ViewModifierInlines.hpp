@@ -132,6 +132,16 @@ Element ViewModifiers<Derived>::scale(Reactive::Bindable<float> sx,
 }
 
 template<typename Derived>
+Element ViewModifiers<Derived>::transformOrigin(Vec2 origin) && {
+  return Element{std::move(static_cast<Derived&>(*this))}.transformOrigin(origin);
+}
+
+template<typename Derived>
+Element ViewModifiers<Derived>::transformOrigin(float x, float y) && {
+  return Element{std::move(static_cast<Derived&>(*this))}.transformOrigin(x, y);
+}
+
+template<typename Derived>
 Element ViewModifiers<Derived>::clipContent(bool clip) && {
   return Element{std::move(static_cast<Derived&>(*this))}.clipContent(clip);
 }

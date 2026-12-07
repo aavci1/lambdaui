@@ -48,16 +48,6 @@ struct Text : ViewModifiers<Text> {
   int maxLines = 0;
   /// Additional first-baseline inset, mainly for aligning mixed text treatments.
   float firstBaselineOffset = 0.f;
-
-  bool operator==(Text const& other) const {
-    bool const sameText = text.isValue() && other.text.isValue() && text.value() == other.text.value();
-    bool const sameColor = color.isValue() && other.color.isValue() && color.value() == other.color.value();
-    return sameText && font == other.font && sameColor &&
-           horizontalAlignment == other.horizontalAlignment &&
-           verticalAlignment == other.verticalAlignment && wrapping == other.wrapping &&
-           maxLines == other.maxLines &&
-           firstBaselineOffset == other.firstBaselineOffset;
-  }
 };
 
 } // namespace lambdaui

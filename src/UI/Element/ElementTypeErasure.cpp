@@ -119,6 +119,14 @@ bool isIdentityMatrix(Mat3 const& m) noexcept {
   return true;
 }
 
+Mat3 applyTransformOrigin(Mat3 const& m, Vec2 origin, Size size) noexcept {
+  if ((origin.x == 0.f && origin.y == 0.f) || isIdentityMatrix(m)) {
+    return m;
+  }
+  Point const pivot{size.width * origin.x, size.height * origin.y};
+  return Mat3::translate(pivot) * m * Mat3::translate(Point{-pivot.x, -pivot.y});
+}
+
 template <typename Gradient>
 bool gradientHasSemanticColor(Gradient const& gradient) noexcept {
   for (std::uint8_t i = 0; i < gradient.stopCount; ++i) {
@@ -643,21 +651,25 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
 
   LayoutConstraints const bindingConstraints = activeCtx.constraints();
   LayoutHints const bindingHints = activeCtx.hints();
+  Vec2 const transformOrigin = modifiers.transformOrigin;
+  bool const hasTransformOrigin = transformOrigin.x != 0.f || transformOrigin.y != 0.f;
   bool const reactiveTransform = modifiers.transform.isReactive();
   if (!reactiveTransform) {
     Mat3 const& m = modifiers.transform.value();
     if (!isIdentityMatrix(m)) {
-      rawWrapper->setTransform(m);
+      rawWrapper->setTransform(applyTransformOrigin(m, transformOrigin, rawWrapper->size()));
     }
   } else {
     Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
     Reactive::withOwner(activeCtx.owner(), [rawWrapper, transform = modifiers.transform,
+                                            transformOrigin,
                                             requestRedraw = std::move(requestRedraw)]() mutable {
-      Reactive::Effect([rawWrapper, transform = std::move(transform),
+      Reactive::Effect([rawWrapper, transform = std::move(transform), transformOrigin,
                         requestRedraw = std::move(requestRedraw), initialRun = true]() mutable {
         bool const firstRun = initialRun;
         initialRun = false;
-        rawWrapper->setTransform(transform.evaluate());
+        rawWrapper->setTransform(
+            applyTransformOrigin(transform.evaluate(), transformOrigin, rawWrapper->size()));
         if (!firstRun && requestRedraw) {
           requestRedraw();
         }
@@ -667,6 +679,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
   if (modifiers.hasSizeWidth && modifiers.sizeWidth.isReactive()) {
     installBinding<float>(activeCtx, modifiers.sizeWidth,
                           [rawWrapper, bindingConstraints, bindingHints, reactiveTransform,
+                           hasTransformOrigin, transformOrigin,
                            transform = modifiers.transform](float width) mutable {
                             float const resolvedWidth =
                                 detail::resolvedModifierWidth(bindingConstraints, bindingHints, width);
@@ -674,8 +687,9 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
                             Size const oldSize = size;
                             size.width = resolvedWidth;
                             rawWrapper->setSize(size);
-                            if (reactiveTransform) {
-                              rawWrapper->setTransform(transform.evaluate());
+                            if (reactiveTransform || hasTransformOrigin) {
+                              rawWrapper->setTransform(applyTransformOrigin(
+                                  transform.evaluate(), transformOrigin, rawWrapper->size()));
                             }
                             if (rawWrapper->size() != oldSize) {
                               relayoutStoredAncestors(*rawWrapper);
@@ -685,6 +699,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
   if (modifiers.hasSizeHeight && modifiers.sizeHeight.isReactive()) {
     installBinding<float>(activeCtx, modifiers.sizeHeight,
                           [rawWrapper, bindingConstraints, bindingHints, reactiveTransform,
+                           hasTransformOrigin, transformOrigin,
                            transform = modifiers.transform](float height) mutable {
                             float const resolvedHeight =
                                 detail::resolvedModifierHeight(bindingConstraints, bindingHints, height);
@@ -692,8 +707,9 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
                             Size const oldSize = size;
                             size.height = resolvedHeight;
                             rawWrapper->setSize(size);
-                            if (reactiveTransform) {
-                              rawWrapper->setTransform(transform.evaluate());
+                            if (reactiveTransform || hasTransformOrigin) {
+                              rawWrapper->setTransform(applyTransformOrigin(
+                                  transform.evaluate(), transformOrigin, rawWrapper->size()));
                             }
                             if (rawWrapper->size() != oldSize) {
                               relayoutStoredAncestors(*rawWrapper);
@@ -766,7 +782,8 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
                                   float h,
                                   bool hasW,
                                   bool hasH,
-                                  Mat3 const* updatedTransform) {
+                                  Mat3 const* updatedTransform,
+                                  Vec2 origin) {
     float const padL = std::max(0.f, pad.left);
     float const padR = std::max(0.f, pad.right);
     float const padT = std::max(0.f, pad.top);
@@ -800,7 +817,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     }
     wrapperNode->setSize(Size{positive(nextSize.width), positive(nextSize.height)});
     if (updatedTransform) {
-      wrapperNode->setTransform(*updatedTransform);
+      wrapperNode->setTransform(applyTransformOrigin(*updatedTransform, origin, wrapperNode->size()));
     }
     if (contentNode) {
       contentNode->setPosition(Point{padL, padT});
@@ -815,16 +832,18 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
 
   LayoutHints const relayoutHints = activeCtx.hints();
   rawWrapper->setLayoutConstraints(activeCtx.constraints());
+  bool const hasStaticPivotedTransform =
+      !reactiveTransform && hasTransformOrigin && !isIdentityMatrix(modifiers.transform.value());
   bool const hasReactiveLayoutModifier =
       modifiers.padding.isReactive() || modifiers.sizeWidth.isReactive() ||
-      modifiers.sizeHeight.isReactive() || reactiveTransform;
+      modifiers.sizeHeight.isReactive() || reactiveTransform || hasStaticPivotedTransform;
   if (!hasReactiveLayoutModifier) {
     bool const hasW = modifiers.hasSizeWidth;
     bool const hasH = modifiers.hasSizeHeight;
     rawWrapper->setRelayout([rawWrapper, rawContent, relayoutHints, padding, width, height,
                              hasW, hasH, applyModifierRelayout](LayoutConstraints const& constraints) {
       applyModifierRelayout(rawWrapper, rawContent, constraints, relayoutHints,
-                            padding, width, height, hasW, hasH, nullptr);
+                            padding, width, height, hasW, hasH, nullptr, Vec2{});
     });
   } else {
     struct ReactiveLayoutState {
@@ -832,6 +851,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
       Reactive::Bindable<float> sizeWidth;
       Reactive::Bindable<float> sizeHeight;
       Reactive::Bindable<Mat3> transform;
+      Vec2 transformOrigin{};
       bool hasSizeWidth = false;
       bool hasSizeHeight = false;
     };
@@ -840,6 +860,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
         .sizeWidth = modifiers.sizeWidth,
         .sizeHeight = modifiers.sizeHeight,
         .transform = modifiers.transform,
+        .transformOrigin = transformOrigin,
         .hasSizeWidth = modifiers.hasSizeWidth,
         .hasSizeHeight = modifiers.hasSizeHeight,
     });
@@ -849,7 +870,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
       applyModifierRelayout(rawWrapper, rawContent, constraints, relayoutHints,
                             state->padding.evaluate(), state->sizeWidth.evaluate(),
                             state->sizeHeight.evaluate(), state->hasSizeWidth,
-                            state->hasSizeHeight, &nextTransform);
+                            state->hasSizeHeight, &nextTransform, state->transformOrigin);
     });
   }
 

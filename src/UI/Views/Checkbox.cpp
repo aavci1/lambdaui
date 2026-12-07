@@ -6,7 +6,6 @@
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/Views/Icon.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
-#include <Lambda/UI/Views/ScaleAroundCenter.hpp>
 #include <Lambda/UI/Views/ZStack.hpp>
 
 #include <algorithm>
@@ -103,35 +102,34 @@ Element Checkbox::body() const {
         return indeterminateBinding.evaluate() ? IconName::HorizontalRule : IconName::Check;
     }};
 
-    return ScaleAroundCenter {
-        .scale = [scaleAnim] {
+    return ZStack {
+        .horizontalAlignment = Alignment::Center,
+        .verticalAlignment = Alignment::Center,
+        .children = lambdaui::children(
+            Rectangle {}
+                .fill([boxFillAnim] {
+                    return boxFillAnim();
+                })
+                .stroke(boxStroke)
+                .size(boxSize, boxSize)
+                .cornerRadius(CornerRadius {cornerRadius}),
+            Icon {
+                .name = iconName,
+                .size = iconSz,
+                .color = [iconColorAnim] {
+                    return iconColorAnim();
+                },
+            }
+        ),
+    }
+        .scale([scaleAnim] {
             return scaleAnim();
-        },
-        .child = ZStack {
-            .horizontalAlignment = Alignment::Center,
-            .verticalAlignment = Alignment::Center,
-            .children = lambdaui::children(
-                Rectangle {}
-                    .fill([boxFillAnim] {
-                        return boxFillAnim();
-                    })
-                    .stroke(boxStroke)
-                    .size(boxSize, boxSize)
-                    .cornerRadius(CornerRadius {cornerRadius}),
-                Icon {
-                    .name = iconName,
-                    .size = iconSz,
-                    .color = [iconColorAnim] {
-                        return iconColorAnim();
-                    },
-                }
-            ),
-        }
-                     .cursor(disabledBinding.evaluate() ? Cursor::Inherit : Cursor::Hand)
-                     .focusable(!isDisabled)
-                     .onKeyDown(isDisabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {} : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
-                     .onTap(isDisabled ? Reactive::SmallFn<void()> {} : Reactive::SmallFn<void()> {handleToggle}),
-    };
+        })
+        .transformOrigin(0.5f, 0.5f)
+        .cursor(disabledBinding.evaluate() ? Cursor::Inherit : Cursor::Hand)
+        .focusable(!isDisabled)
+        .onKeyDown(isDisabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {} : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
+        .onTap(isDisabled ? Reactive::SmallFn<void()> {} : Reactive::SmallFn<void()> {handleToggle});
 }
 
 } // namespace lambdaui

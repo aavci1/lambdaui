@@ -60,7 +60,6 @@ set(LAMBDA_UI_SOURCES
   UI/MeasureContext.cpp
   UI/CommandRegistry.cpp
   UI/InputFieldChrome.cpp
-  UI/InputFieldLayout.cpp
   UI/Detail/TraversalContext.cpp
   UI/Environment.cpp
   UI/Theme.cpp
@@ -108,7 +107,6 @@ set(LAMBDA_UI_SOURCES
   UI/Views/TableView.cpp
   UI/Views/Toast.cpp
   UI/Views/Tooltip.cpp
-  UI/Views/TransformViews.cpp
   UI/Views/Toggle.cpp
 )
 

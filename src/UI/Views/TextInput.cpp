@@ -11,7 +11,6 @@
 #include <Lambda/SceneGraph/RenderNode.hpp>
 #include <Lambda/SceneGraph/TextNode.hpp>
 #include <Lambda/UI/InputFieldChrome.hpp>
-#include <Lambda/UI/InputFieldLayout.hpp>
 #include <Lambda/UI/MeasureContext.hpp>
 #include <Lambda/UI/MountContext.hpp>
 #include <Lambda/UI/Theme.hpp>
@@ -182,7 +181,7 @@ Size textInputFrameSize(TextInput const& input, ResolvedTextInputStyle const& st
       }
     }
   } else {
-    measured.height = resolvedInputFieldHeight(style.font, style.textColor,
+    measured.height = resolvedInputFieldHeight(textSystem, style.font, style.textColor,
                                                style.chrome.paddingV + borderInset,
                                                style.height);
   }

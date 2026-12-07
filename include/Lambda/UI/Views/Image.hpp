@@ -33,10 +33,6 @@ struct Image : ViewModifiers<Image> {
   std::shared_ptr<lambdaui::Image> source;
   /// How the bitmap fits inside the resolved frame.
   ImageFillMode fillMode = ImageFillMode::Cover;
-
-  bool operator==(Image const& other) const {
-    return source == other.source && fillMode == other.fillMode;
-  }
 };
 
 } // namespace lambdaui::views

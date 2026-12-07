@@ -55,14 +55,6 @@ struct Button : ViewModifiers<Button> {
     /// Called when the button is activated.
     Reactive::SmallFn<void()> onTap;
 
-    bool operator==(Button const& other) const {
-        bool const sameLabel = label.isValue() && other.label.isValue() && label.value() == other.label.value();
-        bool const sameDisabled = disabled.isValue() && other.disabled.isValue() &&
-                                  disabled.value() == other.disabled.value();
-        return sameLabel && variant == other.variant && sameDisabled &&
-               style == other.style;
-    }
-
     Element body() const;
 };
 
@@ -84,13 +76,6 @@ struct LinkButton : ViewModifiers<LinkButton> {
     Style style {};
     /// Called when the link button is activated.
     Reactive::SmallFn<void()> onTap;
-
-    bool operator==(LinkButton const& other) const {
-        bool const sameLabel = label.isValue() && other.label.isValue() && label.value() == other.label.value();
-        bool const sameDisabled = disabled.isValue() && other.disabled.isValue() &&
-                                  disabled.value() == other.disabled.value();
-        return sameLabel && sameDisabled && style == other.style;
-    }
 
     Element body() const;
 };
@@ -115,12 +100,6 @@ struct IconButton : ViewModifiers<IconButton> {
     Style style {};
     /// Called when the icon button is activated.
     Reactive::SmallFn<void()> onTap;
-
-    bool operator==(IconButton const& other) const {
-        bool const sameDisabled = disabled.isValue() && other.disabled.isValue() &&
-                                  disabled.value() == other.disabled.value();
-        return icon == other.icon && sameDisabled && style == other.style;
-    }
 
     Element body() const;
 };

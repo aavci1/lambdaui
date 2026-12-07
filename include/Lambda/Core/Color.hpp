@@ -64,6 +64,19 @@ struct Color {
   constexpr int semanticToken() const { return static_cast<int>(semantic); }
   constexpr bool isSemantic() const { return semanticToken() != 0; }
 
+  constexpr Color withAlpha(float alpha) const noexcept {
+    return Color{r, g, b, alpha};
+  }
+
+  constexpr Color lighten(float t) const noexcept {
+    return Color{r + (1.f - r) * t, g + (1.f - g) * t, b + (1.f - b) * t, a};
+  }
+
+  constexpr Color darken(float t) const noexcept {
+    float const keep = 1.f - t;
+    return Color{r * keep, g * keep, b * keep, a};
+  }
+
   constexpr bool operator==(const Color& o) const = default;
 };
 

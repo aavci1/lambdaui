@@ -6,7 +6,6 @@
 #include <Lambda/UI/Views/HStack.hpp>
 #include <Lambda/UI/Views/Icon.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
-#include <Lambda/UI/Views/ScaleAroundCenter.hpp>
 #include <Lambda/UI/Views/Text.hpp>
 #include <Lambda/UI/Views/VStack.hpp>
 #include <Lambda/UI/Views/ZStack.hpp>
@@ -83,29 +82,28 @@ struct DialogCloseButton : ViewModifiers<DialogCloseButton> {
       }
     };
 
-    return ScaleAroundCenter{
-        .scale = [pressed] { return pressed() ? 0.94f : 1.f; },
-        .child = ZStack{
-            .horizontalAlignment = Alignment::Center,
-            .verticalAlignment = Alignment::Center,
-            .children = children(
-                Rectangle{}
-                    .size(style.closeButtonSize, style.closeButtonSize)
-                    .fill([hovered, hoverColor = style.closeHoverColor] {
-                      return hovered() ? FillStyle::solid(hoverColor) : FillStyle::none();
-                    })
-                    .cornerRadius(style.closeButtonCornerRadius),
-                Icon{
-                    .name = IconName::Close,
-                    .size = style.closeIconSize,
-                    .weight = style.closeIconWeight,
-                    .color = style.closeIconColor,
-                }),
-        }.size(style.closeButtonSize, style.closeButtonSize)
-             .cursor(Cursor::Hand)
-             .focusable(true)
-             .onTap(Reactive::SmallFn<void()>{handleTap}),
-    };
+    return ZStack{
+        .horizontalAlignment = Alignment::Center,
+        .verticalAlignment = Alignment::Center,
+        .children = children(
+            Rectangle{}
+                .size(style.closeButtonSize, style.closeButtonSize)
+                .fill([hovered, hoverColor = style.closeHoverColor] {
+                  return hovered() ? FillStyle::solid(hoverColor) : FillStyle::none();
+                })
+                .cornerRadius(style.closeButtonCornerRadius),
+            Icon{
+                .name = IconName::Close,
+                .size = style.closeIconSize,
+                .weight = style.closeIconWeight,
+                .color = style.closeIconColor,
+            }),
+    }.size(style.closeButtonSize, style.closeButtonSize)
+         .scale([pressed] { return pressed() ? 0.94f : 1.f; })
+         .transformOrigin(0.5f, 0.5f)
+         .cursor(Cursor::Hand)
+         .focusable(true)
+         .onTap(Reactive::SmallFn<void()>{handleTap});
   }
 };
 

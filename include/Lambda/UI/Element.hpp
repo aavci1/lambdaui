@@ -144,6 +144,9 @@ public:
   Element scale(Reactive::Bindable<float> factor) &&;
   Element scale(Reactive::Bindable<Vec2> factors) &&;
   Element scale(Reactive::Bindable<float> sx, Reactive::Bindable<float> sy) &&;
+  /// Sets the normalized pivot point (e.g. `{0.5f, 0.5f}` for center) around which transforms apply.
+  Element transformOrigin(Vec2 origin) &&;
+  Element transformOrigin(float x, float y) &&;
   Element clipContent(bool clip) &&;
   /// Renders this subtree into an offscreen texture and reuses that texture until the subtree,
   /// bounds, or DPI scale changes.

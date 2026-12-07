@@ -51,11 +51,6 @@ struct Slider : ViewModifiers<Slider> {
   /// Called whenever \c value changes from user interaction.
   Reactive::SmallFn<void(float)> onChange;
 
-  bool operator==(Slider const& other) const {
-    return value == other.value && min == other.min && max == other.max && step == other.step &&
-           disabled == other.disabled && style == other.style;
-  }
-
   // ── Component protocol ───────────────────────────────────────────────────
 
   Element body() const;

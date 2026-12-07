@@ -289,6 +289,16 @@ Element Element::scale(Reactive::Bindable<float> sx, Reactive::Bindable<float> s
   return std::move(*this);
 }
 
+Element Element::transformOrigin(Vec2 origin) && {
+  writableModifiers().transformOrigin =
+      Vec2{finiteOr(origin.x, 0.f), finiteOr(origin.y, 0.f)};
+  return std::move(*this);
+}
+
+Element Element::transformOrigin(float x, float y) && {
+  return std::move(*this).transformOrigin(Vec2{x, y});
+}
+
 Element Element::clipContent(bool clip) && {
   writableModifiers().clip = clip;
   return std::move(*this);

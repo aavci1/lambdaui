@@ -59,14 +59,6 @@ struct Checkbox : ViewModifiers<Checkbox> {
   /// Fires when the user toggles or activates via keyboard; update \c value and clear indeterminate as needed.
   Reactive::SmallFn<void(bool)> onChange;
 
-  bool operator==(Checkbox const& other) const {
-    bool const sameIndeterminate = indeterminate.isValue() && other.indeterminate.isValue() &&
-                                   indeterminate.value() == other.indeterminate.value();
-    bool const sameDisabled = disabled.isValue() && other.disabled.isValue() &&
-                              disabled.value() == other.disabled.value();
-    return value == other.value && sameIndeterminate && sameDisabled && style == other.style;
-  }
-
   // ── Component protocol ───────────────────────────────────────────────────
 
   Element body() const;

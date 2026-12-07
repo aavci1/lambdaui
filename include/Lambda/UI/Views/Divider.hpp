@@ -28,9 +28,6 @@ struct Divider : ViewModifiers<Divider> {
     /// Optional token overrides.
     Style style {};
 
-    bool operator==(Divider const& other) const {
-        return orientation == other.orientation && style == other.style;
-    }
     Element body() const;
 };
 

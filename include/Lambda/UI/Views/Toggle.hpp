@@ -51,11 +51,6 @@ struct Toggle : ViewModifiers<Toggle> {
   /// Invoked after the toggle changes \c value (same as mutating \c value from handlers).
   Reactive::SmallFn<void(bool)> onChange;
 
-  bool operator==(Toggle const& other) const {
-    return value == other.value && disabled == other.disabled && style == other.style;
-  }
-
-
   // ── Component protocol ─────────────────────────────────────────────────────
 
   /// Builds the animated track/thumb tree. Call only from a composite \c body().

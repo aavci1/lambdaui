@@ -1,9 +1,17 @@
 #include <Lambda/UI/InputFieldChrome.hpp>
 
-#include <Lambda/UI/Element.hpp>
+#include <Lambda/Graphics/TextLayoutOptions.hpp>
+#include <Lambda/Graphics/TextSystem.hpp>
+#include <Lambda/UI/Application.hpp>
 #include <Lambda/UI/Theme.hpp>
 
+#include <algorithm>
+
 namespace lambdaui {
+
+namespace {
+constexpr float kSelectionVerticalSlackPx = 4.f;
+} // namespace
 
 ResolvedInputFieldChrome resolveInputFieldChrome(InputFieldChromeSpec const& spec, Theme const& theme) {
   return ResolvedInputFieldChrome{
@@ -21,6 +29,21 @@ ResolvedInputFieldChrome resolveInputFieldChrome(InputFieldChromeSpec const& spe
       .paddingH = resolveFloat(spec.paddingH, theme.paddingFieldH),
       .paddingV = resolveFloat(spec.paddingV, theme.paddingFieldV),
   };
+}
+
+float resolvedInputFieldHeight(TextSystem& textSystem, Font const& font, Color textInkColor,
+                               float paddingV, float explicitHeight) {
+  TextLayoutOptions mopts{};
+  mopts.wrapping = TextWrapping::NoWrap;
+  Size const line = textSystem.measure("Agy", font, textInkColor, 0.f, mopts);
+  float const minBodyH = line.height + 2.f * paddingV + kSelectionVerticalSlackPx;
+  return explicitHeight > 0.f ? std::max(explicitHeight, minBodyH) : minBodyH;
+}
+
+float resolvedInputFieldHeight(Font const& font, Color textInkColor,
+                               float paddingV, float explicitHeight) {
+  return resolvedInputFieldHeight(Application::instance().textSystem(), font, textInkColor,
+                                  paddingV, explicitHeight);
 }
 
 } // namespace lambdaui

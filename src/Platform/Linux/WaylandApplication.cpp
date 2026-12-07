@@ -76,7 +76,7 @@ public:
     }
   }
 
-  std::unordered_set<platform::ShortcutKey, platform::ShortcutKeyHash> menuClaimedShortcuts() const override {
+  std::unordered_set<Shortcut, ShortcutHash> menuClaimedShortcuts() const override {
     return claimedShortcuts_;
   }
 
@@ -126,7 +126,7 @@ public:
 private:
   void collectShortcuts(MenuItem const& item) {
     if (!item.actionName.empty() && (item.shortcut.key != 0 || item.shortcut.modifiers != Modifiers::None)) {
-      claimedShortcuts_.insert(platform::ShortcutKey{.key = item.shortcut.key, .modifiers = item.shortcut.modifiers});
+      claimedShortcuts_.insert(item.shortcut);
     }
     for (MenuItem const& child : item.children) {
       collectShortcuts(child);
@@ -141,7 +141,7 @@ private:
 
   platform::MenuActionDispatcher dispatcher_;
   Reactive::SmallFn<void()> terminateHandler_;
-  std::unordered_set<platform::ShortcutKey, platform::ShortcutKeyHash> claimedShortcuts_;
+  std::unordered_set<Shortcut, ShortcutHash> claimedShortcuts_;
   std::string appName_ = "lambda";
 };
 

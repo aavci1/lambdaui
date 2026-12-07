@@ -201,7 +201,7 @@ void saveWindowStatesToDisk(std::filesystem::path const& path,
 
 void collectMenuState(MenuItem& item, std::unordered_map<std::string, Reactive::SmallFn<void()>>& handlers,
                       std::unordered_map<std::string, Reactive::SmallFn<bool()>>& enabled,
-                      std::unordered_map<platform::ShortcutKey, std::string, platform::ShortcutKeyHash>& shortcuts,
+                      std::unordered_map<Shortcut, std::string, ShortcutHash>& shortcuts,
                       std::uint64_t& nextId) {
   if (item.actionName.empty()) {
     item.actionName = detail::standardRoleActionName(item.role);
@@ -217,7 +217,7 @@ void collectMenuState(MenuItem& item, std::unordered_map<std::string, Reactive::
     enabled[item.actionName] = item.isEnabled;
   }
   if (!item.actionName.empty() && (item.shortcut.key != 0 || item.shortcut.modifiers != Modifiers::None)) {
-    shortcuts[platform::ShortcutKey{.key = item.shortcut.key, .modifiers = item.shortcut.modifiers}] = item.actionName;
+    shortcuts[item.shortcut] = item.actionName;
   }
   for (MenuItem& child : item.children) {
     collectMenuState(child, handlers, enabled, shortcuts, nextId);
@@ -252,7 +252,7 @@ struct Application::Impl {
   MenuBar menuBar_;
   std::unordered_map<std::string, Reactive::SmallFn<void()>> menuHandlers_;
   std::unordered_map<std::string, Reactive::SmallFn<bool()>> menuEnabled_;
-  std::unordered_map<platform::ShortcutKey, std::string, platform::ShortcutKeyHash> menuShortcuts_;
+  std::unordered_map<Shortcut, std::string, ShortcutHash> menuShortcuts_;
   std::unordered_map<std::string, CommandDescriptor> commandDescriptors_;
   std::uint64_t nextMenuHandlerId_ = 1;
   mutable bool windowStatesLoaded_ = false;
@@ -559,12 +559,12 @@ bool Application::isCommandEnabled(std::string const& name) const {
 }
 
 bool Application::isCommandShortcutClaimed(KeyCode key, Modifiers modifiers) const {
-  platform::ShortcutKey const shortcut{.key = key, .modifiers = modifiers};
+  Shortcut const shortcut{.key = key, .modifiers = modifiers};
   return d->menuShortcuts_.contains(shortcut) || d->platformApp_->menuClaimedShortcuts().contains(shortcut);
 }
 
 bool Application::dispatchCommandForShortcut(KeyCode key, Modifiers modifiers) {
-  auto it = d->menuShortcuts_.find(platform::ShortcutKey{.key = key, .modifiers = modifiers});
+  auto it = d->menuShortcuts_.find(Shortcut{.key = key, .modifiers = modifiers});
   if (it == d->menuShortcuts_.end()) {
     return false;
   }

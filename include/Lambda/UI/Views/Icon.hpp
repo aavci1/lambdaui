@@ -27,13 +27,6 @@ struct Icon : ViewModifiers<Icon> {
     /// Icon color. `Color::theme()` → `Theme::labelColor`.
     Reactive::Bindable<Color> color{Color::theme()};
 
-    bool operator==(Icon const& other) const {
-        bool const sameName = name.isValue() && other.name.isValue() && name.value() == other.name.value();
-        bool const sameColor = color.isValue() && other.color.isValue() && color.value() == other.color.value();
-        return sameName && size == other.size && weight == other.weight &&
-               sameColor;
-    }
-
     // ── Component protocol ───────────────────────────────────────────────────
     Element body() const;
 };

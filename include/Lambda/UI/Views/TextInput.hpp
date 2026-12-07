@@ -123,26 +123,6 @@ struct TextInput : ViewModifiers<TextInput> {
     /// Called before built-in semantic command handling. Return true to consume the command.
     Reactive::SmallFn<bool(std::string const&)> onPreviewCommand;
 
-    bool operator==(TextInput const& other) const {
-        bool const sameSelection =
-            (!selection && !other.selection) ||
-            (selection && other.selection && *selection == *other.selection);
-        return value == other.value && sameSelection &&
-               placeholder == other.placeholder &&
-               static_cast<bool>(styler) == static_cast<bool>(other.styler) &&
-               static_cast<bool>(validationColor) == static_cast<bool>(other.validationColor) &&
-               style == other.style && multiline == other.multiline &&
-               wrapping == other.wrapping &&
-               disabled == other.disabled && maxLength == other.maxLength &&
-               multilineHeight == other.multilineHeight &&
-               static_cast<bool>(onChange) == static_cast<bool>(other.onChange) &&
-               static_cast<bool>(onEdit) == static_cast<bool>(other.onEdit) &&
-               static_cast<bool>(onSubmit) == static_cast<bool>(other.onSubmit) &&
-               static_cast<bool>(onEscape) == static_cast<bool>(other.onEscape) &&
-               static_cast<bool>(onPreviewKeyDown) == static_cast<bool>(other.onPreviewKeyDown) &&
-               static_cast<bool>(onPreviewCommand) == static_cast<bool>(other.onPreviewCommand);
-    }
-
     Size measure(MeasureContext&, LayoutConstraints const&, LayoutHints const&, TextSystem&) const;
     std::unique_ptr<scenegraph::SceneNode> mount(MountContext&) const;
 };

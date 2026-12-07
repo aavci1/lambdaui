@@ -106,17 +106,6 @@ struct Select : ViewModifiers<Select> {
     /// Called after user selection changes. Receives the selected option index.
     Reactive::SmallFn<void(int)> onChange;
 
-    bool operator==(Select const& other) const {
-        return selectedIndex == other.selectedIndex && options == other.options &&
-               placeholder == other.placeholder && helperText == other.helperText &&
-               emptyText == other.emptyText && disabled == other.disabled &&
-               showCheckmark == other.showCheckmark && dismissOnSelect == other.dismissOnSelect &&
-               showDetailInTrigger == other.showDetailInTrigger &&
-               matchTriggerWidth == other.matchTriggerWidth && triggerMode == other.triggerMode &&
-               placement == other.placement && style == other.style &&
-               static_cast<bool>(onChange) == static_cast<bool>(other.onChange);
-    }
-
     Element body() const;
 };
 

@@ -5,7 +5,6 @@
 #include <Lambda/UI/Views/Button.hpp>
 #include <Lambda/UI/Views/Icon.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
-#include <Lambda/UI/Views/ScaleAroundCenter.hpp>
 #include <Lambda/UI/Views/Text.hpp>
 #include <Lambda/UI/Views/ZStack.hpp>
 
@@ -17,16 +16,6 @@
 namespace lambdaui {
 
 namespace {
-
-Color lighten(Color c, float t) {
-    Color const w = Colors::white;
-    return Color {lerp(c.r, w.r, t), lerp(c.g, w.g, t), lerp(c.b, w.b, t), c.a};
-}
-
-Color darken(Color c, float t) {
-    Color const b = Colors::black;
-    return Color {lerp(c.r, b.r, t), lerp(c.g, b.g, t), lerp(c.b, b.b, t), c.a};
-}
 
 struct ButtonColors {
     Color fill {};
@@ -70,8 +59,8 @@ ButtonColors deriveColors(ButtonVariant variant, Color accent, Color destructive
     case ButtonVariant::Primary:
         return {
             .fill = accent,
-            .fillHover = lighten(accent, 0.08f),
-            .fillPress = darken(accent, 0.08f),
+            .fillHover = accent.lighten(0.08f),
+            .fillPress = accent.darken(0.08f),
             .label = onAccent,
             .border = Colors::transparent,
             .focusRing = theme.keyboardFocusIndicatorColor,
@@ -90,8 +79,8 @@ ButtonColors deriveColors(ButtonVariant variant, Color accent, Color destructive
     case ButtonVariant::Destructive:
         return {
             .fill = destructive,
-            .fillHover = lighten(destructive, 0.08f),
-            .fillPress = darken(destructive, 0.08f),
+            .fillHover = destructive.lighten(0.08f),
+            .fillPress = destructive.darken(0.08f),
             .label = onDanger,
             .border = Colors::transparent,
             .focusRing = theme.keyboardFocusIndicatorColor,
@@ -174,35 +163,34 @@ Element Button::body() const {
                                                                             StrokeStyle::none();
     }};
 
-    return ScaleAroundCenter {
-        .scale = [scaleAnim] {
-            return scaleAnim();
+    return Text {
+        .text = label,
+        .font = fontResolved,
+        .color = [labelAnim] {
+            return labelAnim();
         },
-        .child = Text {
-            .text = label,
-            .font = fontResolved,
-            .color = [labelAnim] {
-                return labelAnim();
-            },
-            .horizontalAlignment = HorizontalAlignment::Center,
-            .verticalAlignment = VerticalAlignment::Center,
-        }
-                     .fill([fillAnim] {
-                         return fillAnim();
-                     })
-                     .stroke(stroke)
-                     .cornerRadius(cr)
-                     .shadow(shadow)
-                     .padding(paddingV, paddingH, paddingV, paddingH)
-                     .cursor([disabledBinding] {
-                         return disabledBinding.evaluate() ? Cursor::Inherit : Cursor::Hand;
-                     })
-                     .focusable([disabledBinding] {
-                         return !disabledBinding.evaluate();
-                     })
-                     .onKeyDown(Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
-                     .onTap(Reactive::SmallFn<void()> {handleTap})
-    };
+        .horizontalAlignment = HorizontalAlignment::Center,
+        .verticalAlignment = VerticalAlignment::Center,
+    }
+        .fill([fillAnim] {
+            return fillAnim();
+        })
+        .stroke(stroke)
+        .cornerRadius(cr)
+        .shadow(shadow)
+        .padding(paddingV, paddingH, paddingV, paddingH)
+        .scale([scaleAnim] {
+            return scaleAnim();
+        })
+        .transformOrigin(0.5f, 0.5f)
+        .cursor([disabledBinding] {
+            return disabledBinding.evaluate() ? Cursor::Inherit : Cursor::Hand;
+        })
+        .focusable([disabledBinding] {
+            return !disabledBinding.evaluate();
+        })
+        .onKeyDown(Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
+        .onTap(Reactive::SmallFn<void()> {handleTap});
 }
 
 Element LinkButton::body() const {
@@ -219,8 +207,8 @@ Element LinkButton::body() const {
     };
     auto labelTarget = [disabledBinding, pressed, hovered, accentResolved, theme] {
         return disabledBinding.evaluate() ? theme().disabledTextColor :
-               pressed()                 ? darken(accentResolved, 0.12f) :
-               hovered()                 ? lighten(accentResolved, 0.12f) :
+               pressed()                 ? accentResolved.darken(0.12f) :
+               hovered()                 ? accentResolved.lighten(0.12f) :
                                            accentResolved;
     };
     auto labelAnim = useAnimated(labelTarget, motion);
@@ -282,8 +270,8 @@ Element IconButton::body() const {
     };
     auto iconTarget = [disabledBinding, pressed, hovered, accentResolved, theme] {
         return disabledBinding.evaluate() ? theme().disabledTextColor :
-               pressed()                 ? darken(accentResolved, 0.12f) :
-               hovered()                 ? lighten(accentResolved, 0.12f) :
+               pressed()                 ? accentResolved.darken(0.12f) :
+               hovered()                 ? accentResolved.lighten(0.12f) :
                                            accentResolved;
     };
     auto iconAnim = useAnimated(iconTarget, motion);

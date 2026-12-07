@@ -58,6 +58,8 @@ struct ViewModifiers {
   Element scale(Reactive::Bindable<float> factor) &&;
   Element scale(Reactive::Bindable<Vec2> factors) &&;
   Element scale(Reactive::Bindable<float> sx, Reactive::Bindable<float> sy) &&;
+  Element transformOrigin(Vec2 origin) &&;
+  Element transformOrigin(float x, float y) &&;
   Element clipContent(bool clip) &&;
   /// Renders this subtree into an offscreen texture and reuses that texture until the subtree,
   /// bounds, or DPI scale changes.

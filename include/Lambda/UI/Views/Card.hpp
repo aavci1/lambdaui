@@ -30,18 +30,6 @@ struct Card : ViewModifiers<Card> {
     Reactive::Bindable<Color> borderColor{Color::theme()};
     /// Card shadow style.
     Reactive::Bindable<ShadowStyle> shadow{ShadowStyle::none()};
-
-    bool operator==(Style const& other) const {
-      bool const sameBackground = backgroundColor.isValue() && other.backgroundColor.isValue() &&
-                                  backgroundColor.value() == other.backgroundColor.value();
-      bool const sameBorder = borderColor.isValue() && other.borderColor.isValue() &&
-                              borderColor.value() == other.borderColor.value();
-      bool const sameShadow = shadow.isValue() && other.shadow.isValue() &&
-                              shadow.value() == other.shadow.value();
-      return padding == other.padding && paddingH == other.paddingH && paddingV == other.paddingV &&
-             cornerRadius == other.cornerRadius && borderWidth == other.borderWidth &&
-             sameBackground && sameBorder && sameShadow;
-    }
   };
 
   /// Card body content.

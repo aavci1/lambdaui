@@ -322,7 +322,7 @@ public:
     }
   }
 
-  std::unordered_set<platform::ShortcutKey, platform::ShortcutKeyHash> menuClaimedShortcuts() const override {
+  std::unordered_set<Shortcut, ShortcutHash> menuClaimedShortcuts() const override {
     return claimedShortcuts_;
   }
 
@@ -444,7 +444,7 @@ private:
     nsItem.state = item.checked ? NSControlStateValueOn : NSControlStateValueOff;
     if (shortcut.matches(shortcut.key, shortcut.modifiers)) {
       nsItem.keyEquivalentModifierMask = modifierMask(shortcut.modifiers);
-      claimedShortcuts_.insert(platform::ShortcutKey{.key = shortcut.key, .modifiers = shortcut.modifiers});
+      claimedShortcuts_.insert(shortcut);
     }
     [menu addItem:nsItem];
   }
@@ -453,7 +453,7 @@ private:
   platform::MenuActionDispatcher dispatcher_;
   Reactive::SmallFn<void()> terminateHandler_;
   Reactive::SmallFn<bool(std::string const&)> isEnabled_;
-  std::unordered_set<platform::ShortcutKey, platform::ShortcutKeyHash> claimedShortcuts_;
+  std::unordered_set<Shortcut, ShortcutHash> claimedShortcuts_;
   std::string appName_;
 };
 

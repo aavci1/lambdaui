@@ -98,11 +98,6 @@ struct ToastOverlay : ViewModifiers<ToastOverlay> {
   /// Called to dismiss a toast by id.
   Reactive::SmallFn<void(std::uint64_t)> onDismiss;
 
-  bool operator==(ToastOverlay const& other) const {
-    return toasts == other.toasts &&
-           static_cast<bool>(onDismiss) == static_cast<bool>(other.onDismiss);
-  }
-
   Element body() const;
 };
 

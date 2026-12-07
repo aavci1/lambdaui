@@ -23,8 +23,6 @@ class SceneNode;
 struct Rectangle : ViewModifiers<Rectangle> {
   Size measure(MeasureContext&, LayoutConstraints const&, LayoutHints const&, TextSystem&) const;
   std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const;
-
-  constexpr bool operator==(Rectangle const&) const noexcept { return true; }
 };
 
 } // namespace lambdaui

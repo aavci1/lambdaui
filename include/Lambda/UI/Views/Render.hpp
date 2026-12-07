@@ -29,11 +29,6 @@ struct Render : ViewModifiers<Render> {
   /// `peek()` reads do not register dependencies and can cause stale rendering when cached.
   Reactive::SmallFn<void(Canvas&, Rect)> draw{};
 
-  bool operator==(Render const& other) const {
-    return static_cast<bool>(measureFn) == static_cast<bool>(other.measureFn) &&
-           static_cast<bool>(draw) == static_cast<bool>(other.draw);
-  }
-
   Size measure(MeasureContext& ctx, LayoutConstraints const& constraints, LayoutHints const& hints,
                TextSystem& textSystem) const;
   std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const;

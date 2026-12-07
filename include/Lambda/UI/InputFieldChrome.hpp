@@ -7,14 +7,13 @@
 /// \ref applyOuterInputFieldDecoration.
 
 #include <Lambda/Core/Color.hpp>
+#include <Lambda/Graphics/Font.hpp>
 #include <Lambda/Graphics/Styles.hpp>
 
 namespace lambdaui {
 
 struct Theme;
-namespace detail {
-struct ElementModifiers;
-}
+class TextSystem;
 
 /// Raw tokens matching \ref TextInput field chrome (sentinels \c Color::theme() / \c kFloatFromTheme allowed).
 struct InputFieldChromeSpec {
@@ -55,5 +54,11 @@ struct ResolvedInputFieldChrome {
 };
 
 ResolvedInputFieldChrome resolveInputFieldChrome(InputFieldChromeSpec const& spec, Theme const& theme);
+
+/// Resolved row height for single-line inputs (\ref TextInput, \ref Select trigger, etc.).
+float resolvedInputFieldHeight(TextSystem& textSystem, Font const& font, Color textInkColor,
+                               float paddingV, float explicitHeight);
+float resolvedInputFieldHeight(Font const& font, Color textInkColor,
+                               float paddingV, float explicitHeight);
 
 } // namespace lambdaui

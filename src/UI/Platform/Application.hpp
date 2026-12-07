@@ -5,6 +5,7 @@
 #include <Lambda/Graphics/TextSystem.hpp>
 #include <Lambda/UI/MenuItem.hpp>
 #include <Lambda/UI/Input.hpp>
+#include <Lambda/UI/Shortcut.hpp>
 #include <Lambda/UI/Clipboard.hpp>
 
 #include <chrono>
@@ -18,20 +19,6 @@ namespace lambdaui::platform {
 
 class GpuSurfaceProvider;
 
-struct ShortcutKey {
-  KeyCode key = 0;
-  Modifiers modifiers = Modifiers::None;
-
-  bool operator==(ShortcutKey const&) const = default;
-};
-
-struct ShortcutKeyHash {
-  std::size_t operator()(ShortcutKey const& value) const noexcept {
-    return (static_cast<std::size_t>(value.key) << 32u) ^
-           static_cast<std::size_t>(value.modifiers);
-  }
-};
-
 using MenuActionDispatcher = Reactive::SmallFn<bool(std::string const&)>;
 
 class Application {
@@ -44,7 +31,7 @@ public:
   virtual void setMenuBar(MenuBar const& menu, MenuActionDispatcher dispatcher) = 0;
   virtual void setTerminateHandler(Reactive::SmallFn<void()> handler) = 0;
   virtual void requestTerminate() = 0;
-  virtual std::unordered_set<ShortcutKey, ShortcutKeyHash> menuClaimedShortcuts() const = 0;
+  virtual std::unordered_set<Shortcut, ShortcutHash> menuClaimedShortcuts() const = 0;
   virtual void revalidateMenuItems(Reactive::SmallFn<bool(std::string const&)> isEnabled) = 0;
   virtual std::string userDataDir() const = 0;
   virtual std::string cacheDir() const = 0;

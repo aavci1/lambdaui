@@ -8,6 +8,8 @@
 #include <Lambda/UI/KeyCodes.hpp>
 #include <Lambda/UI/Input.hpp>
 
+#include <cstddef>
+
 namespace lambdaui {
 
 /// A key combination that triggers an action.
@@ -25,6 +27,13 @@ struct Shortcut {
       return false;
     }
     return k == key && m == modifiers;
+  }
+};
+
+struct ShortcutHash {
+  std::size_t operator()(Shortcut const& value) const noexcept {
+    return (static_cast<std::size_t>(value.key) << 32u) ^
+           static_cast<std::size_t>(value.modifiers);
   }
 };
 

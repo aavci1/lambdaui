@@ -17,7 +17,6 @@
 #include <Lambda/UI/Views/Popover.hpp>
 #include <Lambda/UI/Views/PopoverCalloutShape.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
-#include <Lambda/UI/Views/ScaleAroundCenter.hpp>
 #include <Lambda/UI/Views/ScrollView.hpp>
 #include <Lambda/UI/Views/Spacer.hpp>
 #include <Lambda/UI/Views/Text.hpp>
@@ -1180,19 +1179,18 @@ TEST_CASE("ScrollView resize preserves child positions when already scrolled") {
   CHECK(content.children()[1]->position().y == doctest::Approx(80.f));
 }
 
-TEST_CASE("ScaleAroundCenter relayout keeps reactive scale binding alive") {
+TEST_CASE("transformOrigin relayout keeps reactive scale binding alive") {
   struct Root {
     lambdaui::Reactive::Signal<float> scale;
 
     lambdaui::Element body() const {
-      return lambdaui::ScaleAroundCenter{
-          .scale = lambdaui::Reactive::Bindable<float>{[scale = scale] {
+      return lambdaui::Rectangle{}
+          .size(20.f, 10.f)
+          .fill(lambdaui::Colors::red)
+          .scale(lambdaui::Reactive::Bindable<float>{[scale = scale] {
             return scale.get();
-          }},
-          .child = lambdaui::Element{lambdaui::Rectangle{}}
-                       .size(20.f, 10.f)
-                       .fill(lambdaui::Colors::red),
-      };
+          }})
+          .transformOrigin(0.5f, 0.5f);
     }
   };
 
@@ -1213,6 +1211,13 @@ TEST_CASE("ScaleAroundCenter relayout keeps reactive scale binding alive") {
 
   CHECK(sceneGraph.root().size().width >= 20.f);
   CHECK(sceneGraph.root().size().height >= 10.f);
+  lambdaui::Mat3 const expected =
+      lambdaui::Mat3::translate(lambdaui::Point{10.f, 5.f}) *
+      lambdaui::Mat3::scale(0.92f, 0.92f) *
+      lambdaui::Mat3::translate(lambdaui::Point{-10.f, -5.f});
+  CHECK(sceneGraph.root().transform().m[0] == doctest::Approx(expected.m[0]));
+  CHECK(sceneGraph.root().transform().m[2] == doctest::Approx(expected.m[2]));
+  CHECK(sceneGraph.root().transform().m[5] == doctest::Approx(expected.m[5]));
 }
 
 TEST_CASE("element transform modifiers compose in call order") {

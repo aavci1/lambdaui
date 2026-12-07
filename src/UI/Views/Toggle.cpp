@@ -6,7 +6,6 @@
 #include <Lambda/UI/Hooks.hpp>
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
-#include <Lambda/UI/Views/ScaleAroundCenter.hpp>
 #include <Lambda/UI/Views/ZStack.hpp>
 
 #include <algorithm>
@@ -97,40 +96,39 @@ Element Toggle::body() const {
         }
     };
 
-    return ScaleAroundCenter {
-        .scale = [scaleAnim] {
+    return ZStack {
+        .horizontalAlignment = Alignment::Start,
+        .verticalAlignment = Alignment::Start,
+        .children = lambdaui::children(
+            Rectangle {}
+                .fill([trackFillAnim] {
+                    return trackFillAnim();
+                })
+                .stroke([focused, focusColor, borderColor, borderWidth] {
+                    return StrokeStyle::solid(focused() ? focusColor : borderColor,
+                                              focused() ? std::max(borderWidth, 2.f) : borderWidth);
+                })
+                .size(trackWidth, trackHeight)
+                .cornerRadius(CornerRadius {trackHeight * 0.5f}),
+            Rectangle {}
+                .fill(FillStyle::solid(isDisabled ? disabledColor : thumbColor))
+                .stroke(StrokeStyle::solid(thumbBorderColor, thumbBorderWidth))
+                .shadow(isDisabled ? ShadowStyle::none() : ShadowStyle {.radius = theme().shadowRadiusControl, .offset = {0.f, theme().shadowOffsetYControl}, .color = theme().shadowColor})
+                .position([thumbXAnim] {
+                    return thumbXAnim();
+                }, thumbInset)
+                .size(thumbSize, thumbSize)
+                .cornerRadius(CornerRadius {thumbSize * 0.5f})
+        ),
+    }
+        .scale([scaleAnim] {
             return scaleAnim();
-        },
-        .child = ZStack {
-            .horizontalAlignment = Alignment::Start,
-            .verticalAlignment = Alignment::Start,
-            .children = lambdaui::children(
-                Rectangle {}
-                    .fill([trackFillAnim] {
-                        return trackFillAnim();
-                    })
-                    .stroke([focused, focusColor, borderColor, borderWidth] {
-                        return StrokeStyle::solid(focused() ? focusColor : borderColor,
-                                                  focused() ? std::max(borderWidth, 2.f) : borderWidth);
-                    })
-                    .size(trackWidth, trackHeight)
-                    .cornerRadius(CornerRadius {trackHeight * 0.5f}),
-                Rectangle {}
-                    .fill(FillStyle::solid(isDisabled ? disabledColor : thumbColor))
-                    .stroke(StrokeStyle::solid(thumbBorderColor, thumbBorderWidth))
-                    .shadow(isDisabled ? ShadowStyle::none() : ShadowStyle {.radius = theme().shadowRadiusControl, .offset = {0.f, theme().shadowOffsetYControl}, .color = theme().shadowColor})
-                    .position([thumbXAnim] {
-                        return thumbXAnim();
-                    }, thumbInset)
-                    .size(thumbSize, thumbSize)
-                    .cornerRadius(CornerRadius {thumbSize * 0.5f})
-            ),
-        }
-                     .cursor(isDisabled ? Cursor::Inherit : Cursor::Hand)
-                     .focusable(!isDisabled)
-                     .onKeyDown(isDisabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {} : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
-                     .onTap(isDisabled ? Reactive::SmallFn<void()> {} : Reactive::SmallFn<void()> {handleToggle}),
-    };
+        })
+        .transformOrigin(0.5f, 0.5f)
+        .cursor(isDisabled ? Cursor::Inherit : Cursor::Hand)
+        .focusable(!isDisabled)
+        .onKeyDown(isDisabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {} : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
+        .onTap(isDisabled ? Reactive::SmallFn<void()> {} : Reactive::SmallFn<void()> {handleToggle});
 }
 
 } // namespace lambdaui

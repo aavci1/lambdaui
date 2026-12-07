@@ -26,9 +26,6 @@ struct ProgressBar : ViewModifiers<ProgressBar> {
     /// Optional token overrides.
     Style style {};
 
-    bool operator==(ProgressBar const& other) const {
-        return progress == other.progress && style == other.style;
-    }
     Element body() const;
 };
 

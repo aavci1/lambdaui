@@ -7,7 +7,6 @@
 #include <Lambda/Reactive/Transition.hpp>
 #include <Lambda/UI/Hooks.hpp>
 #include <Lambda/UI/InputFieldChrome.hpp>
-#include <Lambda/UI/InputFieldLayout.hpp>
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/Views/HStack.hpp>
 #include <Lambda/UI/Views/Icon.hpp>
@@ -39,21 +38,6 @@ float singleLineTriggerFieldHeight(Font const &labelFont, ResolvedInputFieldChro
 float singleLineTriggerContentHeight(Font const &labelFont, ResolvedInputFieldChrome const &chrome) {
     float const shellInset = inputFieldShellInset(chrome);
     return std::max(0.f, singleLineTriggerFieldHeight(labelFont, chrome) - 2.f * (chrome.paddingV + shellInset));
-}
-
-Color lighten(Color c, float t) {
-    Color const w = Colors::white;
-    return Color {lerp(c.r, w.r, t), lerp(c.g, w.g, t), lerp(c.b, w.b, t), c.a};
-}
-
-Color darken(Color c, float t) {
-    Color const b = Colors::black;
-    return Color {lerp(c.r, b.r, t), lerp(c.g, b.g, t), lerp(c.b, b.b, t), c.a};
-}
-
-Color withAlpha(Color c, float alpha) {
-    c.a = alpha;
-    return c;
 }
 
 bool isValidIndex(int index, std::size_t count) {
@@ -185,13 +169,6 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
     Theme theme {};
     Reactive::SmallFn<void()> onTap;
 
-    bool operator==(SelectMenuRow const& other) const {
-        return option == other.option && selectedIndex == other.selectedIndex &&
-               activeIndex == other.activeIndex && index == other.index &&
-               showCheckmark == other.showCheckmark && style == other.style &&
-               theme == other.theme && static_cast<bool>(onTap) == static_cast<bool>(other.onTap);
-    }
-
     Element body() const {
         bool const disabled = option.disabled;
         Reactive::Signal<bool> pressed = usePress();
@@ -199,8 +176,8 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
         Reactive::Signal<bool> keyboardFocused = useKeyboardFocus();
 
         Color const hoverFill = style.rowHoverColor;
-        Color const idleFill = withAlpha(hoverFill, 0.f);
-        Color const pressFill = darken(style.rowHoverColor, 0.04f);
+        Color const idleFill = hoverFill.withAlpha(0.f);
+        Color const pressFill = style.rowHoverColor.darken(0.04f);
 
         auto motion = [theme = theme] {
             return Transition::ease(theme.durationFast);
@@ -228,7 +205,7 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
         };
         auto detailTarget = [disabled, isSelected, accentColor = style.accentColor, theme = theme] {
             return disabled ? theme.disabledTextColor :
-                   isSelected() ? lighten(accentColor, 0.08f) :
+                   isSelected() ? accentColor.lighten(0.08f) :
                                   theme.secondaryLabelColor;
         };
         auto iconTarget = [disabled, isSelected, accentColor = style.accentColor, theme = theme] {
@@ -352,14 +329,6 @@ struct SelectMenuContent {
     Theme theme {};
     Reactive::SmallFn<void(int)> onSelect;
 
-    bool operator==(SelectMenuContent const& other) const {
-        return selectedIndex == other.selectedIndex && activeIndex == other.activeIndex &&
-               options == other.options && emptyText == other.emptyText &&
-               showCheckmark == other.showCheckmark && menuWidth == other.menuWidth &&
-               style == other.style && theme == other.theme &&
-               static_cast<bool>(onSelect) == static_cast<bool>(other.onSelect);
-    }
-
     Element body() const {
         if (options.empty()) {
             return Text {
@@ -426,18 +395,6 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
     SelectResolvedStyle style {};
     Reactive::SmallFn<void(int)> onChange;
 
-    bool operator==(SelectTrigger const& other) const {
-        return selectedIndex == other.selectedIndex && options == other.options &&
-               placeholder == other.placeholder && emptyText == other.emptyText &&
-               disabled == other.disabled && showCheckmark == other.showCheckmark &&
-               dismissOnSelect == other.dismissOnSelect &&
-               showDetailInTrigger == other.showDetailInTrigger &&
-               matchTriggerWidth == other.matchTriggerWidth &&
-               triggerMode == other.triggerMode && placement == other.placement &&
-               style == other.style &&
-               static_cast<bool>(onChange) == static_cast<bool>(other.onChange);
-    }
-
     Element body() const {
         auto theme = useEnvironment<ThemeKey>();
 
@@ -461,7 +418,7 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
 
         Color const idleFill = fieldChrome.backgroundColor;
         Color const hoverFill = style.fieldHoverColor;
-        Color const pressFill = darken(style.fieldHoverColor, 0.03f);
+        Color const pressFill = style.fieldHoverColor.darken(0.03f);
         Color const openFill = style.fieldHoverColor;
         auto motion = [theme] {
             return Transition::ease(theme().durationFast);
@@ -481,8 +438,8 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                             hasCurrentOption, theme] {
             if (triggerMode == SelectTriggerMode::Link) {
                 return isDisabled ? theme().disabledTextColor :
-                       pressed() ? darken(accent, 0.12f) :
-                       (hovered() || menuOpen.get()) ? lighten(accent, 0.12f) :
+                       pressed() ? accent.darken(0.12f) :
+                       (hovered() || menuOpen.get()) ? accent.lighten(0.12f) :
                                                        accent;
             }
             return isDisabled ? theme().disabledTextColor :

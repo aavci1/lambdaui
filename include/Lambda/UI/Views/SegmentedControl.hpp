@@ -58,12 +58,6 @@ struct SegmentedControl : ViewModifiers<SegmentedControl> {
     /// Called after the user changes selection.
     Reactive::SmallFn<void(int)> onChange;
 
-    bool operator==(SegmentedControl const& other) const {
-        return selectedIndex == other.selectedIndex && options == other.options &&
-               disabled == other.disabled && style == other.style &&
-               static_cast<bool>(onChange) == static_cast<bool>(other.onChange);
-    }
-
     Element body() const;
 };
 
