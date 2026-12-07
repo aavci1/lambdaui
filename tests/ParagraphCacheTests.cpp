@@ -322,6 +322,53 @@ TEST_CASE("CoreText plain and attributed layout do not alias same-pointer calls 
     CHECK(secondAttr->runs[0].run.color.b == doctest::Approx(Colors::green.b).epsilon(0.02));
 }
 
+TEST_CASE("CoreText handles empty plain and attributed strings without throwing") {
+    Font f {};
+    f.family = ".AppleSystemUIFont";
+    f.size = 15.f;
+    TextLayoutOptions opt {};
+
+    CoreTextSystem sys;
+    TextSystem& ts = sys;
+    AttributedString const emptyAs = AttributedString::plain("", f, Colors::black);
+    CHECK(emptyAs.runs.empty());
+    auto const a1 = ts.layout(emptyAs, 200.f, opt);
+    REQUIRE(a1 != nullptr);
+    CHECK(a1->runs.empty());
+
+    auto const p1 = ts.layout(std::string_view{""}, f, Colors::black, 200.f, opt);
+    REQUIRE(p1 != nullptr);
+    CHECK(p1->runs.empty());
+    CHECK(p1->measuredSize.height > 0.f);
+
+    auto const b1 = ts.layout(std::string_view{""}, f, Colors::black, Rect::sharp(0.f, 0.f, 200.f, 40.f), opt);
+    REQUIRE(b1 != nullptr);
+    CHECK(b1->runs.empty());
+    CHECK(b1->measuredSize.height > 0.f);
+}
+
+TEST_CASE("CoreText incremental split respects width and lineHeight changes") {
+    Font f {};
+    f.family = ".AppleSystemUIFont";
+    f.size = 14.f;
+    std::string doc;
+    for (int i = 0; i < 12; ++i) {
+        doc += "Paragraph number " + std::to_string(i) + " with enough words to wrap across narrow columns.\n";
+    }
+    CoreTextSystem sys;
+    TextLayoutOptions opt {};
+    auto const wide = sys.layout(AttributedString::plain(doc, f, Colors::black), 500.f, opt);
+    REQUIRE(wide != nullptr);
+
+    // Edit one character AND narrow maxWidth simultaneously; Tier-1 must not splice old-width lines.
+    std::string edited = doc;
+    edited[0] = 'p';
+    auto const narrow = sys.layout(AttributedString::plain(edited, f, Colors::black), 140.f, opt);
+    REQUIRE(narrow != nullptr);
+    CHECK(narrow->lines.size() > wide->lines.size());
+    CHECK(narrow->measuredSize.width <= 145.f);
+}
+
 #else
 
 TEST_CASE("Paragraph cache tests skipped on non-Apple builds") { CHECK(true); }

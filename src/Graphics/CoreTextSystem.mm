@@ -586,9 +586,9 @@ static NSRange clampNSRange(NSRange range, NSUInteger length) {
   return range;
 }
 
-/// Builds a lookup table where entry `i` is the UTF-8 byte length of the UTF-16 prefix `[0, i)`.
-static std::vector<std::uint32_t> buildUtf16ToUtf8PrefixMap(std::string_view utf8) {
-  std::vector<std::uint32_t> prefixMap;
+/// Populates a lookup table where entry `i` is the UTF-8 byte length of the UTF-16 prefix `[0, i)`.
+static void buildUtf16ToUtf8PrefixMap(std::string_view utf8, std::vector<std::uint32_t>& prefixMap) {
+  prefixMap.clear();
   prefixMap.reserve(utf8.size() + 1);
   prefixMap.push_back(0);
 
@@ -605,8 +605,6 @@ static std::vector<std::uint32_t> buildUtf16ToUtf8PrefixMap(std::string_view utf
       prefixMap.push_back(static_cast<std::uint32_t>(byteIndex));
     }
   }
-
-  return prefixMap;
 }
 
 /// Maps a UTF-16 `NSRange` to half-open UTF-8 byte offsets `[outBegin, outEnd)`.
@@ -650,10 +648,12 @@ static Color rgba8Unpack(std::uint32_t rgba) {
 // computeContentHash / computeContentHashPlain are defined after CoreTextSystem::Impl (needs findFontId).
 
 static std::uint32_t quantizeWidth(float maxWidth) {
-  if (maxWidth <= 0.f) {
+  if (!std::isfinite(maxWidth) || maxWidth <= 0.f) {
     return 0;
   }
-  return static_cast<std::uint32_t>(std::lround(maxWidth * 2.f));
+  double const scaled = std::min<double>(static_cast<double>(maxWidth) * 2.0,
+                                         static_cast<double>(std::numeric_limits<std::uint32_t>::max()));
+  return static_cast<std::uint32_t>(std::llround(scaled));
 }
 
 static std::uint16_t quantizeFirstBaseline(float v) {
@@ -933,6 +933,19 @@ static void appendPlacedRunToStorage(CTRunRef run, CGPoint lineOrigin, CGFloat f
 // --- Cache entry types (file-local) -------------------------------------------
 
 namespace {
+
+struct FillLayoutScratch {
+  std::vector<CGPoint> origins;
+  std::vector<std::uint32_t> utf16ToUtf8PrefixMap;
+  std::vector<CGGlyph> glyphScratch;
+  std::vector<std::uint32_t> glyphIdScratch;
+  std::vector<CGPoint> positionScratch;
+  std::vector<std::size_t> keptScratch;
+  std::vector<RunEmitInfo> emitInfo;
+  std::vector<std::uint32_t> lineRunEnd;
+};
+
+constexpr std::size_t kMaxSlotsPerEntry = 8;
 
 struct MeasureSlot {
   std::uint32_t maxWidthQ1 = 0;
@@ -1367,14 +1380,15 @@ struct CoreTextSystem::Impl {
   LastLayoutMemo lastLayout_;
   LastBoxedMemo lastBoxed_;
   TextCacheStats::LayerStats memoStats_{};
+  FillLayoutScratch fillScratch_;
 
   ParagraphHash hashParagraph(CoreTextSystem& sys, char const* paraUtf8, std::uint32_t byteLen,
-                              std::vector<ResolvedStyle> const& resolved, AttributedString const& text,
+                              std::span<ResolvedStyle const> resolved, AttributedString const& text,
                               std::uint32_t runStart, std::uint32_t runEnd, std::uint32_t byteStart,
                               TextLayoutOptions const& opt);
 
   lambdaui::detail::SmallVector<Paragraph, 32> splitIntoParagraphs(
-      CoreTextSystem& sys, AttributedString const& text, std::vector<ResolvedStyle> const& resolved,
+      CoreTextSystem& sys, AttributedString const& text, std::span<ResolvedStyle const> resolved,
       TextLayoutOptions const& opt);
 
   struct IncrementalSplitResult {
@@ -1394,21 +1408,21 @@ struct CoreTextSystem::Impl {
   /// contiguous changed region in the buffer (not multiple disjoint edits).
   std::optional<IncrementalSplitResult> tryIncrementalSplit(
       CoreTextSystem& sys, AttributedString const& text,
-      std::vector<ResolvedStyle> const& resolved, TextLayoutOptions const& opt);
+      std::span<ResolvedStyle const> resolved, TextLayoutOptions const& opt);
 
   ShapedParagraph shapeParagraphForCache(CoreTextSystem& sys, AttributedString const& text,
-                                           std::vector<ResolvedStyle> const& resolved,
+                                           std::span<ResolvedStyle const> resolved,
                                            Paragraph const& para, TextLayoutOptions const& options);
 
   std::shared_ptr<TextLayout const> layoutViaParagraphCache(
       CoreTextSystem& sys, AttributedString const& text, float maxWidth,
-      TextLayoutOptions const& options, std::vector<ResolvedStyle> const& resolved,
+      TextLayoutOptions const& options, std::span<ResolvedStyle const> resolved,
       lambdaui::detail::SmallVector<Paragraph, 32>&& paragraphs, IncrementalSplitResult const* incr = nullptr,
       bool noMemoSideEffects = false);
 
   std::shared_ptr<ParagraphLayoutVariant> buildParagraphVariant(
       CoreTextSystem& sys, ParagraphHash const& hash, ShapedParagraph& sp, Paragraph const& para,
-      AttributedString const& text, std::vector<ResolvedStyle> const& resolved, float maxWidth,
+      AttributedString const& text, std::span<ResolvedStyle const> resolved, float maxWidth,
       TextLayoutOptions const& options, bool suppressStats);
 
   std::optional<std::uint32_t> findFontId(std::string_view family, float weight, bool italic) const noexcept {
@@ -1475,6 +1489,12 @@ struct CoreTextSystem::Impl {
   }
 
   void insertMeasureSlot(FramesetterEntry& e, std::uint32_t wq, std::int32_t ml, Size measuredSize) {
+    if (e.measures.size() >= kMaxSlotsPerEntry) {
+      for (std::size_t i = 1; i < e.measures.size(); ++i) {
+        e.measures[i - 1] = e.measures[i];
+      }
+      e.measures.pop_back();
+    }
     e.measures.push_back(MeasureSlot{wq, ml, measuredSize});
   }
 
@@ -1499,16 +1519,38 @@ struct CoreTextSystem::Impl {
     return nullptr;
   }
 
-  void insertLayoutSlot(FramesetterEntry& e, AttributedString const& text, std::uint32_t wq,
-                        float maxWidth, std::int32_t ml,
-                        std::shared_ptr<TextLayout const> layout) {
+  void insertLayoutSlotRaw(FramesetterEntry& e, std::size_t utf8Size, std::size_t runCount,
+                           std::uint32_t wq, float maxWidth, std::int32_t ml,
+                           std::shared_ptr<TextLayout const> layout) {
+    if (e.layouts.size() >= kMaxSlotsPerEntry) {
+      for (std::size_t i = 1; i < e.layouts.size(); ++i) {
+        e.layouts[i - 1] = std::move(e.layouts[i]);
+      }
+      e.layouts.pop_back();
+    }
     LayoutSlot slot;
     slot.maxWidthQ1 = wq;
     slot.maxWidthExact = maxWidth;
     slot.maxLines = ml;
     slot.unboxed = std::move(layout);
     e.layouts.push_back(std::move(slot));
-    bumpEntryApproxBytes(e, text);
+    bumpEntryApproxBytesRaw(e, utf8Size, runCount);
+  }
+
+  void insertLayoutSlot(FramesetterEntry& e, AttributedString const& text, std::uint32_t wq,
+                        float maxWidth, std::int32_t ml,
+                        std::shared_ptr<TextLayout const> layout) {
+    insertLayoutSlotRaw(e, text.utf8.size(), text.runs.size(), wq, maxWidth, ml, std::move(layout));
+  }
+
+  static void pushBoxSlotCapped(LayoutSlot& ls, BoxSlot slot) {
+    if (ls.boxes.size() >= kMaxSlotsPerEntry) {
+      for (std::size_t i = 1; i < ls.boxes.size(); ++i) {
+        ls.boxes[i - 1] = std::move(ls.boxes[i]);
+      }
+      ls.boxes.pop_back();
+    }
+    ls.boxes.push_back(std::move(slot));
   }
 
   FramesetterEntry& insertFramesetterMiss(ContentHash const& h, AttributedString const& text,
@@ -1872,6 +1914,7 @@ ContentHash CoreTextSystem::Impl::computeContentHashPlain(CoreTextSystem& sys, s
   }
   std::uint32_t const sizeQ8 = static_cast<std::uint32_t>(std::lround(resolved.size * 4.f));
   std::uint32_t const rgba = rgba8Pack(color);
+  std::uint32_t const backgroundRgba = 0;
   std::uint32_t b0 = 0;
   std::uint32_t b1 = static_cast<std::uint32_t>(utf8.size());
   XXH3_128bits_update(&st, &b0, sizeof(b0));
@@ -1879,6 +1922,7 @@ ContentHash CoreTextSystem::Impl::computeContentHashPlain(CoreTextSystem& sys, s
   XXH3_128bits_update(&st, &fid, sizeof(fid));
   XXH3_128bits_update(&st, &sizeQ8, sizeof(sizeQ8));
   XXH3_128bits_update(&st, &rgba, sizeof(rgba));
+  XXH3_128bits_update(&st, &backgroundRgba, sizeof(backgroundRgba));
 
   hashLayoutOptions(st, opt);
   XXH128_hash_t const h = XXH3_128bits_digest(&st);
@@ -1887,7 +1931,7 @@ ContentHash CoreTextSystem::Impl::computeContentHashPlain(CoreTextSystem& sys, s
 
 ParagraphHash CoreTextSystem::Impl::hashParagraph(CoreTextSystem& sys, char const* paraUtf8,
                                                   std::uint32_t byteLen,
-                                                  std::vector<ResolvedStyle> const& resolved,
+                                                  std::span<ResolvedStyle const> resolved,
                                                   AttributedString const& text, std::uint32_t runStart,
                                                   std::uint32_t runEnd, std::uint32_t byteStart,
                                                   TextLayoutOptions const& opt) {
@@ -2009,7 +2053,8 @@ static void fillTextLayoutFromFramesetter(CoreTextSystem& sys,
                                           CTFramesetterRef fs,
                                           std::string_view utf8, float maxWidth,
                                           TextLayoutOptions const& options, TextLayout& out,
-                                          TextLayoutStorage& storage) {
+                                          TextLayoutStorage& storage,
+                                          FillLayoutScratch& scratch) {
   if (!fs) {
     return;
   }
@@ -2040,55 +2085,52 @@ static void fillTextLayoutFromFramesetter(CoreTextSystem& sys,
   CTFrameRef const frameRef = frame.get();
   CFArrayRef lines = CTFrameGetLines(frameRef);
   CFIndex const lineCount = lines ? CFArrayGetCount(lines) : 0;
-  std::vector<CGPoint> origins(static_cast<std::size_t>(std::max(lineCount, CFIndex{0})));
+  scratch.origins.resize(static_cast<std::size_t>(std::max(lineCount, CFIndex{0})));
   if (lineCount > 0) {
-    CTFrameGetLineOrigins(frameRef, CFRangeMake(0, lineCount), origins.data());
+    CTFrameGetLineOrigins(frameRef, CFRangeMake(0, lineCount), scratch.origins.data());
   }
 
-  std::vector<std::uint32_t> const utf16ToUtf8PrefixMap = buildUtf16ToUtf8PrefixMap(utf8);
+  buildUtf16ToUtf8PrefixMap(utf8, scratch.utf16ToUtf8PrefixMap);
+  auto const& utf16ToUtf8PrefixMap = scratch.utf16ToUtf8PrefixMap;
 
   // Single allocation: count glyphs, resize arenas once, then fill with a write cursor so we never call
   // `vector::resize` during append (which could reallocate and invalidate earlier `std::span`s).
   std::size_t totalGlyphs = 0;
-  std::vector<CGGlyph> glyphScratch;
-  std::vector<std::uint32_t> glyphIdScratch;
-  std::vector<CGPoint> positionScratch;
-  std::vector<std::size_t> keptScratch;
-  std::vector<RunEmitInfo> emitInfo;
-  emitInfo.reserve(static_cast<std::size_t>(std::max(lineCount, CFIndex{0})));
+  scratch.emitInfo.clear();
+  scratch.emitInfo.reserve(static_cast<std::size_t>(std::max(lineCount, CFIndex{0})));
   for (CFIndex li = 0; li < lineCount; ++li) {
     CTLineRef const line = (CTLineRef)CFArrayGetValueAtIndex(lines, li);
     CFArrayRef const glyphRuns = CTLineGetGlyphRuns(line);
     CFIndex const runCount = CFArrayGetCount(glyphRuns);
     for (CFIndex ri = 0; ri < runCount; ++ri) {
       CTRunRef const run = (CTRunRef)CFArrayGetValueAtIndex(glyphRuns, ri);
-      RunEmitInfo const info = analyzeRunGlyphs(run, glyphScratch, glyphIdScratch);
+      RunEmitInfo const info = analyzeRunGlyphs(run, scratch.glyphScratch, scratch.glyphIdScratch);
       totalGlyphs += info.drawableCount;
-      emitInfo.push_back(info);
+      scratch.emitInfo.push_back(info);
     }
   }
   storage.glyphArena.resize(totalGlyphs);
   storage.positionArena.resize(totalGlyphs);
   std::size_t arenaWrite = 0;
-  std::vector<std::uint32_t> lineRunEnd;
-  lineRunEnd.reserve(static_cast<std::size_t>(std::max(lineCount, CFIndex{0})));
+  scratch.lineRunEnd.clear();
+  scratch.lineRunEnd.reserve(static_cast<std::size_t>(std::max(lineCount, CFIndex{0})));
   std::size_t emitInfoIndex = 0;
 
   for (CFIndex li = 0; li < lineCount; ++li) {
     CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, li);
-    CGPoint const lineOrigin = origins[static_cast<std::size_t>(li)];
+    CGPoint const lineOrigin = scratch.origins[static_cast<std::size_t>(li)];
     CFArrayRef glyphRuns = CTLineGetGlyphRuns(line);
     CFIndex const runCount = CFArrayGetCount(glyphRuns);
     for (CFIndex ri = 0; ri < runCount; ++ri) {
       CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(glyphRuns, ri);
-      appendPlacedRunToStorage(run, lineOrigin, fh, sys, fontLookup, out, storage, emitInfo[emitInfoIndex],
-                               glyphScratch, glyphIdScratch, positionScratch, keptScratch, utf16ToUtf8PrefixMap, li,
-                               arenaWrite);
+      appendPlacedRunToStorage(run, lineOrigin, fh, sys, fontLookup, out, storage, scratch.emitInfo[emitInfoIndex],
+                               scratch.glyphScratch, scratch.glyphIdScratch, scratch.positionScratch,
+                               scratch.keptScratch, utf16ToUtf8PrefixMap, li, arenaWrite);
       ++emitInfoIndex;
     }
-    lineRunEnd.push_back(static_cast<std::uint32_t>(out.runs.size()));
+    scratch.lineRunEnd.push_back(static_cast<std::uint32_t>(out.runs.size()));
   }
-  assert(emitInfoIndex == emitInfo.size());
+  assert(emitInfoIndex == scratch.emitInfo.size());
   assert(arenaWrite == totalGlyphs);
 #ifndef NDEBUG
   for (std::size_t i = 1; i < out.runs.size(); ++i) {
@@ -2107,7 +2149,7 @@ static void fillTextLayoutFromFramesetter(CoreTextSystem& sys,
   float docMaxBaselineY = -std::numeric_limits<float>::infinity();
   for (CFIndex li = 0; li < lineCount; ++li) {
     CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, li);
-    CGPoint const lineOrigin = origins[static_cast<std::size_t>(li)];
+    CGPoint const lineOrigin = scratch.origins[static_cast<std::size_t>(li)];
     CFRange const rng = CTLineGetStringRange(line);
     NSRange const nsr = NSMakeRange(static_cast<NSUInteger>(rng.location), static_cast<NSUInteger>(rng.length));
     TextLayout::LineRange lr{};
@@ -2122,7 +2164,7 @@ static void fillTextLayoutFromFramesetter(CoreTextSystem& sys,
     float minTop = std::numeric_limits<float>::infinity();
     float maxBot = -std::numeric_limits<float>::infinity();
     float minOx = std::numeric_limits<float>::infinity();
-    std::uint32_t const runEnd = lineRunEnd[static_cast<std::size_t>(li)];
+    std::uint32_t const runEnd = scratch.lineRunEnd[static_cast<std::size_t>(li)];
     for (std::uint32_t i = runBegin; i < runEnd; ++i) {
       auto const& pr = out.runs[i];
       docMinX = std::min(docMinX, pr.origin.x);
@@ -2201,7 +2243,7 @@ static std::shared_ptr<ParagraphLayoutVariant> findVariant(ShapedParagraph& sp, 
 
 std::shared_ptr<ParagraphLayoutVariant> CoreTextSystem::Impl::buildParagraphVariant(
     CoreTextSystem& sys, ParagraphHash const& hash, ShapedParagraph& sp, Paragraph const& para,
-    AttributedString const& text, std::vector<ResolvedStyle> const& resolved, float maxWidth,
+    AttributedString const& text, std::span<ResolvedStyle const> resolved, float maxWidth,
     TextLayoutOptions const& options, bool suppressStats) {
   paragraphCache_.recordVariantMiss(suppressStats);
   std::uint32_t const oldAb = sp.approxBytes;
@@ -2239,7 +2281,8 @@ std::shared_ptr<ParagraphLayoutVariant> CoreTextSystem::Impl::buildParagraphVari
     }
     TextLayout partial{};
     TextLayoutStorage stor{};
-    fillTextLayoutFromFramesetter(sys, sizedFontLookup_, sp.framesetter, paraUtf8, maxWidth, options, partial, stor);
+    fillTextLayoutFromFramesetter(sys, sizedFontLookup_, sp.framesetter, paraUtf8, maxWidth, options, partial, stor,
+                                  fillScratch_);
     // Empty paragraph (consecutive `\n` segments): CTFramesetter reports 0 height and no lines, so
     // multi-paragraph assembly would not advance `yCursor` and blank lines visually collapse.
     if (para.byteStart == para.byteEnd) {
@@ -2344,7 +2387,7 @@ static bool paragraphCachePredicate(AttributedString const& text, TextLayoutOpti
 }
 
 lambdaui::detail::SmallVector<Paragraph, 32> CoreTextSystem::Impl::splitIntoParagraphs(
-    CoreTextSystem& sys, AttributedString const& text, std::vector<ResolvedStyle> const& resolved,
+    CoreTextSystem& sys, AttributedString const& text, std::span<ResolvedStyle const> resolved,
     TextLayoutOptions const& opt) {
   lambdaui::detail::SmallVector<Paragraph, 32> out;
   char const* const bytes = text.utf8.data();
@@ -2383,7 +2426,7 @@ lambdaui::detail::SmallVector<Paragraph, 32> CoreTextSystem::Impl::splitIntoPara
 
 std::optional<CoreTextSystem::Impl::IncrementalSplitResult>
 CoreTextSystem::Impl::tryIncrementalSplit(CoreTextSystem& sys, AttributedString const& text,
-                                          std::vector<ResolvedStyle> const& resolved,
+                                          std::span<ResolvedStyle const> resolved,
                                           TextLayoutOptions const& opt) {
   if (lastLayout_.prevUtf8.empty() || lastLayout_.prevParagraphs.empty()) {
     return std::nullopt;
@@ -2447,7 +2490,7 @@ CoreTextSystem::Impl::tryIncrementalSplit(CoreTextSystem& sys, AttributedString 
     if (outsideDirty) {
       if (pr.font.family != cr.font.family || pr.font.size != cr.font.size ||
           pr.font.weight != cr.font.weight || pr.font.italic != cr.font.italic ||
-          !(pr.color == cr.color)) {
+          !(pr.color == cr.color) || pr.backgroundColor != cr.backgroundColor) {
         return std::nullopt;
       }
     }
@@ -2538,13 +2581,13 @@ CoreTextSystem::Impl::tryIncrementalSplit(CoreTextSystem& sys, AttributedString 
 
 ShapedParagraph CoreTextSystem::Impl::shapeParagraphForCache(CoreTextSystem& sys,
                                                              AttributedString const& text,
-                                                             std::vector<ResolvedStyle> const& resolved,
+                                                             std::span<ResolvedStyle const> resolved,
                                                              Paragraph const& para,
                                                              TextLayoutOptions const& options) {
   ShapedParagraph sp{};
   sp.byteLength = para.byteEnd - para.byteStart;
   AttributedString paraText{};
-  std::vector<ResolvedStyle> paraResolved;
+  lambdaui::detail::SmallVector<ResolvedStyle, 8> paraResolved;
   paraText.utf8 = text.utf8.substr(para.byteStart, sp.byteLength);
   for (std::uint32_t ri = para.runStart; ri < para.runEnd; ++ri) {
     auto const& run = text.runs[ri];
@@ -2562,7 +2605,8 @@ ShapedParagraph CoreTextSystem::Impl::shapeParagraphForCache(CoreTextSystem& sys
     paraText.runs.push_back(nr);
     paraResolved.push_back(resolved[ri]);
   }
-  CfPtr<CFAttributedStringRef> cf(createCFAttributed(sys, paraText, paraResolved, options));
+  CfPtr<CFAttributedStringRef> cf(
+      createCFAttributed(sys, paraText, {paraResolved.data(), paraResolved.size()}, options));
   sp.utf16Length = cf ? static_cast<CFIndex>(CFAttributedStringGetLength(cf.get())) : 0;
   CfPtr<CTFramesetterRef> fs(cf ? CTFramesetterCreateWithAttributedString(cf.get()) : nullptr);
   sp.framesetter = fs.release();
@@ -2583,7 +2627,7 @@ ShapedParagraph CoreTextSystem::Impl::shapeParagraphForCache(CoreTextSystem& sys
 
 std::shared_ptr<TextLayout const> CoreTextSystem::Impl::layoutViaParagraphCache(
     CoreTextSystem& sys, AttributedString const& text, float maxWidth, TextLayoutOptions const& options,
-    std::vector<ResolvedStyle> const& resolved, lambdaui::detail::SmallVector<Paragraph, 32>&& paragraphs,
+    std::span<ResolvedStyle const> resolved, lambdaui::detail::SmallVector<Paragraph, 32>&& paragraphs,
     IncrementalSplitResult const* incr, bool const noMemoSideEffects) {
 #if defined(LAMBDAUI_PARAGRAPH_CACHE_PARALLEL_ASSERT) && !defined(NDEBUG)
   lambdaui::detail::SmallVector<Paragraph, 32> parallelRefParagraphs;
@@ -2890,14 +2934,11 @@ std::vector<std::uint8_t> CoreTextSystem::rasterizeGlyph(std::uint32_t fontId, s
   }
 
   CGFloat const pad = kPadPx;
-  CGFloat const ascent = CTFontGetAscent(font);
-  CGFloat const descent = CTFontGetDescent(font);
   CGFloat const glyphTop = bounds.origin.y + bounds.size.height;
-  double const minBoxH = static_cast<double>(pad + ascent + descent + pad);
   std::uint32_t const bw =
       static_cast<std::uint32_t>(std::ceil(static_cast<double>(bounds.size.width + pad * 2.f)));
-  std::uint32_t const bh = static_cast<std::uint32_t>(
-      std::max(std::ceil(static_cast<double>(bounds.size.height + pad * 2.f)), std::ceil(minBoxH)));
+  std::uint32_t const bh =
+      static_cast<std::uint32_t>(std::ceil(static_cast<double>(bounds.size.height + pad * 2.f)));
   if (bw == 0 || bh == 0) {
     return {};
   }
@@ -2946,13 +2987,14 @@ Size CoreTextSystem::measure(AttributedString const& text, float maxWidth, TextL
     return L ? L->measuredSize : Size{};
   }
   validateRuns(text);
-  std::vector<ResolvedStyle> resolved;
+  lambdaui::detail::SmallVector<ResolvedStyle, 8> resolved;
   accumulateInheritance(resolved, text);
-  ContentHash const h = d->computeContentHash(*this, text, resolved, options);
+  std::span<ResolvedStyle const> const resolvedSpan{resolved.data(), resolved.size()};
+  ContentHash const h = d->computeContentHash(*this, text, resolvedSpan, options);
   std::uint32_t const wq = quantizeWidth(maxWidth);
   std::int32_t const ml = options.maxLines;
 
-  FramesetterEntry& e = d->findOrInsertFramesetterEntry(h, text, resolved, options, *this);
+  FramesetterEntry& e = d->findOrInsertFramesetterEntry(h, text, resolvedSpan, options, *this);
 
   if (Size const* cached = d->findMeasureSlot(e, wq, ml)) {
     return *cached;
@@ -2991,11 +3033,12 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutUnboxed(AttributedString
                                                                 std::uint64_t preHi, std::uint64_t preLo) {
   if (text.utf8.empty()) {
     validateRuns(text);
-    std::vector<ResolvedStyle> resolved;
+    lambdaui::detail::SmallVector<ResolvedStyle, 8> resolved;
     accumulateInheritance(resolved, text);
+    std::span<ResolvedStyle const> const resolvedSpan{resolved.data(), resolved.size()};
     ContentHash const h =
-        hasPrecomputedHash ? ContentHash{preHi, preLo} : d->computeContentHash(*this, text, resolved, options);
-    FramesetterEntry& e = d->findOrInsertFramesetterEntry(h, text, resolved, options, *this);
+        hasPrecomputedHash ? ContentHash{preHi, preLo} : d->computeContentHash(*this, text, resolvedSpan, options);
+    FramesetterEntry& e = d->findOrInsertFramesetterEntry(h, text, resolvedSpan, options, *this);
     std::uint32_t const wq = quantizeWidth(maxWidth);
     std::int32_t const ml = options.maxLines;
 
@@ -3010,12 +3053,14 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutUnboxed(AttributedString
       AttributedString probe;
       probe.utf8 = " ";
       probe.runs.push_back({.start = 0, .end = 1, .font = resolved[0].font, .color = resolved[0].color});
-      std::vector<ResolvedStyle> probeResolved;
+      lambdaui::detail::SmallVector<ResolvedStyle, 4> probeResolved;
       accumulateInheritance(probeResolved, probe);
-      CfPtr<CFAttributedStringRef> cf(d->createCFAttributed(*this, probe, probeResolved, options));
+      CfPtr<CFAttributedStringRef> cf(
+          d->createCFAttributed(*this, probe, {probeResolved.data(), probeResolved.size()}, options));
       CfPtr<CTFramesetterRef> fs(CTFramesetterCreateWithAttributedString(cf.get()));
       auto stor = std::make_unique<TextLayoutStorage>();
-      fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, fs.get(), probe.utf8, maxWidth, options, *builtProbe, *stor);
+      fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, fs.get(), probe.utf8, maxWidth, options, *builtProbe,
+                                    *stor, d->fillScratch_);
       builtProbe->runs.clear();
       builtProbe->variantRefs.clear();
       builtProbe->ownedStorage.reset();
@@ -3030,11 +3075,12 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutUnboxed(AttributedString
     return result;
   }
   validateRuns(text);
-  std::vector<ResolvedStyle> resolved;
+  lambdaui::detail::SmallVector<ResolvedStyle, 8> resolved;
   accumulateInheritance(resolved, text);
+  std::span<ResolvedStyle const> const resolvedSpan{resolved.data(), resolved.size()};
   ContentHash const h =
-      hasPrecomputedHash ? ContentHash{preHi, preLo} : d->computeContentHash(*this, text, resolved, options);
-  FramesetterEntry& e = d->findOrInsertFramesetterEntry(h, text, resolved, options, *this);
+      hasPrecomputedHash ? ContentHash{preHi, preLo} : d->computeContentHash(*this, text, resolvedSpan, options);
+  FramesetterEntry& e = d->findOrInsertFramesetterEntry(h, text, resolvedSpan, options, *this);
   std::uint32_t const wq = quantizeWidth(maxWidth);
   std::int32_t const ml = options.maxLines;
 
@@ -3044,7 +3090,8 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutUnboxed(AttributedString
 
   auto built = std::make_shared<TextLayout>();
   auto stor = std::make_unique<TextLayoutStorage>();
-  fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, e.framesetter, text.utf8, maxWidth, options, *built, *stor);
+  fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, e.framesetter, text.utf8, maxWidth, options, *built, *stor,
+                                d->fillScratch_);
   built->ownedStorage = std::move(stor);
   std::shared_ptr<TextLayout const> result = std::const_pointer_cast<TextLayout const>(built);
   d->insertLayoutSlot(e, text, wq, maxWidth, ml, result);
@@ -3056,13 +3103,6 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(std::string_view utf8, 
                                                          TextLayoutOptions const& options) {
   debug::perf::recordTextLayoutCall();
   std::uint32_t const wq = quantizeWidth(maxWidth);
-
-  if (utf8.empty()) {
-    AttributedString as;
-    as.utf8 = "";
-    as.runs.push_back({.start = 0, .end = 0, .font = font, .color = color});
-    return layoutUnboxed(as, options, maxWidth, false, 0, 0);
-  }
   ContentHash const h = d->computeContentHashPlain(*this, utf8, font, color, options);
   std::int32_t const ml = options.maxLines;
 
@@ -3074,18 +3114,36 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(std::string_view utf8, 
   }
   debug::perf::recordTextLayoutCacheMiss();
 
-  AttributedString as;
-  as.utf8 = std::string(utf8);
-  as.runs.push_back({.start = 0,
-                     .end = static_cast<std::uint32_t>(utf8.size()),
-                     .font = font,
-                     .color = color});
   auto built = std::make_shared<TextLayout>();
-  auto stor2 = std::make_unique<TextLayoutStorage>();
-  fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, e.framesetter, utf8, maxWidth, options, *built, *stor2);
-  built->ownedStorage = std::move(stor2);
+  if (utf8.empty()) {
+    // Shape a one-space probe with the caller's font/options, then drop runs so line metrics match typed text.
+    AttributedString probe;
+    probe.utf8 = " ";
+    probe.runs.push_back({.start = 0, .end = 1, .font = font, .color = color});
+    lambdaui::detail::SmallVector<ResolvedStyle, 4> probeResolved;
+    accumulateInheritance(probeResolved, probe);
+    CfPtr<CFAttributedStringRef> cf(
+        d->createCFAttributed(*this, probe, {probeResolved.data(), probeResolved.size()}, options));
+    CfPtr<CTFramesetterRef> fs(CTFramesetterCreateWithAttributedString(cf.get()));
+    auto stor = std::make_unique<TextLayoutStorage>();
+    fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, fs.get(), probe.utf8, maxWidth, options, *built, *stor,
+                                  d->fillScratch_);
+    built->runs.clear();
+    built->variantRefs.clear();
+    built->ownedStorage.reset();
+    for (auto& lr : built->lines) {
+      lr.byteStart = 0;
+      lr.byteEnd = 0;
+    }
+    recomputeTextLayoutMetrics(*built);
+  } else {
+    auto stor2 = std::make_unique<TextLayoutStorage>();
+    fillTextLayoutFromFramesetter(*this, d->sizedFontLookup_, e.framesetter, utf8, maxWidth, options, *built, *stor2,
+                                  d->fillScratch_);
+    built->ownedStorage = std::move(stor2);
+  }
   std::shared_ptr<TextLayout const> result = std::const_pointer_cast<TextLayout const>(built);
-  d->insertLayoutSlot(e, as, wq, maxWidth, ml, result);
+  d->insertLayoutSlotRaw(e, utf8.size(), 1, wq, maxWidth, ml, result);
   return result;
 }
 
@@ -3116,8 +3174,9 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
   }
 
   validateRuns(text);
-  std::vector<ResolvedStyle> resolved;
+  lambdaui::detail::SmallVector<ResolvedStyle, 8> resolved;
   accumulateInheritance(resolved, text);
+  std::span<ResolvedStyle const> const resolvedSpan{resolved.data(), resolved.size()};
 
   // Helper: update the memo after a successful layout.
   // chComputed=true  → also update contentHash (caller already has it).
@@ -3144,16 +3203,20 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
   // --- Tier 1: incremental paragraph split + assembly ---
   // Bypass content-hash and full splitIntoParagraphs on single-keystroke changes.
   if (d->lastLayout_.layout &&
+      wq == d->lastLayout_.contentWidthQ1 &&
+      options.wrapping == d->lastLayout_.prevOptions.wrapping &&
+      options.lineHeight == d->lastLayout_.prevOptions.lineHeight &&
+      options.lineHeightMultiple == d->lastLayout_.prevOptions.lineHeightMultiple &&
       !d->lastLayout_.prevParagraphs.empty() &&
       !d->lastLayout_.prevUtf8.empty() &&
       !paragraphCacheDisabledByEnv() &&
       text.utf8.size() >= kMinFastPathBytes &&
       options.wrapping != TextWrapping::WrapAnywhere &&
       options.maxLines == 0) {
-    if (auto incr = d->tryIncrementalSplit(*this, text, resolved, options)) {
+    if (auto incr = d->tryIncrementalSplit(*this, text, resolvedSpan, options)) {
       auto parasCopy = incr->paragraphs; // SmallVector copy; incr still valid for the pointer
       debug::perf::recordTextLayoutCacheMiss();
-      auto result = d->layoutViaParagraphCache(*this, text, maxWidth, options, resolved,
+      auto result = d->layoutViaParagraphCache(*this, text, maxWidth, options, resolvedSpan,
           std::move(parasCopy), &*incr);
       updateMemoIds(result, ContentHash{}, false);
       return result;
@@ -3162,7 +3225,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
 
   // --- Tier 2: content-hash exact-repeat check ---
   if (d->lastLayout_.layout && wq == d->lastLayout_.contentWidthQ1) {
-    ContentHash const ch = d->computeContentHash(*this, text, resolved, options);
+    ContentHash const ch = d->computeContentHash(*this, text, resolvedSpan, options);
     if (ch == d->lastLayout_.contentHash) {
       if (!options.suppressCacheStats) ++d->memoStats_.hits;
       debug::perf::recordTextLayoutCacheHit();
@@ -3174,8 +3237,8 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
     // Cache miss at same width.
     if (paragraphCachePredicate(text, options)) {
       debug::perf::recordTextLayoutCacheMiss();
-      auto paras = d->splitIntoParagraphs(*this, text, resolved, options);
-      auto result = d->layoutViaParagraphCache(*this, text, maxWidth, options, resolved,
+      auto paras = d->splitIntoParagraphs(*this, text, resolvedSpan, options);
+      auto result = d->layoutViaParagraphCache(*this, text, maxWidth, options, resolvedSpan,
                                                std::move(paras));
       updateMemoIds(result, ch, true);
       return result;
@@ -3186,10 +3249,10 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
 
   // --- Tier 3: cold path (different width or no memo) ---
   if (paragraphCachePredicate(text, options)) {
-    ContentHash const ch = d->computeContentHash(*this, text, resolved, options);
+    ContentHash const ch = d->computeContentHash(*this, text, resolvedSpan, options);
     debug::perf::recordTextLayoutCacheMiss();
-    auto paras = d->splitIntoParagraphs(*this, text, resolved, options);
-    auto result = d->layoutViaParagraphCache(*this, text, maxWidth, options, resolved,
+    auto paras = d->splitIntoParagraphs(*this, text, resolvedSpan, options);
+    auto result = d->layoutViaParagraphCache(*this, text, maxWidth, options, resolvedSpan,
                                              std::move(paras));
     updateMemoIds(result, ch, true);
     return result;
@@ -3211,13 +3274,6 @@ static bool sameBoxLayoutOptions(TextLayoutOptions const& a, TextLayoutOptions c
 std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedPlainImpl(std::string_view utf8, Font const& font,
                                                                        Color const& color, Rect const& box,
                                                                        TextLayoutOptions const& options) {
-  if (utf8.empty()) {
-    AttributedString as;
-    as.utf8 = "";
-    as.runs.push_back({.start = 0, .end = 0, .font = font, .color = color});
-    return layoutBoxedImpl(as, box, options);
-  }
-  debug::perf::recordTextLayoutCall();
   float const maxWidth = options.wrapping == TextWrapping::NoWrap ? 0.f : box.width;
   std::uint32_t const wq = quantizeWidth(maxWidth);
   std::int32_t const ml = options.maxLines;
@@ -3230,6 +3286,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedPlainImpl(std::stri
   ContentHash const h = d->computeContentHashPlain(*this, utf8, font, color, options);
   if (auto cached = d->findCachedBoxLayout(h, wq, maxWidth, ml, box, boxWQ, boxHQ, ha, va, fbq,
                                            options.suppressCacheStats)) {
+    debug::perf::recordTextLayoutCall();
     debug::perf::recordTextLayoutCacheHit();
     return cached;
   }
@@ -3256,11 +3313,16 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedPlainImpl(std::stri
   if (!options.suppressCacheStats) {
     ++d->stats_.l4_boxLayout.misses;
   }
-  debug::perf::recordTextLayoutCacheMiss();
-  std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
-  detail::applyBoxOptions(*mut, box, options);
-  auto boxed = std::shared_ptr<TextLayout const>(mut);
-  ls.boxes.push_back(BoxSlot{
+  std::shared_ptr<TextLayout const> boxed;
+  if (options.horizontalAlignment == HorizontalAlignment::Leading &&
+      options.verticalAlignment == VerticalAlignment::Top) {
+    boxed = base;
+  } else {
+    std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
+    detail::applyBoxOptions(*mut, box, options);
+    boxed = std::shared_ptr<TextLayout const>(std::move(mut));
+  }
+  CoreTextSystem::Impl::pushBoxSlotCapped(ls, BoxSlot{
       .boxWQ1 = boxWQ,
       .boxHQ1 = boxHQ,
       .boxW = box.width,
@@ -3344,10 +3406,16 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedStri
     ++d->stats_.l4_boxLayout.misses;
   }
   debug::perf::recordTextLayoutCacheMiss();
-  std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
-  detail::applyBoxOptions(*mut, box, options);
-  auto boxed = std::shared_ptr<TextLayout const>(mut);
-  ls.boxes.push_back(BoxSlot{
+  std::shared_ptr<TextLayout const> boxed;
+  if (options.horizontalAlignment == HorizontalAlignment::Leading &&
+      options.verticalAlignment == VerticalAlignment::Top) {
+    boxed = base;
+  } else {
+    std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
+    detail::applyBoxOptions(*mut, box, options);
+    boxed = std::shared_ptr<TextLayout const>(std::move(mut));
+  }
+  CoreTextSystem::Impl::pushBoxSlotCapped(ls, BoxSlot{
       .boxWQ1 = boxWQ,
       .boxHQ1 = boxHQ,
       .boxW = box.width,
@@ -3471,10 +3539,11 @@ std::shared_ptr<TextLayout const> paragraphCacheFullAssemblyForTest(
   if (!paragraphCachePredicate(text, options)) {
     return nullptr;
   }
-  std::vector<ResolvedStyle> resolved;
+  lambdaui::detail::SmallVector<ResolvedStyle, 8> resolved;
   accumulateInheritance(resolved, text);
-  auto paras = sys.d->splitIntoParagraphs(sys, text, resolved, options);
-  return sys.d->layoutViaParagraphCache(sys, text, maxWidth, options, resolved, std::move(paras), nullptr,
+  std::span<ResolvedStyle const> const resolvedSpan{resolved.data(), resolved.size()};
+  auto paras = sys.d->splitIntoParagraphs(sys, text, resolvedSpan, options);
+  return sys.d->layoutViaParagraphCache(sys, text, maxWidth, options, resolvedSpan, std::move(paras), nullptr,
                                         true);
 }
 

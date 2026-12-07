@@ -165,8 +165,6 @@ TextContentHash makeBoxedCacheKey(AttributedString const& text,
   hasher.appendString(text.utf8);
   hashLayoutOptions(hasher, maxWidth, options);
   hashAttributedRuns(hasher, text.runs);
-  hasher.appendFloat(box.x);
-  hasher.appendFloat(box.y);
   hasher.appendFloat(box.width);
   hasher.appendFloat(box.height);
   return hasher.finish();
@@ -883,7 +881,18 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layoutBoxedImpl(Attributed
   }
 
   float const maxWidth = options.wrapping == TextWrapping::NoWrap ? 0.f : box.width;
-  auto layoutResult = cloneTextLayout(*layout(text, maxWidth, options));
+  std::shared_ptr<TextLayout const> base = layout(text, maxWidth, options);
+  if (!base) {
+    return nullptr;
+  }
+  if (options.horizontalAlignment == HorizontalAlignment::Leading &&
+      options.verticalAlignment == VerticalAlignment::Top &&
+      base->measuredSize.width <= box.width &&
+      base->measuredSize.height <= box.height) {
+    d->cacheBoxed(boxedKey, base);
+    return base;
+  }
+  auto layoutResult = cloneTextLayout(*base);
   float const contentHeight = layoutResult->measuredSize.height;
   float dy = 0.f;
   switch (options.verticalAlignment) {
@@ -932,6 +941,15 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layoutBoxedImpl(Attributed
   return layoutResult;
 }
 
+std::shared_ptr<TextLayout const> FreeTypeTextSystem::layoutBoxedPlainImpl(std::string_view utf8, Font const& font,
+                                                                           Color const& color, Rect const& box,
+                                                                           TextLayoutOptions const& options) {
+  if (utf8.empty()) {
+    return layoutBoxedImpl(AttributedString{}, box, options);
+  }
+  return layoutBoxedImpl(AttributedString::plain(utf8, font, color), box, options);
+}
+
 void FreeTypeTextSystem::invalidateAll() {
   d->clearCaches();
 }
@@ -973,12 +991,37 @@ std::vector<std::uint8_t> FreeTypeTextSystem::rasterizeGlyph(std::uint32_t fontI
     return {};
   }
   FT_GlyphSlot slot = face->glyph;
-  outWidth = slot->bitmap.width;
-  outHeight = slot->bitmap.rows;
+  FT_Bitmap const& bmp = slot->bitmap;
+  if (!bmp.buffer || bmp.width == 0 || bmp.rows == 0) {
+    outWidth = outHeight = 0;
+    outBearing = {};
+    return {};
+  }
+  outWidth = bmp.width;
+  outHeight = bmp.rows;
   outBearing = {static_cast<float>(slot->bitmap_left), static_cast<float>(slot->bitmap_top)};
-  std::vector<std::uint8_t> out(outWidth * outHeight);
+  std::vector<std::uint8_t> out(static_cast<std::size_t>(outWidth) * outHeight, 0u);
+  int const pitch = bmp.pitch;
+  std::uint8_t const* base =
+      pitch >= 0 ? bmp.buffer : (bmp.buffer + static_cast<std::ptrdiff_t>(outHeight - 1u) * (-pitch));
+  if (bmp.pixel_mode == FT_PIXEL_MODE_MONO) {
+    for (std::uint32_t y = 0; y < outHeight; ++y) {
+      std::uint8_t const* row = base + static_cast<std::ptrdiff_t>(y) * pitch;
+      std::uint8_t* dst = out.data() + static_cast<std::size_t>(y) * outWidth;
+      for (std::uint32_t x = 0; x < outWidth; ++x) {
+        dst[x] = (row[x >> 3u] & (0x80u >> (x & 7u))) ? 255u : 0u;
+      }
+    }
+    return out;
+  }
+  if (bmp.pixel_mode != FT_PIXEL_MODE_GRAY) {
+    outWidth = outHeight = 0;
+    outBearing = {};
+    return {};
+  }
   for (std::uint32_t y = 0; y < outHeight; ++y) {
-    std::memcpy(out.data() + y * outWidth, slot->bitmap.buffer + y * slot->bitmap.pitch, outWidth);
+    std::uint8_t const* row = base + static_cast<std::ptrdiff_t>(y) * pitch;
+    std::memcpy(out.data() + static_cast<std::size_t>(y) * outWidth, row, outWidth);
   }
   return out;
 }

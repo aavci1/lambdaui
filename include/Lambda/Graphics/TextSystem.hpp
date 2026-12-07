@@ -105,13 +105,7 @@ class TextSystem {
     virtual std::shared_ptr<TextLayout const> layoutBoxedPlainImpl(std::string_view utf8, Font const &font,
                                                                    Color const &color, Rect const &box,
                                                                    TextLayoutOptions const &options = {}) {
-        AttributedString as;
-        as.utf8 = std::string(utf8);
-        as.runs.push_back({.start = 0,
-                           .end = static_cast<std::uint32_t>(utf8.size()),
-                           .font = font,
-                           .color = color,
-                           .backgroundColor = std::nullopt});
+        AttributedString as = AttributedString::plain(utf8, font, color);
         return layoutBoxedImpl(as, box, options);
     }
 };

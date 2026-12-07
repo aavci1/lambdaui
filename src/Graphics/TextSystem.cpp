@@ -141,7 +141,6 @@ void applyHorizontalPerLine(TextLayout &layout, Rect const &box, HorizontalAlign
             ++lineCursor;
         }
     }
-    recomputeTextLayoutMetrics(layout);
 }
 
 } // namespace
@@ -197,15 +196,19 @@ void applyBoxOptions(TextLayout &layout, Rect const &box, TextLayoutOptions cons
         break;
     }
 
-    for (auto &pr : layout.runs) {
-        pr.origin.y += dy;
+    if (dy != 0.f) {
+        for (auto &pr : layout.runs) {
+            pr.origin.y += dy;
+        }
+        for (auto &lr : layout.lines) {
+            lr.top += dy;
+            lr.bottom += dy;
+            lr.baseline += dy;
+        }
     }
-    for (auto &lr : layout.lines) {
-        lr.top += dy;
-        lr.bottom += dy;
-        lr.baseline += dy;
+    if (options.horizontalAlignment != HorizontalAlignment::Leading || dy != 0.f) {
+        recomputeTextLayoutMetrics(layout);
     }
-    recomputeTextLayoutMetrics(layout);
 }
 
 bool hasNotdefGlyph(std::span<std::uint32_t const> gids) noexcept {
@@ -482,6 +485,10 @@ std::shared_ptr<TextLayout const> TextSystem::layoutBoxedImpl(AttributedString c
     std::shared_ptr<TextLayout const> base = layout(text, maxWidth, options);
     if (!base) {
         return nullptr;
+    }
+    if (options.horizontalAlignment == HorizontalAlignment::Leading &&
+        options.verticalAlignment == VerticalAlignment::Top) {
+        return base;
     }
     std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
     detail::applyBoxOptions(*mut, box, options);

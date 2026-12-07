@@ -33,6 +33,9 @@ public:
 protected:
   std::shared_ptr<TextLayout const> layoutBoxedImpl(AttributedString const& text, Rect const& box,
                                                     TextLayoutOptions const& options = {}) override;
+  std::shared_ptr<TextLayout const> layoutBoxedPlainImpl(std::string_view utf8, Font const& font,
+                                                         Color const& color, Rect const& box,
+                                                         TextLayoutOptions const& options = {}) override;
 
 private:
   struct Impl;
