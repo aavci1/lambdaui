@@ -222,6 +222,7 @@ struct Application::Impl {
   std::unordered_map<unsigned int, unsigned int> modalParentByChild_;
 
   std::unique_ptr<CoreTextSystem> textSystem_;
+  std::uint64_t textFrameIndex_ = 0;
   std::unique_ptr<Clipboard> clipboard_;
   std::unique_ptr<platform::Application> platformApp_;
   std::thread::id mainThreadId_;
@@ -752,9 +753,15 @@ void Application::presentRequestedWindows(bool requireFrameReady, bool keepFrame
         state.frameReady = false;
       }
       Canvas& canvas = w->canvas();
+      if (d->textSystem_) {
+        d->textSystem_->onFrameBegin(++d->textFrameIndex_);
+      }
       canvas.beginFrame();
       w->render(canvas);
       canvas.present();
+      if (d->textSystem_) {
+        d->textSystem_->onFrameEnd();
+      }
       if (hasFrameReady && state.frameBudgetPending) {
         debug::perf::recordDuration(debug::perf::TimedMetric::DisplayLinkToPresent,
                                     std::chrono::steady_clock::now() - state.frameBudgetStartedAt);
@@ -833,6 +840,7 @@ void Application::unregisterEventPollSource(std::uint64_t id) {
 int Application::exec() {
   [NSApp activate];
   while (!d->quit_) {
+    @autoreleasepool {
     d->dispatchPollSources();
     {
       using namespace std::chrono;
@@ -870,6 +878,7 @@ int Application::exec() {
       }
       NSDate* until = [NSDate dateWithTimeIntervalSinceNow:timeoutMs / 1000.0];
       [NSRunLoop.currentRunLoop runUntilDate:until];
+    }
     }
   }
   return 0;

@@ -405,8 +405,16 @@ std::unique_ptr<scenegraph::SceneNode> Svg::mount(MountContext& ctx) const {
   auto* rawRenderNode = renderNode.get();
   rawRenderNode->setPurity(scenegraph::RenderNode::Purity::Pure);
   rawRenderNode->setLayoutConstraints(ctx.constraints());
-  rawRenderNode->setRelayout([rawRenderNode, document = *this](LayoutConstraints const& constraints) mutable {
-    rawRenderNode->setSize(assignedSize(constraints, measureSvg(document, constraints)));
+  Rect const relayoutViewBox = viewBox;
+  Size const relayoutIntrinsic = intrinsicSize;
+  SvgPreserveAspectRatio const relayoutAspect = preserveAspectRatio;
+  rawRenderNode->setRelayout([rawRenderNode, relayoutViewBox, relayoutIntrinsic,
+                              relayoutAspect](LayoutConstraints const& constraints) {
+    Svg measureProxy{};
+    measureProxy.viewBox = relayoutViewBox;
+    measureProxy.intrinsicSize = relayoutIntrinsic;
+    measureProxy.preserveAspectRatio = relayoutAspect;
+    rawRenderNode->setSize(assignedSize(constraints, measureSvg(measureProxy, constraints)));
   });
 
   auto rasterNode = std::make_unique<scenegraph::RasterCacheNode>(

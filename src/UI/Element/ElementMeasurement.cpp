@@ -147,9 +147,11 @@ Size Element::measureWithModifiersImpl(MeasureContext& ctx, LayoutConstraints co
 
 Size Element::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
                       LayoutHints const& hints, TextSystem& textSystem) const {
-  ChildLocalIdScope const childIdScope{ctx, key_};
+  ChildLocalIdScope const childIdScope{ctx, explicitKey()};
   detail::CurrentMeasureContextScope const currentMeasureContext{ctx};
-  EnvironmentBindingScope const environmentBindingScope{ctx, envOverrides_};
+  static detail::SmallVector<std::shared_ptr<detail::EnvironmentOverride const>, 2> const kEmptyEnv{};
+  EnvironmentBindingScope const environmentBindingScope{
+      ctx, options_ ? options_->envOverrides : kEmptyEnv};
   Element const* const prevEl = ctx.currentElement();
   ctx.setCurrentElement(this);
   detail::ElementModifiers const* modifiersPtr = modifiers();

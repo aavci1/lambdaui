@@ -38,10 +38,10 @@ namespace lambdaui {
 namespace detail {
 
 struct InteractionSignalBundle {
-  Reactive::Signal<bool> hover;
-  Reactive::Signal<bool> press;
-  Reactive::Signal<bool> focus;
-  Reactive::Signal<bool> keyboardFocus;
+  std::optional<Reactive::Signal<bool>> hover;
+  std::optional<Reactive::Signal<bool>> press;
+  std::optional<Reactive::Signal<bool>> focus;
+  std::optional<Reactive::Signal<bool>> keyboardFocus;
 };
 
 struct OwnerInteractionSignals {
@@ -153,9 +153,7 @@ inline std::optional<ComponentKey> currentInteractionScopeKeyCopy() {
 }
 
 inline void appendComponentKey(ComponentKey& key, ComponentKey const& suffix) {
-  for (LocalId const id : suffix.materialize()) {
-    key.push_back(id);
-  }
+  key.append(suffix);
 }
 
 inline ComponentKey makeMountedInteractionScopeKey(Reactive::detail::ScopeState* owner) {
@@ -277,8 +275,8 @@ enum class InteractionSignalKind {
   KeyboardFocus,
 };
 
-inline Reactive::Signal<bool>& signalSlot(InteractionSignalBundle& signals,
-                                          InteractionSignalKind kind) {
+inline std::optional<Reactive::Signal<bool>>& signalSlot(InteractionSignalBundle& signals,
+                                                         InteractionSignalKind kind) {
   switch (kind) {
   case InteractionSignalKind::Hover:
     return signals.hover;
@@ -301,7 +299,11 @@ inline Reactive::Signal<bool> useInteractionSignal(InteractionSignalKind kind) {
   auto& entry = ownerEntry(ownerInteractionSignals(), owner, [] {
     return OwnerInteractionSignals{};
   });
-  return signalSlot(entry.signals, kind);
+  auto& slot = signalSlot(entry.signals, kind);
+  if (!slot.has_value()) {
+    slot.emplace(false);
+  }
+  return *slot;
 }
 
 #ifndef NDEBUG

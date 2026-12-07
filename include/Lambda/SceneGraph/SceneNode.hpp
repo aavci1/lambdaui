@@ -73,6 +73,8 @@ class SceneNode {
     Mat3 const& transform() const noexcept;
     bool isDirty() const noexcept;
     bool isSubtreeDirty() const noexcept;
+    bool isSubtreeLayoutDirty() const noexcept;
+    std::uint32_t layoutRevision() const noexcept;
     LayoutFlow layoutFlow() const noexcept;
     float layoutSpacing() const noexcept;
 
@@ -116,6 +118,7 @@ class SceneNode {
     virtual Rect localBounds() const noexcept;
     virtual void render(Renderer &renderer) const;
     virtual bool canPrepareRenderOps() const noexcept;
+    virtual bool clipsChildVisualBounds() const noexcept { return false; }
     virtual std::uint64_t preparedRenderOpsKey(float dpiScale) const noexcept;
 
   protected:
@@ -123,6 +126,7 @@ class SceneNode {
 
     void markDirty() noexcept;
     void markSubtreeDirty() noexcept;
+    void markSubtreeLayoutDirty() noexcept;
     void invalidateStructuralCaches() noexcept;
 
   private:
@@ -133,12 +137,15 @@ class SceneNode {
     float layoutSpacing_ = 0.f;
     LayoutConstraints layoutConstraints_{};
     bool hasLayoutConstraints_ = false;
+    std::uint32_t layoutRevision_ = 0;
     SceneNode* parent_ = nullptr;
     std::vector<std::unique_ptr<SceneNode>> children_{};
     std::unique_ptr<Interaction> interaction_{};
     std::unique_ptr<RelayoutFn> relayout_{};
     mutable bool ownPaintingDirty_ = true;
     mutable bool subtreeDirty_ = true;
+    mutable bool structuralDirty_ = false;
+    mutable bool subtreeLayoutDirty_ = false;
     mutable std::optional<Rect> cachedSubtreeVisualBounds_{};
     mutable std::optional<bool> cachedSubtreeHasRasterCache_{};
     mutable std::uint8_t preparedGroupCacheCooldown_ = 0;

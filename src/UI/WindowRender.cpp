@@ -26,14 +26,20 @@ void renderWindowFrame(scenegraph::SceneRenderer& renderer, Canvas& canvas,
   bool const traceResize = detail::resizeTraceEnabled();
   auto phaseStart = traceResize ? std::chrono::steady_clock::now()
                                 : std::chrono::steady_clock::time_point{};
-  canvas.clear(Colors::transparent);
+  Color solidBg{};
   if (background.kind == WindowBackgroundKind::Fill && !background.fill.isNone() &&
-      windowSize.width > 0.f && windowSize.height > 0.f) {
-    canvas.drawRect(Rect::sharp(0.f, 0.f, windowSize.width, windowSize.height),
-                    CornerRadius{},
-                    background.fill,
-                    StrokeStyle::none(),
-                    ShadowStyle::none());
+      background.fill.solidColor(&solidBg)) {
+    canvas.clear(solidBg);
+  } else {
+    canvas.clear(Colors::transparent);
+    if (background.kind == WindowBackgroundKind::Fill && !background.fill.isNone() &&
+        windowSize.width > 0.f && windowSize.height > 0.f) {
+      canvas.drawRect(Rect::sharp(0.f, 0.f, windowSize.width, windowSize.height),
+                      CornerRadius{},
+                      background.fill,
+                      StrokeStyle::none(),
+                      ShadowStyle::none());
+    }
   }
   std::int64_t clearElapsed = 0;
   std::int64_t sceneElapsed = 0;

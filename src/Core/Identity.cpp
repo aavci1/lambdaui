@@ -5,7 +5,9 @@
 
 #include <cassert>
 #include <cstdint>
+#include <memory>
 #include <thread>
+#include <unordered_map>
 
 namespace lambdaui {
 
@@ -28,9 +30,12 @@ struct InternedKeyChild {
   ComponentKeyHandle handle = kRootHandle;
 };
 
+constexpr std::size_t kKeyedMapPromotionThreshold = 8;
+
 struct InternedChildBucket {
   detail::SmallVector<ComponentKeyHandle, 4> positionalChildren{};
   detail::SmallVector<InternedKeyChild, 4> keyedChildren{};
+  std::unique_ptr<std::unordered_map<LocalId, ComponentKeyHandle, LocalIdHash>> keyedMap{};
 };
 
 std::size_t mixHandle(ComponentKeyHandle handle) noexcept {
@@ -63,6 +68,11 @@ public:
           return existing;
         }
       }
+    } else if (children.keyedMap) {
+      auto it = children.keyedMap->find(tail);
+      if (it != children.keyedMap->end()) {
+        return it->second;
+      }
     } else {
       for (InternedKeyChild const& child : children.keyedChildren) {
         if (child.tail == tail) {
@@ -87,10 +97,45 @@ public:
       }
       parentChildren.positionalChildren[childIndex] = handle;
     } else {
-      parentChildren.keyedChildren.emplace_back(InternedKeyChild{
-          .tail = tail,
-          .handle = handle,
-      });
+      if (parentChildren.keyedMap) {
+        parentChildren.keyedMap->emplace(tail, handle);
+      } else if (parentChildren.keyedChildren.size() >= kKeyedMapPromotionThreshold) {
+        auto map = std::make_unique<std::unordered_map<LocalId, ComponentKeyHandle, LocalIdHash>>();
+        map->reserve(parentChildren.keyedChildren.size() * 2 + 2);
+        for (InternedKeyChild const& existing : parentChildren.keyedChildren) {
+          map->emplace(existing.tail, existing.handle);
+        }
+        map->emplace(tail, handle);
+        parentChildren.keyedChildren.clear();
+        parentChildren.keyedMap = std::move(map);
+      } else {
+        parentChildren.keyedChildren.emplace_back(InternedKeyChild{
+            .tail = tail,
+            .handle = handle,
+        });
+      }
+    }
+    return handle;
+  }
+
+  ComponentKeyHandle appendKey(ComponentKeyHandle base, ComponentKeyHandle suffix, std::uint32_t suffixDepth) {
+    assertOwnerThread();
+    if (suffixDepth == 0) {
+      return base;
+    }
+    if (base == kRootHandle) {
+      return suffix;
+    }
+    detail::SmallVector<LocalId, 16> reversedIds;
+    ComponentKeyHandle cur = suffix;
+    for (std::uint32_t i = 0; i < suffixDepth; ++i) {
+      InternedKeyNode const& node = nodes_[cur];
+      reversedIds.push_back(node.tail);
+      cur = node.parent;
+    }
+    ComponentKeyHandle handle = base;
+    for (std::size_t i = reversedIds.size(); i > 0; --i) {
+      handle = intern(handle, reversedIds[i - 1U]);
     }
     return handle;
   }
@@ -282,6 +327,15 @@ void ComponentKey::push_back(value_type value) {
   debug::perf::recordComponentKeyAppend(size_ + 1U);
   handle_ = componentKeyTable().intern(handle_, value);
   ++size_;
+}
+
+void ComponentKey::append(ComponentKey const& suffix) {
+  if (suffix.empty()) {
+    return;
+  }
+  debug::perf::recordComponentKeyAppend(size_ + suffix.size_);
+  handle_ = componentKeyTable().appendKey(handle_, suffix.handle_, suffix.size_);
+  size_ += suffix.size_;
 }
 
 void ComponentKey::pop_back() noexcept {

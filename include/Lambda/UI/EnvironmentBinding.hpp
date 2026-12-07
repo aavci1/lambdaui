@@ -53,7 +53,7 @@ public:
   }
 
   template<typename Key>
-  typename EnvironmentKey<Key>::Value value() const {
+  typename EnvironmentKey<Key>::Value const& valueRef() const {
     using Value = typename EnvironmentKey<Key>::Value;
     if (detail::EnvironmentEntry const* entry = entryFor<Key>()) {
       if (Value const* value = entry->asValue<Value>()) {
@@ -63,7 +63,28 @@ public:
         return signal->get();
       }
     }
-    return EnvironmentKey<Key>::defaultValue();
+    static Value const defaultVal = EnvironmentKey<Key>::defaultValue();
+    return defaultVal;
+  }
+
+  template<typename Key>
+  typename EnvironmentKey<Key>::Value const& peekRef() const {
+    using Value = typename EnvironmentKey<Key>::Value;
+    if (detail::EnvironmentEntry const* entry = entryFor<Key>()) {
+      if (Value const* value = entry->asValue<Value>()) {
+        return *value;
+      }
+      if (auto const* signal = entry->asSignal<Value>()) {
+        return signal->peek();
+      }
+    }
+    static Value const defaultVal = EnvironmentKey<Key>::defaultValue();
+    return defaultVal;
+  }
+
+  template<typename Key>
+  typename EnvironmentKey<Key>::Value value() const {
+    return valueRef<Key>();
   }
 
   template<typename Key>

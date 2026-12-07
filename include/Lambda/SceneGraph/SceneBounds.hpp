@@ -37,16 +37,47 @@ inline Rect transformBounds(Mat3 const& transform, Rect const& rect) noexcept {
   return Rect{minX, minY, maxX - minX, maxY - minY};
 }
 
+inline Rect intersectRect(Rect lhs, Rect rhs) noexcept {
+  float const x0 = std::max(lhs.x, rhs.x);
+  float const y0 = std::max(lhs.y, rhs.y);
+  float const x1 = std::min(lhs.x + lhs.width, rhs.x + rhs.width);
+  float const y1 = std::min(lhs.y + lhs.height, rhs.y + rhs.height);
+  if (x1 <= x0 || y1 <= y0) {
+    return Rect{};
+  }
+  return Rect{x0, y0, x1 - x0, y1 - y0};
+}
+
 inline Rect subtreeLocalVisualBounds(SceneNode const& node) noexcept {
   if (node.cachedSubtreeVisualBounds_) {
     return *node.cachedSubtreeVisualBounds_;
   }
 
   Rect bounds = node.localBounds();
+  bool const clips = node.clipsChildVisualBounds();
+  Rect const clipBox = clips ? Rect::sharp(0.f, 0.f, node.size().width, node.size().height) : Rect{};
   for (std::unique_ptr<SceneNode> const& child : node.children()) {
-    Rect const childBounds =
-        transformBounds(Mat3::translate(child->position()) * child->transform(),
-                        subtreeLocalVisualBounds(*child));
+    Rect const childVisual = subtreeLocalVisualBounds(*child);
+    if (rectEmpty(childVisual)) {
+      continue;
+    }
+    Point const pos = child->position();
+    Mat3 const& xform = child->transform();
+    Rect childBounds{};
+    if (xform.isTranslationOnly()) {
+      childBounds = Rect{childVisual.x + pos.x + xform.m[6],
+                         childVisual.y + pos.y + xform.m[7],
+                         childVisual.width,
+                         childVisual.height};
+    } else {
+      childBounds = transformBounds(Mat3::translate(pos) * xform, childVisual);
+    }
+    if (clips) {
+      childBounds = intersectRect(childBounds, clipBox);
+      if (rectEmpty(childBounds)) {
+        continue;
+      }
+    }
     bounds = unionRect(bounds, childBounds);
   }
   node.cachedSubtreeVisualBounds_ = bounds;

@@ -65,6 +65,11 @@ struct TextEditState {
 struct TextEditLayoutResult {
     std::shared_ptr<TextLayout const> layout;
     std::vector<LineMetrics> lines;
+    std::vector<std::uint32_t> sortedRunIndices;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> lineRunRanges;
+    float maxTypographicLineHeight = 0.f;
+    float maxAscent = 0.f;
+    float maxDescent = 0.f;
     int textByteCount = 0;
     float contentWidth = 0.f;
 

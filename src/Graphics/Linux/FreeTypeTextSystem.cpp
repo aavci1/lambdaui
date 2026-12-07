@@ -25,7 +25,6 @@
 #include <iterator>
 #include <limits.h>
 #include <list>
-#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -214,14 +213,17 @@ Font resolvedFont(Font f) {
   return f;
 }
 
-std::filesystem::path executableDir() {
-  std::array<char, PATH_MAX> buffer{};
-  ssize_t const n = readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
-  if (n <= 0) {
-    return {};
-  }
-  buffer[static_cast<std::size_t>(n)] = '\0';
-  return std::filesystem::path(buffer.data()).parent_path();
+std::filesystem::path const& executableDir() {
+  static std::filesystem::path const cached = []() -> std::filesystem::path {
+    std::array<char, PATH_MAX> buffer{};
+    ssize_t const n = readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
+    if (n <= 0) {
+      return {};
+    }
+    buffer[static_cast<std::size_t>(n)] = '\0';
+    return std::filesystem::path(buffer.data()).parent_path();
+  }();
+  return cached;
 }
 
 std::string firstExisting(std::initializer_list<std::filesystem::path> paths) {
@@ -271,7 +273,7 @@ std::string findFontPathFc(std::string_view family, float weight, bool italic, s
 
 std::string findFontPath(std::string_view family, float weight, bool italic,
                          std::string const& appName) {
-  std::filesystem::path const exeDir = executableDir();
+  std::filesystem::path const& exeDir = executableDir();
   if (family == "Material Symbols Rounded") {
     std::string path = firstExisting({
         exeDir / "fonts/MaterialSymbolsRounded.ttf",
@@ -315,12 +317,34 @@ struct FreeTypeTextSystem::Impl {
     float lineHeight = 0.f;
   };
 
+  struct FallbackFontKey {
+    std::string family;
+    int weightBucket = 0;
+    bool italic = false;
+    char32_t codepoint = 0;
+
+    bool operator==(FallbackFontKey const&) const = default;
+  };
+
+  struct FallbackFontKeyHash {
+    std::size_t operator()(FallbackFontKey const& k) const noexcept {
+      std::size_t h = std::hash<std::string>{}(k.family);
+      h ^= std::hash<int>{}(k.weightBucket) + 0x9e3779b9u + (h << 6u) + (h >> 2u);
+      h ^= (static_cast<std::size_t>(k.italic) << 1u) ^
+           (static_cast<std::size_t>(k.codepoint) * 2654435761u);
+      return h;
+    }
+  };
+
   std::function<std::string()> appNameProvider;
   FT_Library library = nullptr;
   std::vector<FT_Face> faces;
+  std::vector<FT_UInt> facePixelSizes;
   std::vector<hb_font_t*> hbFonts;
+  hb_buffer_t* shapeBuffer = nullptr;
   std::unordered_map<std::string, std::uint32_t> ids;
   std::unordered_map<std::string, std::uint32_t> idsByPath;
+  std::unordered_map<FallbackFontKey, std::int32_t, FallbackFontKeyHash> fallbackCache;
   struct LayoutCacheEntry {
     std::shared_ptr<TextLayout const> layout;
     std::list<TextContentHash>::iterator order;
@@ -351,6 +375,10 @@ struct FreeTypeTextSystem::Impl {
   }
 
   ~Impl() {
+    if (shapeBuffer) {
+      hb_buffer_destroy(shapeBuffer);
+      shapeBuffer = nullptr;
+    }
     for (hb_font_t* font : hbFonts) {
       hb_font_destroy(font);
     }
@@ -377,6 +405,31 @@ struct FreeTypeTextSystem::Impl {
     return hbFonts[id];
   }
 
+  void ensureFaceSize(std::uint32_t id, float fontSize) {
+    if (id >= faces.size()) {
+      if (faces.empty()) return;
+      id = 0;
+    }
+    FT_UInt const targetPx = static_cast<FT_UInt>(std::max(1.f, fontSize));
+    if (facePixelSizes[id] == targetPx) {
+      return;
+    }
+    FT_Set_Pixel_Sizes(faces[id], 0, targetPx);
+    if (hb_font_t* hb = hbFonts[id]) {
+      hb_ft_font_changed(hb);
+    }
+    facePixelSizes[id] = targetPx;
+  }
+
+  hb_buffer_t* reusableShapeBuffer() {
+    if (!shapeBuffer) {
+      shapeBuffer = hb_buffer_create();
+    } else {
+      hb_buffer_clear_contents(shapeBuffer);
+    }
+    return shapeBuffer;
+  }
+
   std::uint32_t loadPath(std::string const& path, std::string const& key) {
     if (auto it = idsByPath.find(path); it != idsByPath.end()) {
       ids[key] = it->second;
@@ -388,6 +441,7 @@ struct FreeTypeTextSystem::Impl {
     }
     std::uint32_t const id = static_cast<std::uint32_t>(faces.size());
     faces.push_back(face);
+    facePixelSizes.push_back(0);
     hbFonts.push_back(hb_ft_font_create_referenced(face));
     idsByPath[path] = id;
     ids[key] = id;
@@ -563,10 +617,7 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
       Font font = resolvedFont(source.font);
       std::uint32_t fontId = resolveFontId(font.family, font.weight, font.italic);
       FT_Face face = d->face(fontId);
-      FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(std::max(1.f, font.size)));
-      if (hb_font_t* hbFont = d->hbFont(fontId)) {
-        hb_ft_font_changed(hbFont);
-      }
+      d->ensureFaceSize(fontId, font.size);
       float const ascent = static_cast<float>(face->size->metrics.ascender >> 6);
       float const descent = static_cast<float>(-(face->size->metrics.descender >> 6));
       float lineHeight = static_cast<float>((face->size->metrics.height >> 6) > 0
@@ -589,16 +640,28 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
 
     auto resolvedForFallback = [&](ResolvedRun const& base, char32_t ch) {
       if (FT_Get_Char_Index(base.face, static_cast<FT_ULong>(ch)) != 0) return base;
-      std::string const path = findFontPathForChar(base.font.family, base.font.weight, base.font.italic, ch);
-      if (path.empty()) return base;
-      std::string const key = "fallback:" + path + ":" +
-                              std::to_string(static_cast<int>(std::lround(base.font.size)));
-      std::uint32_t const fontId = d->loadPath(path, key);
-      FT_Face face = d->face(fontId);
-      FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(std::max(1.f, base.font.size)));
-      if (hb_font_t* hbFont = d->hbFont(fontId)) {
-        hb_ft_font_changed(hbFont);
+      int const weightBucket = base.font.weight >= 700.f ? 700 : (base.font.weight >= 600.f ? 600 : 400);
+      Impl::FallbackFontKey const fbKey{base.font.family, weightBucket, base.font.italic, ch};
+      std::uint32_t fontId = base.fontId;
+      if (auto fbIt = d->fallbackCache.find(fbKey); fbIt != d->fallbackCache.end()) {
+        if (fbIt->second < 0) return base;
+        fontId = static_cast<std::uint32_t>(fbIt->second);
+      } else {
+        std::string const path = findFontPathForChar(base.font.family, base.font.weight, base.font.italic, ch);
+        if (d->fallbackCache.size() >= 4096) {
+          d->fallbackCache.clear();
+        }
+        if (path.empty()) {
+          d->fallbackCache.emplace(fbKey, -1);
+          return base;
+        }
+        std::string const key = "fallback:" + path + ":" +
+                                std::to_string(static_cast<int>(std::lround(base.font.size)));
+        fontId = d->loadPath(path, key);
+        d->fallbackCache.emplace(fbKey, static_cast<std::int32_t>(fontId));
       }
+      FT_Face face = d->face(fontId);
+      d->ensureFaceSize(fontId, base.font.size);
       float const ascent = static_cast<float>(face->size->metrics.ascender >> 6);
       float const descent = static_cast<float>(-(face->size->metrics.descender >> 6));
       float lineHeight = static_cast<float>((face->size->metrics.height >> 6) > 0
@@ -615,11 +678,10 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
     auto shapeSpan = [&](ResolvedRun const& rr, std::uint32_t byteBegin, std::uint32_t byteEnd,
                          std::vector<Impl::ShapedGlyph>& out) {
       if (byteBegin >= byteEnd) return;
-      FT_Set_Pixel_Sizes(rr.face, 0, static_cast<FT_UInt>(std::max(1.f, rr.font.size)));
+      d->ensureFaceSize(rr.fontId, rr.font.size);
       hb_font_t* hbFont = d->hbFont(rr.fontId);
       if (!hbFont) return;
-      hb_ft_font_changed(hbFont);
-      hb_buffer_t* buffer = hb_buffer_create();
+      hb_buffer_t* buffer = d->reusableShapeBuffer();
       hb_buffer_add_utf8(buffer, text.utf8.data(), static_cast<int>(text.utf8.size()),
                          static_cast<unsigned int>(byteBegin),
                          static_cast<int>(byteEnd - byteBegin));
@@ -639,7 +701,6 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
                                         -static_cast<float>(positions[i].y_offset) / 64.f,
                                         cluster, nextCluster});
       }
-      hb_buffer_destroy(buffer);
     };
 
     shaped.reserve(text.utf8.size());
@@ -711,7 +772,8 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
   float maxLineWidth = 0.f;
   std::uint32_t lineStartByte = 0;
   std::uint32_t lineIndex = 0;
-  std::map<std::uint32_t, float> lineWidths;
+  std::size_t lineRunStart = 0;
+  std::vector<float> lineWidths;
 
   auto flushRun = [&](std::uint32_t byteEnd) {
     if (!builder.active) return;
@@ -745,16 +807,15 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
     float const finalBaseline = lineTop + leading * 0.5f + lineAscent;
     float const baselineDelta = finalBaseline - y;
     if (std::fabs(baselineDelta) > 1e-6f) {
-      for (auto& run : result->runs) {
-        if (run.ctLineIndex == lineIndex) {
-          run.origin.y += baselineDelta;
-        }
+      for (std::size_t ri = lineRunStart; ri < result->runs.size(); ++ri) {
+        result->runs[ri].origin.y += baselineDelta;
       }
     }
+    lineRunStart = result->runs.size();
     result->lines.push_back(TextLayout::LineRange{lineIndex, static_cast<int>(lineStartByte),
                                                   static_cast<int>(byteEnd), 0.f, lineTop,
                                                   lineTop + lineHeight, finalBaseline});
-    lineWidths[lineIndex] = x;
+    lineWidths.push_back(x);
     maxLineWidth = std::max(maxLineWidth, x);
     ++lineIndex;
     x = 0.f;
@@ -796,7 +857,9 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layout(AttributedString co
 
   flushLine(static_cast<std::uint32_t>(text.utf8.size()));
   for (auto& run : result->runs) {
-    run.run.width = lineWidths[run.ctLineIndex];
+    if (run.ctLineIndex < lineWidths.size()) {
+      run.run.width = lineWidths[run.ctLineIndex];
+    }
   }
   result->measuredSize = {maxLineWidth, result->lines.empty() ? 0.f : result->lines.back().bottom};
   result->firstBaseline = result->lines.empty() ? 0.f : result->lines.front().baseline;
@@ -837,7 +900,11 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layoutBoxedImpl(Attributed
     break;
   }
 
+  std::vector<float> boxedLineWidths(layoutResult->lines.size(), 0.f);
   for (auto& run : layoutResult->runs) {
+    if (run.ctLineIndex < boxedLineWidths.size()) {
+      boxedLineWidths[run.ctLineIndex] = std::max(boxedLineWidths[run.ctLineIndex], run.run.width);
+    }
     float dx = 0.f;
     if (options.horizontalAlignment == HorizontalAlignment::Center) {
       dx = (box.width - run.run.width) * 0.5f;
@@ -849,12 +916,8 @@ std::shared_ptr<TextLayout const> FreeTypeTextSystem::layoutBoxedImpl(Attributed
     run.origin.y += box.y + dy;
   }
   for (auto& line : layoutResult->lines) {
-    float lineWidth = 0.f;
-    for (auto const& run : layoutResult->runs) {
-      if (run.ctLineIndex == line.ctLineIndex) {
-        lineWidth = std::max(lineWidth, run.run.width);
-      }
-    }
+    float const lineWidth =
+        line.ctLineIndex < boxedLineWidths.size() ? boxedLineWidths[line.ctLineIndex] : 0.f;
     float dx = 0.f;
     if (options.horizontalAlignment == HorizontalAlignment::Center) {
       dx = (box.width - lineWidth) * 0.5f;
@@ -907,7 +970,7 @@ std::vector<std::uint8_t> FreeTypeTextSystem::rasterizeGlyph(std::uint32_t fontI
     outWidth = outHeight = 0;
     return {};
   }
-  FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(std::max(1.f, size)));
+  d->ensureFaceSize(fontId, size);
   if (FT_Load_Glyph(face, static_cast<FT_UInt>(glyphId), FT_LOAD_RENDER) != 0) {
     outWidth = outHeight = 0;
     return {};

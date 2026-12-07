@@ -381,15 +381,14 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   auto interaction = std::make_unique<InteractionData>();
   if (ComponentKey const* scopeKey = detail::currentInteractionScopeKey()) {
     ComponentKey targetKey = *scopeKey;
-    for (LocalId const id : ctx.measureContext().currentElementKey().materialize()) {
-      targetKey.push_back(id);
-    }
+    targetKey.append(ctx.measureContext().currentElementKey());
     interaction->stableTargetKey_ = std::move(targetKey);
   } else {
     interaction->stableTargetKey_ = ctx.measureContext().currentElementKey();
   }
   interaction->cursor = disabled ? Cursor::Inherit : Cursor::IBeam;
   interaction->focusable_ = !disabled;
+  interaction->focusSignal = Signal<bool>{false};
   Signal<bool> focusState = interaction->focusSignal;
   Animated<float> caretOpacity{1.f};
   bool const hasControlledSelection = selection.has_value();
@@ -434,7 +433,10 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   bool const isDisabled = disabled;
   auto draggingSelection = std::make_shared<bool>(false);
   if (Runtime* runtime = Runtime::current()) {
-    auto registerTextCommand = [runtime, &ctx, targetKey = interaction->stableTargetKey_,
+    auto registeredIds = std::make_shared<std::vector<CommandId>>();
+    registeredIds->reserve(40);
+    ComponentKey const targetKey = interaction->stableTargetKey_;
+    auto registerTextCommand = [runtime, targetKey, registeredIds,
                                 onPreviewCommandHandler](
                                    std::string commandId,
                                    Reactive::SmallFn<void()> handler,
@@ -449,10 +451,11 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
       };
       CommandId const id = runtime->commandRegistry().registerViewHandler(
           targetKey, commandId, std::move(commandHandler), std::move(isEnabled));
-      ctx.owner().onCleanup([runtime, id] {
-        runtime->commandRegistry().unregister(id);
-      });
+      registeredIds->push_back(id);
     };
+    ctx.owner().onCleanup([runtime, targetKey, registeredIds] {
+      runtime->commandRegistry().unregisterViewCommands(targetKey, *registeredIds);
+    });
     auto setSelection = [valueState, selectionState](detail::TextEditSelection next) {
       detail::TextEditSelection const clamped = detail::clampSelection(valueState.peek(), next);
       if (!sameSelection(selectionState.peek(), clamped)) {
@@ -881,7 +884,21 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
       std::string const& text = valueState.get();
       if (input.multiline && (styleChanged || text != *lastMeasuredText)) {
         *lastMeasuredText = text;
-        relayoutStoredSelfAndAncestors(*rawWrapper);
+        bool needsAncestorRelayout = true;
+        if (!styleChanged && rawWrapper->hasLayoutConstraints()) {
+          LayoutConstraints intrinsicConstraints = rawWrapper->layoutConstraints();
+          intrinsicConstraints.minHeight = 0.f;
+          intrinsicConstraints.maxHeight = std::numeric_limits<float>::infinity();
+          Size const nextFrame = textInputFrameSize(
+              input, *resolvedStyle, intrinsicConstraints, *textSystem);
+          if (std::fabs(nextFrame.width - frameSize->width) <= 0.01f &&
+              std::fabs(nextFrame.height - frameSize->height) <= 0.01f) {
+            needsAncestorRelayout = false;
+          }
+        }
+        if (needsAncestorRelayout) {
+          relayoutStoredSelfAndAncestors(*rawWrapper);
+        }
       }
       detail::TextEditSelection currentSelection = selectionState.get();
       detail::TextEditSelection const clamped =

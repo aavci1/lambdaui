@@ -240,7 +240,7 @@ std::string formatByteSize(std::uintmax_t bytes) {
     value /= kUnits;
     suffix = " GB";
   }
-  if (std::string{suffix} == " B") {
+  if (std::string_view{suffix} == " B") {
     return std::to_string(bytes) + suffix;
   }
   int const rounded = static_cast<int>(std::round(value * 10.0));
@@ -252,18 +252,18 @@ bool caseInsensitiveLess(FileDialogEntry const& lhs, FileDialogEntry const& rhs)
     return lhs.directory && !rhs.directory;
   }
 
-  std::string left = lhs.name;
-  std::string right = rhs.name;
-  std::transform(left.begin(), left.end(), left.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::tolower(ch));
-  });
-  std::transform(right.begin(), right.end(), right.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::tolower(ch));
-  });
-  if (left == right) {
-    return lhs.name < rhs.name;
+  std::size_t const len = std::min(lhs.name.size(), rhs.name.size());
+  for (std::size_t i = 0; i < len; ++i) {
+    int const a = std::tolower(static_cast<unsigned char>(lhs.name[i]));
+    int const b = std::tolower(static_cast<unsigned char>(rhs.name[i]));
+    if (a != b) {
+      return a < b;
+    }
   }
-  return left < right;
+  if (lhs.name.size() != rhs.name.size()) {
+    return lhs.name.size() < rhs.name.size();
+  }
+  return lhs.name < rhs.name;
 }
 
 DirectoryListing listDirectory(std::filesystem::path directory, bool includeHidden) {

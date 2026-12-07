@@ -234,8 +234,8 @@ std::optional<AtlasEntry> GlyphAtlas::allocateAndUpload(GlyphKey const& key) {
 }
 
 AtlasEntry const& GlyphAtlas::getOrUpload(GlyphKey const& key) {
-  if (allocator_.find(key)) {
-    return allocator_.touch(key);
+  if (AtlasEntry const* existing = allocator_.findAndTouch(key)) {
+    return *existing;
   }
   std::optional<AtlasEntry> e = allocateAndUpload(key);
   if (!e) {

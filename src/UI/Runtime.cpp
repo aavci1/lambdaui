@@ -46,7 +46,7 @@ struct TargetIdentity {
 struct HoverChainEntry {
   TargetIdentity id;
   Reactive::SmallFn<void()> onPointerExit;
-  Reactive::Signal<bool> hoverSignal;
+  Reactive::Signal<bool> hoverSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> hoverSignals;
 };
 
@@ -57,7 +57,7 @@ struct PressTarget {
   Reactive::SmallFn<void(Point)> onPointerMove;
   Reactive::SmallFn<void(MouseButton)> onTap;
   Reactive::SmallFn<void(MouseButton, Modifiers)> onTapWithModifiers;
-  Reactive::Signal<bool> pressSignal;
+  Reactive::Signal<bool> pressSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> pressSignals;
 };
 
@@ -68,8 +68,8 @@ struct FocusTarget {
   Reactive::SmallFn<void(KeyCode, Modifiers)> onKeyDown;
   Reactive::SmallFn<void(KeyCode, Modifiers)> onKeyUp;
   Reactive::SmallFn<void(std::string const&)> onTextInput;
-  Reactive::Signal<bool> focusSignal;
-  Reactive::Signal<bool> keyboardFocusSignal;
+  Reactive::Signal<bool> focusSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> keyboardFocusSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> focusSignals;
   std::vector<Reactive::Signal<bool>> keyboardFocusSignals;
 };
@@ -699,16 +699,6 @@ void updateHoverForHit(RuntimeInputState& input, Point point, PointerHitSnapshot
   input.hoverChain = std::move(nextChain);
 }
 
-void updateHoverForPoint(RuntimeInputState& input, Window& window, Point point) {
-  PointerHitSnapshot const hit = pointerHitSnapshot(window, point, input.hoverScratch);
-  updateHoverForHit(input, point, hit, input.hoverScratch);
-}
-
-void updateCursorForPoint(RuntimeInputState& input, Window& window, Point point) {
-  PointerHitSnapshot const hit = pointerHitSnapshot(window, point, input.hoverScratch);
-  updateCursorForHit(input, window, hit);
-}
-
 void setFocus(RuntimeInputState& input, std::optional<HitTarget> hit, bool notify = true,
               FocusInputKind kind = FocusInputKind::Pointer) {
   if (input.focusTarget && hit && sameTarget(input.focusTarget->id, *hit)) {
@@ -1062,8 +1052,11 @@ void Runtime::handleInput(InputEvent const& event) {
       d->input.lastTapTargetKey.reset();
       setFocus(d->input, std::nullopt);
     }
-    updateHoverForPoint(d->input, d->window, point);
-    updateCursorForPoint(d->input, d->window, point);
+    {
+      PointerHitSnapshot const postDownHit = pointerHitSnapshot(d->window, point, d->input.hoverScratch);
+      updateHoverForHit(d->input, point, postDownHit, d->input.hoverScratch);
+      updateCursorForHit(d->input, d->window, postDownHit);
+    }
     break;
   case InputEvent::Kind::PointerMove: {
     std::optional<PointerHitSnapshot> hit;
@@ -1082,15 +1075,16 @@ void Runtime::handleInput(InputEvent const& event) {
         d->input.pressCancelled = true;
       }
       if (d->input.pressTarget->onPointerMove) {
-        PressTarget target = *d->input.pressTarget;
-        if (std::optional<Point> local = localPointForTarget(target.id, d->window, point)) {
-          auto onPointerMove = target.onPointerMove;
+        if (std::optional<Point> local =
+                localPointForTarget(d->input.pressTarget->id, d->window, point)) {
+          auto onPointerMove = d->input.pressTarget->onPointerMove;
           onPointerMove(*local);
           hitMayBeStale = true;
         } else {
-          setPressActive(target, false);
+          PressTarget dropped = std::move(*d->input.pressTarget);
           d->input.pressTarget.reset();
           d->input.pressCancelled = false;
+          setPressActive(dropped, false);
         }
       }
     } else {
@@ -1154,8 +1148,11 @@ void Runtime::handleInput(InputEvent const& event) {
         }
       }
     }
-    updateHoverForPoint(d->input, d->window, point);
-    updateCursorForPoint(d->input, d->window, point);
+    {
+      PointerHitSnapshot const postUpHit = pointerHitSnapshot(d->window, point, d->input.hoverScratch);
+      updateHoverForHit(d->input, point, postUpHit, d->input.hoverScratch);
+      updateCursorForHit(d->input, d->window, postUpHit);
+    }
     break;
   case InputEvent::Kind::Scroll: {
     if (auto hit = hitWindow(d->window, point, [](scenegraph::Interaction const& interaction) {

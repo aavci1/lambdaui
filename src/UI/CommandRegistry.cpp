@@ -59,6 +59,25 @@ void CommandRegistry::unregister(CommandId id) {
                        windowHandlers_.end());
 }
 
+void CommandRegistry::unregisterViewCommands(ComponentKey const& key, std::span<CommandId const> ids) {
+  if (ids.empty()) {
+    return;
+  }
+  auto it = viewHandlers_.find(key);
+  if (it == viewHandlers_.end()) {
+    return;
+  }
+  auto& handlers = it->second;
+  handlers.erase(std::remove_if(handlers.begin(), handlers.end(),
+                                [ids](CommandHandler const& handler) {
+                                  return std::find(ids.begin(), ids.end(), handler.id) != ids.end();
+                                }),
+                 handlers.end());
+  if (handlers.empty()) {
+    viewHandlers_.erase(it);
+  }
+}
+
 CommandHandler const* CommandRegistry::findViewHandler(ComponentKey const& focusedKey,
                                                        std::string const& commandId) const {
   ComponentKey probe = focusedKey;

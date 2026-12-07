@@ -13,7 +13,8 @@ namespace lambdaui::Easing {
 
 namespace {
 
-constexpr int kSpringSampleCount = 4096;
+constexpr int kSpringSampleCount = 256;
+constexpr std::size_t kMaxSpringCacheEntries = 64;
 
 struct SpringTable {
   std::array<float, kSpringSampleCount + 1> values{};
@@ -40,10 +41,20 @@ std::shared_ptr<SpringTable const> buildSpringTable(float stiffness, float dampi
   float v = 0.f;
   table->values[0] = x;
   constexpr float dt = 1.f / static_cast<float>(kSpringSampleCount);
+  auto accel = [stiffness, damping](float px, float pv) noexcept {
+    return stiffness * (1.f - px) - damping * pv;
+  };
   for (int i = 1; i <= kSpringSampleCount; ++i) {
-    const float a = stiffness * (1.f - x) - damping * v;
-    v += a * dt;
-    x += v * dt;
+    float const k1x = v;
+    float const k1v = accel(x, v);
+    float const k2x = v + 0.5f * dt * k1v;
+    float const k2v = accel(x + 0.5f * dt * k1x, k2x);
+    float const k3x = v + 0.5f * dt * k2v;
+    float const k3v = accel(x + 0.5f * dt * k2x, k3x);
+    float const k4x = v + dt * k3v;
+    float const k4v = accel(x + dt * k3x, k4x);
+    x += (dt / 6.f) * (k1x + 2.f * k2x + 2.f * k3x + k4x);
+    v += (dt / 6.f) * (k1v + 2.f * k2v + 2.f * k3v + k4v);
     table->values[static_cast<std::size_t>(i)] = x;
     countSpringIntegrationStep();
   }
@@ -51,12 +62,21 @@ std::shared_ptr<SpringTable const> buildSpringTable(float stiffness, float dampi
 }
 
 std::shared_ptr<SpringTable const> springTable(float stiffness, float damping) {
-  std::lock_guard lock(gSpringCacheMutex);
   SpringKey const key{stiffness, damping};
+  {
+    std::lock_guard lock(gSpringCacheMutex);
+    if (auto found = gSpringCache.find(key); found != gSpringCache.end()) {
+      return found->second;
+    }
+  }
+  auto table = buildSpringTable(stiffness, damping);
+  std::lock_guard lock(gSpringCacheMutex);
   if (auto found = gSpringCache.find(key); found != gSpringCache.end()) {
     return found->second;
   }
-  auto table = buildSpringTable(stiffness, damping);
+  if (gSpringCache.size() >= kMaxSpringCacheEntries) {
+    gSpringCache.erase(gSpringCache.begin());
+  }
   gSpringCache.emplace(key, table);
   return table;
 }

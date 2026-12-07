@@ -70,6 +70,7 @@ struct VulkanFrameRecorder : RecordedOps {
   mutable VmaAllocator allocator = VK_NULL_HANDLE;
   mutable VkDevice device = VK_NULL_HANDLE;
   mutable VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+  mutable bool preparedBuffersReady = false;
 
   Rect rootClip{};
   std::uint64_t glyphAtlasGeneration = 0;

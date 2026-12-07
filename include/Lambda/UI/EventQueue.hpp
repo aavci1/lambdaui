@@ -33,6 +33,25 @@ inline constexpr bool isEventAlternativeV =
     std::is_same_v<T, CustomEvent>;
 
 template<typename T>
+inline constexpr std::size_t eventQueueFrameworkBucketV = []() constexpr -> std::size_t {
+  if constexpr (std::is_same_v<T, WindowLifecycleEvent>) {
+    return 0;
+  } else if constexpr (std::is_same_v<T, WindowEvent>) {
+    return 1;
+  } else if constexpr (std::is_same_v<T, InputEvent>) {
+    return 2;
+  } else if constexpr (std::is_same_v<T, TimerEvent>) {
+    return 3;
+  } else if constexpr (std::is_same_v<T, FrameEvent>) {
+    return 4;
+  } else if constexpr (std::is_same_v<T, CustomEvent>) {
+    return 5;
+  } else {
+    return 6;
+  }
+}();
+
+template<typename T>
 inline std::uint32_t eventQueueCustomTypeId() {
   return static_cast<std::uint32_t>(std::type_index(typeid(T)).hash_code());
 }
@@ -62,12 +81,12 @@ private:
     Custom,
   };
 
-  EventSubscription(EventQueue* queue, Kind kind, std::type_index frameworkType,
+  EventSubscription(EventQueue* queue, Kind kind, std::size_t frameworkBucket,
                     std::uint32_t customType, std::uint64_t id) noexcept;
 
   EventQueue* queue_ = nullptr;
   Kind kind_ = Kind::None;
-  std::type_index frameworkType_{typeid(void)};
+  std::size_t frameworkBucket_ = 0;
   std::uint32_t customType_ = 0;
   std::uint64_t id_ = 0;
 
@@ -126,11 +145,11 @@ namespace detail {
 /// Internal; used by `EventQueue` templates and implementation. Do not call from application code.
 struct EventQueueImplAccess {
   static void postInner(EventQueue& q, Event&& event);
-  static EventSubscription addFrameworkHandler(EventQueue& q, std::type_index idx,
-                                               Reactive::SmallFn<void(std::any const&)> handler);
+  static EventSubscription addFrameworkHandler(EventQueue& q, std::size_t bucket,
+                                               Reactive::SmallFn<void(void const*)> handler);
   static EventSubscription addCustomHandler(EventQueue& q, std::uint32_t tid,
                                             Reactive::SmallFn<void(std::any const&)> handler);
-  static void removeHandler(EventQueue& q, EventSubscription::Kind kind, std::type_index frameworkType,
+  static void removeHandler(EventQueue& q, EventSubscription::Kind kind, std::size_t frameworkBucket,
                             std::uint32_t customType, std::uint64_t id) noexcept;
   static void dispatchOne(EventQueue& q, Event& event);
   static std::size_t liveHandlerCountForTesting(EventQueue const& q);
@@ -141,9 +160,9 @@ struct EventQueueImplAccess {
 template<typename T>
 EventSubscription EventQueue::on(Reactive::SmallFn<void(T const&)> handler) {
   if constexpr (detail::isEventAlternativeV<T>) {
-    auto wrapped = [h = std::move(handler)](std::any const& a) { h(std::any_cast<T const&>(a)); };
-    return detail::EventQueueImplAccess::addFrameworkHandler(*this, std::type_index(typeid(T)),
-                                                             std::move(wrapped));
+    auto wrapped = [h = std::move(handler)](void const* p) { h(*static_cast<T const*>(p)); };
+    return detail::EventQueueImplAccess::addFrameworkHandler(
+        *this, detail::eventQueueFrameworkBucketV<T>, std::move(wrapped));
   } else {
     std::uint32_t tid = detail::eventQueueCustomTypeId<T>();
     return detail::EventQueueImplAccess::addCustomHandler(

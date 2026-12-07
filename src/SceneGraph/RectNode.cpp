@@ -157,4 +157,8 @@ void RectNode::render(Renderer &renderer) const {
     renderer.drawRect(bounds, cornerRadius_, fill_, stroke_, shadow_);
 }
 
+bool RectNode::canPrepareRenderOps() const noexcept {
+    return !fill_.isNone() || !stroke_.isNone() || !shadow_.isNone();
+}
+
 } // namespace lambdaui::scenegraph

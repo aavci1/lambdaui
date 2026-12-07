@@ -246,7 +246,7 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
                                  scenegraph::RectNode* indicatorOverlay,
                                  scenegraph::RectNode* verticalIndicator,
                                  scenegraph::RectNode* horizontalIndicator,
-                                 ScrollView const& scrollView,
+                                 ScrollAxis scrollAxis,
                                  Signal<Point> offsetState,
                                  Signal<Size> viewportState,
                                  Signal<Size> contentState,
@@ -255,9 +255,9 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
   auto mountedChildren = contentGroup.children();
   ScrollViewPlan plan{};
   plan.viewport =
-      scrollViewportHintForConstraints(scrollView.axis, constraints, viewportState.peek());
+      scrollViewportHintForConstraints(scrollAxis, constraints, viewportState.peek());
   LayoutConstraints premeasureConstraints =
-      layout::scrollChildConstraints(scrollView.axis, constraints, plan.viewport);
+      layout::scrollChildConstraints(scrollAxis, constraints, plan.viewport);
   childSizes.clear();
   childSizes.reserve(mountedChildren.size());
   for (std::unique_ptr<scenegraph::SceneNode>& child : mountedChildren) {
@@ -265,9 +265,9 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
   }
   if (plan.viewport.width <= 0.f || plan.viewport.height <= 0.f) {
     plan.viewport = viewportFromConstraints(
-        scrollView.axis, layout::scrollContentSize(scrollView.axis, childSizes), constraints);
+        scrollAxis, layout::scrollContentSize(scrollAxis, childSizes), constraints);
   }
-  plan.childConstraints = layout::scrollChildConstraints(scrollView.axis, constraints, plan.viewport);
+  plan.childConstraints = layout::scrollChildConstraints(scrollAxis, constraints, plan.viewport);
   contentGroup.setLayoutConstraints(plan.childConstraints);
   if (!sameLayoutConstraints(premeasureConstraints, plan.childConstraints)) {
     for (std::size_t i = 0; i < mountedChildren.size(); ++i) {
@@ -278,9 +278,9 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
     }
   }
   plan.contentLayout =
-      layout::layoutScrollContent(scrollView.axis, plan.viewport, offsetState.peek(), childSizes);
+      layout::layoutScrollContent(scrollAxis, plan.viewport, offsetState.peek(), childSizes);
   layout::ScrollContentLayout const childLayout =
-      layout::layoutScrollContent(scrollView.axis, plan.viewport, Point{}, childSizes);
+      layout::layoutScrollContent(scrollAxis, plan.viewport, Point{}, childSizes);
   for (std::size_t i = 0; i < mountedChildren.size() && i < childLayout.slots.size(); ++i) {
     if (mountedChildren[i]) {
       mountedChildren[i]->setPosition(childLayout.slots[i].origin);
@@ -294,7 +294,7 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
     indicatorOverlay->setSize(plan.viewport);
   }
   ScrollIndicatorPair const indicators =
-      makeIndicators(scrollView.axis, plan.contentLayout.clampedOffset, plan.viewport,
+      makeIndicators(scrollAxis, plan.contentLayout.clampedOffset, plan.viewport,
                      plan.contentLayout.contentSize);
   if (verticalIndicator) {
     setIndicatorBounds(*verticalIndicator, indicators.vertical);
@@ -404,6 +404,7 @@ std::unique_ptr<scenegraph::SceneNode> ScrollView::mount(MountContext& ctx) cons
   Color const indicatorColor = scrollIndicatorColor(ctx.environmentBinding());
   auto indicatorOverlay =
       std::make_unique<scenegraph::RectNode>(Rect{0.f, 0.f, viewport.width, viewport.height});
+  indicatorOverlay->setFlattenOpacity(false);
   indicatorOverlay->setOpacity(0.f);
   scenegraph::RectNode* rawIndicatorOverlay = indicatorOverlay.get();
   scenegraph::RectNode* rawVerticalIndicator = nullptr;
@@ -556,7 +557,6 @@ std::unique_ptr<scenegraph::SceneNode> ScrollView::mount(MountContext& ctx) cons
     revealIndicators();
   };
   viewportNode->setInteraction(std::move(interaction));
-  ScrollView scrollView = *this;
   rawViewportNode->setLayoutConstraints(ctx.constraints());
   rawContentGroup->setRelayout([rawContentGroup, rawVerticalIndicator, rawHorizontalIndicator,
                                 offsetState, viewportState, contentState, childSizes,
@@ -568,11 +568,11 @@ std::unique_ptr<scenegraph::SceneNode> ScrollView::mount(MountContext& ctx) cons
   });
   rawViewportNode->setRelayout([rawViewportNode, rawContentGroup, rawIndicatorOverlay,
                                 rawVerticalIndicator, rawHorizontalIndicator,
-                                scrollView = std::move(scrollView), offsetState,
+                                scrollAxis, offsetState,
                                 viewportState, contentState, childSizes](
                                    LayoutConstraints const& constraints) mutable {
     layoutMountedScrollViewport(*rawViewportNode, *rawContentGroup, rawIndicatorOverlay,
-                                rawVerticalIndicator, rawHorizontalIndicator, scrollView,
+                                rawVerticalIndicator, rawHorizontalIndicator, scrollAxis,
                                 offsetState, viewportState, contentState, *childSizes,
                                 constraints);
   });

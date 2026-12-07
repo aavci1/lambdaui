@@ -120,7 +120,7 @@ public:
 
     Reactive::withOwner(*controlScope, [state, rawGroup] {
       Reactive::Effect([state, rawGroup] {
-        Items const nextItems = state->items.get();
+        Items const& nextItems = state->items.get();
         Reactive::untrack([state, rawGroup, &nextItems] {
           state->reconcile(*rawGroup, nextItems);
         });
@@ -131,6 +131,9 @@ public:
   }
 
 private:
+  static constexpr bool kFactoryUsesIndex =
+      std::is_invocable_v<Factory&, T const&, Reactive::Signal<std::size_t>>;
+
   struct Row {
     Key key;
     Reactive::Signal<std::size_t> index;
@@ -257,17 +260,25 @@ private:
           if (match) {
             std::size_t const oldIndex = *match;
             Row& row = oldRows[oldIndex];
-            bool const indexChanged = row.index.peek() != index;
-            row.index.set(index);
-            if (indexChanged) {
-              row.hasCachedSize = false;
+            bool indexChanged = false;
+            if constexpr (kFactoryUsesIndex) {
+              indexChanged = row.index.peek() != index;
+              row.index.set(index);
+              if (indexChanged) {
+                row.hasCachedSize = false;
+              }
             }
             std::unique_ptr<scenegraph::SceneNode> node;
             if (oldIndex < oldNodes.size()) {
               node = std::move(oldNodes[oldIndex]);
             }
             if (node) {
-              relayoutMountedRow(row, *node, childConstraints, childHints);
+              if (indexChanged || !row.hasCachedSize ||
+                  !constraintsEqual(row.cachedConstraints, childConstraints) ||
+                  !hintsEqual(row.cachedHints, childHints) ||
+                  node->isSubtreeLayoutDirty()) {
+                relayoutMountedRow(row, *node, childConstraints, childHints);
+              }
             } else {
               ensureMeasured(row, environment, *textSystem,
                              childConstraints, childHints);
@@ -348,10 +359,12 @@ private:
           if (match) {
             std::size_t const oldIndex = *match;
             Row& row = oldRows[oldIndex];
-            bool const indexChanged = row.index.peek() != index;
-            row.index.set(index);
-            if (indexChanged) {
-              row.hasCachedSize = false;
+            if constexpr (kFactoryUsesIndex) {
+              bool const indexChanged = row.index.peek() != index;
+              row.index.set(index);
+              if (indexChanged) {
+                row.hasCachedSize = false;
+              }
             }
             ensureMeasured(row, environment, *textSystem,
                            childConstraints, childHints);
@@ -421,9 +434,12 @@ private:
                   EnvironmentBinding const& rowEnvironment) {
       return Reactive::untrack([&] {
         auto rowScope = std::make_shared<Reactive::Scope>();
-        Reactive::Signal<std::size_t> indexSignal = Reactive::withOwner(*rowScope, [&] {
-          return Reactive::Signal<std::size_t>(index);
-        });
+        Reactive::Signal<std::size_t> indexSignal = Reactive::Signal<std::size_t>::empty();
+        if constexpr (kFactoryUsesIndex) {
+          indexSignal = Reactive::withOwner(*rowScope, [&] {
+            return Reactive::Signal<std::size_t>(index);
+          });
+        }
 
         Element element = Reactive::withOwner(*rowScope, [&] {
           MeasureContext factoryMeasureContext{*textSystem, rowEnvironment};
@@ -459,17 +475,22 @@ private:
         }
       };
 
+      static constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
+
       struct Bucket {
-        std::vector<std::size_t> indices;
-        std::size_t next = 0;
+        std::size_t head = kNoIndex;
+        std::size_t tail = kNoIndex;
       };
 
-      explicit RowMatcher(std::vector<Row> const& oldRows) {
+      explicit RowMatcher(std::vector<Row> const& oldRows)
+          : nextInChain(oldRows.size(), kNoIndex) {
         index.reserve(oldRows.size());
         for (std::size_t i = 0; i < oldRows.size(); ++i) {
-          auto [it, inserted] = index.try_emplace(KeyRef{&oldRows[i].key});
-          (void)inserted;
-          it->second.indices.push_back(i);
+          auto [it, inserted] = index.try_emplace(KeyRef{&oldRows[i].key}, Bucket{i, i});
+          if (!inserted) {
+            nextInChain[it->second.tail] = i;
+            it->second.tail = i;
+          }
         }
       }
 
@@ -478,16 +499,15 @@ private:
         detail::gForMatcherLookups.fetch_add(1, std::memory_order_relaxed);
 #endif
         auto it = index.find(KeyRef{&key});
-        if (it == index.end()) {
+        if (it == index.end() || it->second.head == kNoIndex) {
           return std::nullopt;
         }
-        Bucket& bucket = it->second;
-        if (bucket.next >= bucket.indices.size()) {
-          return std::nullopt;
-        }
-        return bucket.indices[bucket.next++];
+        std::size_t const matched = it->second.head;
+        it->second.head = nextInChain[matched];
+        return matched;
       }
 
+      std::vector<std::size_t> nextInChain;
       std::unordered_map<KeyRef, Bucket, KeyRefHash, KeyRefEqual> index;
     };
 

@@ -204,8 +204,8 @@ VulkanGlyphSlot const* VulkanGlyphAtlas::glyphSlot(SharedVulkanCore::Resources& 
   VulkanGlyphKey key{fontId, glyphId, size};
   auto it = resources.glyphs.find(key);
   if (it != resources.glyphs.end()) {
-    if (resources.glyphAtlasAllocator.find(key)) {
-      it->second.lastUsed = resources.glyphAtlasAllocator.touch(key).lastUsed;
+    if (GlyphAtlasEntry const* entry = resources.glyphAtlasAllocator.findAndTouch(key)) {
+      it->second.lastUsed = entry->lastUsed;
     } else {
       it->second.lastUsed = resources.glyphAtlasAllocator.nextUseStamp();
     }
@@ -239,7 +239,7 @@ VulkanGlyphSlot const* VulkanGlyphAtlas::glyphSlot(SharedVulkanCore::Resources& 
     return nullptr;
   }
   resources.atlasDirty = true;
-  auto [inserted, ok] = resources.glyphs.emplace(key, slot);
+  auto [inserted, ok] = resources.glyphs.emplace(key, std::move(slot));
   (void)ok;
   return &inserted->second;
 }

@@ -556,7 +556,7 @@ void Window::render(Canvas& canvas) {
     d->updateNativePopoverAnchors(*this);
   }
   if (d->runtime_ && d->overlayMgr_.hasTrackedAnchors()) {
-    d->overlayMgr_.rebuild(windowSize, *d->runtime_);
+    d->overlayMgr_.syncTrackedAnchors(windowSize, *d->runtime_);
   }
   renderWindowFrame(*d->sceneRenderer_, canvas, d->sceneGraph_, windowSize, d->overlayMgr_, d->runtime_.get(),
                     d->background_, d->textCacheRing_);

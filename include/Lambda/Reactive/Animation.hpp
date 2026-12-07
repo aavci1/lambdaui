@@ -411,7 +411,9 @@ public:
 
   void set(T value, Transition transition = Transition::instant()) const {
     State& self = state();
-    AnimationClock::instance().unregisterAnimation(&self);
+    if (self.running) {
+      AnimationClock::instance().unregisterAnimation(&self);
+    }
     self.paused = false;
     self.start = self.value.peek();
     self.target = std::move(value);
@@ -438,7 +440,9 @@ public:
 
   void play(T target, AnimationOptions options = {}) const {
     State& self = state();
-    AnimationClock::instance().unregisterAnimation(&self);
+    if (self.running) {
+      AnimationClock::instance().unregisterAnimation(&self);
+    }
     self.start = self.value.peek();
     self.target = std::move(target);
     self.options = std::move(options);
@@ -476,7 +480,9 @@ public:
 
   void stop() const {
     State& self = state();
-    AnimationClock::instance().unregisterAnimation(&self);
+    if (self.running) {
+      AnimationClock::instance().unregisterAnimation(&self);
+    }
     self.running = false;
     self.paused = false;
   }
@@ -497,7 +503,9 @@ private:
         , target(value.peek()) {}
 
     ~State() override {
-      AnimationClock::instance().unregisterAnimation(this);
+      if (running) {
+        AnimationClock::instance().unregisterAnimation(this);
+      }
     }
 
     bool tick(double nowSeconds) override {
@@ -513,7 +521,9 @@ private:
           options.repeat,
           options.autoreverse);
       if (timeline.phase == detail::TimelinePhase::Pending) {
-        value.set(start);
+        if (!detail::animationValuesEqual(value.peek(), start)) {
+          value.set(start);
+        }
         return true;
       }
 

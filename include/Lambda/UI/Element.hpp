@@ -96,9 +96,10 @@ struct LayoutOverrides {
 };
 
 struct ElementOptions {
-  ElementModifiers modifiers;
+  std::shared_ptr<ElementModifiers> modifiers;
   LayoutOverrides layout;
-  bool hasModifiers = false;
+  detail::SmallVector<std::shared_ptr<EnvironmentOverride const>, 2> envOverrides;
+  std::optional<std::string> key;
   bool hasLayoutOverrides = false;
 };
 } // namespace detail
@@ -121,7 +122,7 @@ public:
   std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const;
   [[nodiscard]] bool mountsWhenCollapsed() const;
   [[nodiscard]] detail::ElementModifiers const* modifiers() const noexcept {
-    return options_ && options_->hasModifiers ? &options_->modifiers : nullptr;
+    return options_ ? options_->modifiers.get() : nullptr;
   }
   template<typename T>
   [[nodiscard]] bool is() const noexcept;
@@ -143,18 +144,21 @@ public:
   Element colSpan(std::size_t span) &&;
   Element rowSpan(std::size_t span) &&;
   Element key(std::string key) &&;
-  [[nodiscard]] std::optional<std::string> const& explicitKey() const noexcept { return key_; }
+  [[nodiscard]] std::optional<std::string> const& explicitKey() const noexcept {
+    static std::optional<std::string> const kEmptyKey{};
+    return options_ ? options_->key : kEmptyKey;
+  }
 
   template<typename Key>
   Element environment(typename EnvironmentKey<Key>::Value value) && {
-    envOverrides_.push_back(
+    writableOptions().envOverrides.push_back(
         std::make_shared<detail::ValueEnvironmentOverride<Key>>(std::move(value)));
     return std::move(*this);
   }
 
   template<typename Key>
   Element environment(Reactive::Signal<typename EnvironmentKey<Key>::Value> signal) && {
-    envOverrides_.push_back(
+    writableOptions().envOverrides.push_back(
         std::make_shared<detail::SignalEnvironmentOverride<Key>>(std::move(signal)));
     return std::move(*this);
   }
@@ -239,10 +243,8 @@ private:
   struct Model;
 
   std::shared_ptr<Concept> impl_;
-  bool mountsWhenCollapsed_ = false;
-  detail::SmallVector<std::shared_ptr<detail::EnvironmentOverride const>, 2> envOverrides_;
   std::shared_ptr<detail::ElementOptions> options_;
-  std::optional<std::string> key_{};
+  bool mountsWhenCollapsed_ = false;
 
   detail::ElementOptions& writableOptions();
   detail::ElementModifiers& writableModifiers();

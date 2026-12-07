@@ -16,6 +16,7 @@ struct SceneNodeAccess {
     static void clearDirty(SceneNode const &node) noexcept;
     static bool ownPaintingDirty(SceneNode const &node) noexcept;
     static bool subtreeDirty(SceneNode const &node) noexcept;
+    static bool structuralDirty(SceneNode const &node) noexcept;
     static void clearSubtreeDirty(SceneNode const &node) noexcept;
     static bool preparedGroupCacheOnCooldown(SceneNode const &node) noexcept;
     static void startPreparedGroupCacheCooldown(SceneNode const &node) noexcept;

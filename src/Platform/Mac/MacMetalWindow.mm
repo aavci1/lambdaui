@@ -112,7 +112,7 @@ void postTextInput(LambdaMetalView* view, std::string text);
     metalLayer.device = device;
   }
   metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-  metalLayer.framebufferOnly = NO;
+  metalLayer.framebufferOnly = YES;
   metalLayer.contentsScale = [NSScreen mainScreen].backingScaleFactor;
   metalLayer.contentsGravity = kCAGravityTopLeft;
   metalLayer.opaque = NO;
@@ -201,10 +201,14 @@ void postTextInput(LambdaMetalView* view, std::string text);
   CGSize bounds = self.bounds.size;
   CGFloat w = (std::max)(bounds.width * scale, static_cast<CGFloat>(1.0));
   CGFloat h = (std::max)(bounds.height * scale, static_cast<CGFloat>(1.0));
+  CGSize const nextSize = CGSizeMake(w, h);
+  if (CGSizeEqualToSize(metalLayer.drawableSize, nextSize)) {
+    return;
+  }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   metalLayer.contentsGravity = kCAGravityTopLeft;
-  metalLayer.drawableSize = CGSizeMake(w, h);
+  metalLayer.drawableSize = nextSize;
   [CATransaction commit];
 }
 
@@ -235,7 +239,6 @@ void postTextInput(LambdaMetalView* view, std::string text);
 
 - (void)setFrameSize:(NSSize)newSize {
   [super setFrameSize:newSize];
-  [self updateTrackingAreas];
 }
 
 - (void)keyDown:(NSEvent*)event {
@@ -853,6 +856,7 @@ void MacPopoverSurface::notifyNativeClosed() {
 }
 
 void MacPopoverSurface::render() {
+  @autoreleasepool {
   if (closing_ || !view_ || !canvas_ || !host_) {
     return;
   }
@@ -862,6 +866,7 @@ void MacPopoverSurface::render() {
   canvas_->beginFrame();
   host_->render(*canvas_);
   canvas_->present();
+  }
 }
 
 Point MacPopoverSurface::pointForEvent(NSEvent* event) const {
@@ -975,7 +980,7 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
     metalLayer.device = device;
   }
   metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-  metalLayer.framebufferOnly = NO;
+  metalLayer.framebufferOnly = YES;
   metalLayer.opaque = NO;
   metalLayer.backgroundColor = [[NSColor clearColor] CGColor];
   metalLayer.contentsScale = [NSScreen mainScreen].backingScaleFactor;
@@ -1075,7 +1080,6 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
 
 - (void)setFrameSize:(NSSize)newSize {
   [super setFrameSize:newSize];
-  [self updateTrackingAreas];
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -1224,6 +1228,7 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
 }
 
 - (void)windowDidResize:(NSNotification*)notification {
+  @autoreleasepool {
   lambdaui::MacMetalWindow* platform = self.platform;
   if (!platform) {
     return;
@@ -1248,6 +1253,7 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
   lambdaui::setSyncPresentForCanvas(&fw->canvas(), true);
   lambdaui::Application::instance().flushRedraw();
   platform->setMetalLayerPresentsWithTransaction(false);
+  }
 }
 
 - (void)windowDidBecomeKey:(NSNotification*)notification {
@@ -2036,8 +2042,10 @@ void MacMetalWindow::completeAnimationFrame(bool needsAnotherFrame) {
 }
 
 CVReturn MacMetalWindow::onDisplayLinkTick() {
+  @autoreleasepool {
   Reactive::detail::profile::frameBoundary();
   if (!d->frameRequested_.load(std::memory_order_acquire)) {
+    setModernDisplayLinkPaused(true);
     return kCVReturnSuccess;
   }
   if (!Application::hasInstance()) {
@@ -2051,6 +2059,7 @@ CVReturn MacMetalWindow::onDisplayLinkTick() {
   event.deadlineNanos = nowSteadyClockNanos();
   event.windowHandle = handle();
   auto dispatchAndFlush = ^{
+    @autoreleasepool {
     if (!Application::hasInstance()) {
       return;
     }
@@ -2058,6 +2067,7 @@ CVReturn MacMetalWindow::onDisplayLinkTick() {
     app.eventQueue().post(event);
     app.eventQueue().dispatch();
     app.flushRedraw();
+    }
   };
   if ([NSThread isMainThread]) {
     dispatchAndFlush();
@@ -2066,15 +2076,18 @@ CVReturn MacMetalWindow::onDisplayLinkTick() {
   CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, dispatchAndFlush);
   CFRunLoopWakeUp(CFRunLoopGetMain());
   return kCVReturnSuccess;
+  }
 }
 
-void MacMetalWindow::setModernDisplayLinkPaused(bool paused) {
+void MacMetalWindow::setModernDisplayLinkPaused(bool /*paused*/) {
   id link = d ? d->displayLink_ : nil;
   if (!link) {
     return;
   }
+  auto* self = this;
   void (^updatePausedState)(void) = ^{
-    [link setPaused:paused ? YES : NO];
+    bool const shouldPause = !self->d || !self->d->frameRequested_.load(std::memory_order_acquire);
+    [link setPaused:shouldPause ? YES : NO];
   };
   if ([NSThread isMainThread]) {
     updatePausedState();

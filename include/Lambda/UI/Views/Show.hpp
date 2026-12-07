@@ -33,16 +33,21 @@ public:
                LayoutHints const& hints, TextSystem& textSystem) const {
     ctx.advanceChildSlot();
     EnvironmentBinding const environment = ctx.environmentBinding();
-    if (detail::readConditionCopy(condition_)) {
-      auto factory = thenFactory_;
-      Element element = detail::invokeElementFactory(factory);
-      return detail::controlMeasureElement(
-          element, environment, textSystem, constraints, hints);
-    }
-    auto factory = elseFactory_;
-    Element element = detail::invokeElementFactory(factory);
-    return detail::controlMeasureElement(
-        element, environment, textSystem, constraints, hints);
+    Reactive::Scope measureScope;
+    return Reactive::untrack([&] {
+      return Reactive::withOwner(measureScope, [&] {
+        if (detail::readConditionCopy(condition_)) {
+          auto factory = thenFactory_;
+          Element element = detail::invokeElementFactory(factory);
+          return detail::controlMeasureElement(
+              element, environment, textSystem, constraints, hints);
+        }
+        auto factory = elseFactory_;
+        Element element = detail::invokeElementFactory(factory);
+        return detail::controlMeasureElement(
+            element, environment, textSystem, constraints, hints);
+      });
+    });
   }
 
   std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const {

@@ -284,7 +284,20 @@ struct SceneRenderer::Impl {
             return;
         }
         if (node.kind() == SceneNodeKind::Rect) {
-            static_cast<RectNode const&>(node).invalidateOpacityLayerCache();
+            bool contentChanged =
+                detail::SceneNodeAccess::ownPaintingDirty(node) ||
+                detail::SceneNodeAccess::structuralDirty(node);
+            if (!contentChanged) {
+                for (std::unique_ptr<SceneNode> const& child : node.children()) {
+                    if (detail::SceneNodeAccess::subtreeDirty(*child)) {
+                        contentChanged = true;
+                        break;
+                    }
+                }
+            }
+            if (contentChanged) {
+                static_cast<RectNode const&>(node).invalidateOpacityLayerCache();
+            }
         }
         bool const hadPreparedGroup =
             node.kind() == SceneNodeKind::Group &&
@@ -348,6 +361,13 @@ struct SceneRenderer::Impl {
         if (logicalSize.width <= 0.f || logicalSize.height <= 0.f) {
             return true;
         }
+        Rect const worldBounds = detail::transformBounds(
+            Mat3::translate(accumulatedTranslation) * node.transform(),
+            Rect::sharp(0.f, 0.f, logicalSize.width, logicalSize.height));
+        if (renderer->quickReject(worldBounds)) {
+            debug::perf::recordSceneQuickReject();
+            return true;
+        }
         float const dpiScale = rasterCacheDpiScale(canvas);
         std::shared_ptr<Image> cached =
             node.hasValidCache(logicalSize, dpiScale) ? node.cachedImage() : nullptr;
@@ -392,6 +412,12 @@ struct SceneRenderer::Impl {
         }
         Rect const visualBounds = detail::subtreeLocalVisualBounds(node);
         if (visualBounds.width <= 0.f || visualBounds.height <= 0.f) {
+            return true;
+        }
+        Rect const worldBounds = detail::transformBounds(
+            Mat3::translate(accumulatedTranslation) * node.transform(), visualBounds);
+        if (renderer->quickReject(worldBounds)) {
+            debug::perf::recordSceneQuickReject();
             return true;
         }
         Size const logicalSize{visualBounds.width, visualBounds.height};
@@ -521,7 +547,7 @@ struct SceneRenderer::Impl {
 
         if (node.kind() == SceneNodeKind::Rect) {
             RectNode const& rectNode = static_cast<RectNode const&>(node);
-            if (rectNode.flattenOpacity() && rectNode.opacity() < 1.f &&
+            if (rectNode.flattenOpacity() && rectNode.opacity() < 1.f && !rectNode.children().empty() &&
                 renderFlattenedOpacityNode(rectNode, nodeOpacity, accumulatedTranslation)) {
                 return;
             }
@@ -595,13 +621,18 @@ struct SceneRenderer::Impl {
         }
 
         renderer->save();
-        renderer->translate(accumulatedTranslation);
-        renderer->transform(node.transform());
-
+        if (!isZeroOffset(accumulatedTranslation)) {
+            renderer->translate(accumulatedTranslation);
+        }
+        if (!isIdentityTransform(node.transform())) {
+            renderer->transform(node.transform());
+        }
         renderer->setOpacity(nodeOpacity);
 
         Rect const rejectLocalBounds =
-            node.kind() == SceneNodeKind::Group ? detail::subtreeLocalVisualBounds(node) : localBounds;
+            (node.kind() == SceneNodeKind::Group || (!node.children().empty() && !clipsContents))
+                ? detail::subtreeLocalVisualBounds(node)
+                : localBounds;
         if (rejectLocalBounds.width > 0.f && rejectLocalBounds.height > 0.f &&
             renderer->quickReject(rejectLocalBounds)) {
             if (collectCounters) {
@@ -640,7 +671,6 @@ struct SceneRenderer::Impl {
 
         if (clipsContents) {
             RectNode const &rectNode = static_cast<RectNode const &>(node);
-            renderer->save();
             renderer->clipRect(Rect::sharp(0.f, 0.f, node.size().width, node.size().height),
                                rectNode.cornerRadius());
         }
@@ -655,9 +685,6 @@ struct SceneRenderer::Impl {
             renderNode(*child, nodeOpacity, Point {}, collectCounters, childMode);
         }
 
-        if (clipsContents) {
-            renderer->restore();
-        }
         renderer->restore();
     }
 

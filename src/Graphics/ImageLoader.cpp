@@ -57,6 +57,7 @@ void logLoadImageFailure(std::string_view path) {
 }
 #endif
 
+#if defined(LAMBDAUI_PLATFORM_LINUX_WAYLAND)
 bool isSvgPath(std::filesystem::path const& path) {
   std::string extension = path.extension().string();
   std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char ch) {
@@ -64,6 +65,7 @@ bool isSvgPath(std::filesystem::path const& path) {
   });
   return extension == ".svg" || extension == ".svgz";
 }
+#endif
 
 std::optional<DecodedImageRgba> decodeImageRgbaFromBytes(std::span<std::uint8_t const> data) {
   if (data.empty() || data.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
@@ -275,21 +277,38 @@ DecodedImageRgba downscaleDecodedImageRgba(DecodedImageRgba image, std::uint32_t
   };
 
   for (std::uint32_t y = 0; y < dstH; ++y) {
-    float const srcY = (static_cast<float>(y) + 0.5f) / static_cast<float>(dstH) * static_cast<float>(image.height) -
-                       0.5f;
-    std::uint32_t const sy = std::min(image.height - 1u, static_cast<std::uint32_t>(std::max(0.f, srcY)));
+    float const fy = std::clamp(
+        (static_cast<float>(y) + 0.5f) / static_cast<float>(dstH) * static_cast<float>(image.height) - 0.5f,
+        0.f, static_cast<float>(image.height - 1u));
+    std::uint32_t const y0 = static_cast<std::uint32_t>(fy);
+    std::uint32_t const y1 = std::min(image.height - 1u, y0 + 1u);
+    float const wy = fy - static_cast<float>(y0);
+    float const iwy = 1.f - wy;
+    std::size_t const row0 = static_cast<std::size_t>(y0) * static_cast<std::size_t>(image.width) * 4u;
+    std::size_t const row1 = static_cast<std::size_t>(y1) * static_cast<std::size_t>(image.width) * 4u;
     for (std::uint32_t x = 0; x < dstW; ++x) {
-      float const srcX =
-          (static_cast<float>(x) + 0.5f) / static_cast<float>(dstW) * static_cast<float>(image.width) - 0.5f;
-      std::uint32_t const sx = std::min(image.width - 1u, static_cast<std::uint32_t>(std::max(0.f, srcX)));
-      std::size_t const srcIndex =
-          (static_cast<std::size_t>(sy) * static_cast<std::size_t>(image.width) + static_cast<std::size_t>(sx)) * 4u;
+      float const fx = std::clamp(
+          (static_cast<float>(x) + 0.5f) / static_cast<float>(dstW) * static_cast<float>(image.width) - 0.5f,
+          0.f, static_cast<float>(image.width - 1u));
+      std::uint32_t const x0 = static_cast<std::uint32_t>(fx);
+      std::uint32_t const x1 = std::min(image.width - 1u, x0 + 1u);
+      float const wx = fx - static_cast<float>(x0);
+      float const iwx = 1.f - wx;
+      float const w00 = iwx * iwy;
+      float const w10 = wx * iwy;
+      float const w01 = iwx * wy;
+      float const w11 = wx * wy;
+      std::size_t const c00 = row0 + static_cast<std::size_t>(x0) * 4u;
+      std::size_t const c10 = row0 + static_cast<std::size_t>(x1) * 4u;
+      std::size_t const c01 = row1 + static_cast<std::size_t>(x0) * 4u;
+      std::size_t const c11 = row1 + static_cast<std::size_t>(x1) * 4u;
       std::size_t const dstIndex =
           (static_cast<std::size_t>(y) * static_cast<std::size_t>(dstW) + static_cast<std::size_t>(x)) * 4u;
-      dst.pixels[dstIndex + 0u] = image.pixels[srcIndex + 0u];
-      dst.pixels[dstIndex + 1u] = image.pixels[srcIndex + 1u];
-      dst.pixels[dstIndex + 2u] = image.pixels[srcIndex + 2u];
-      dst.pixels[dstIndex + 3u] = image.pixels[srcIndex + 3u];
+      for (std::size_t ch = 0; ch < 4u; ++ch) {
+        float const v = image.pixels[c00 + ch] * w00 + image.pixels[c10 + ch] * w10 +
+                        image.pixels[c01 + ch] * w01 + image.pixels[c11 + ch] * w11;
+        dst.pixels[dstIndex + ch] = static_cast<std::uint8_t>(std::clamp(std::lround(v), 0l, 255l));
+      }
     }
   }
   return dst;

@@ -2,6 +2,9 @@
 #include <tesselator.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
 
 namespace lambdaui {
 
@@ -10,9 +13,20 @@ namespace {
 constexpr float kTwoPi = 6.283185307179586476925286766559f;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr int kMinArcSegments = 8;
+constexpr int kMaxCircleSegments = 192;
 constexpr float kDegenerateEdge = 1e-6f;
 constexpr float kDegenerateEdgeStroke = 0.001f;
 constexpr float kDupPointEpsSq = 1e-4f;
+
+static_assert(sizeof(Point) == 2 * sizeof(float) && alignof(Point) == alignof(float),
+              "Point must be tightly packed 2 floats for direct libtess2 contour upload");
+
+int circleSegmentsForRadius(float r) noexcept {
+    // Sagitta <= 0.25 px => segments = ceil(2*pi * sqrt(r / 2.0)).
+    float const safeR = std::max(r, 1.f);
+    int const segs = static_cast<int>(std::ceil(kTwoPi * std::sqrt(safeR * 0.5f)));
+    return std::clamp(segs, 16, kMaxCircleSegments);
+}
 
 bool nearlySamePoint(const Point& a, const Point& b) {
     float dx = a.x - b.x, dy = a.y - b.y;
@@ -21,13 +35,223 @@ bool nearlySamePoint(const Point& a, const Point& b) {
 
 void appendArcSamples(std::vector<Point>& out, float cx, float cy, float r,
                       float a0, float sweep) {
-    int segments = std::max(kMinArcSegments,
-                            static_cast<int>(std::ceil(std::abs(sweep) * r * 0.25f)));
-    for (int i = 1; i <= segments; ++i) {
-        float t = static_cast<float>(i) / static_cast<float>(segments);
-        float a = a0 + sweep * t;
-        out.push_back({cx + std::cos(a) * r, cy + std::sin(a) * r});
+    float const safeR = std::max(r, 1.f);
+    int const segments = std::clamp(
+        static_cast<int>(std::ceil(std::abs(sweep) * std::sqrt(safeR * 0.5f))),
+        kMinArcSegments, kMaxCircleSegments);
+    out.reserve(out.size() + static_cast<size_t>(segments));
+    float const dAngle = sweep / static_cast<float>(segments);
+    float const stepCos = std::cos(dAngle);
+    float const stepSin = std::sin(dAngle);
+    float rx = std::cos(a0) * r;
+    float ry = std::sin(a0) * r;
+    for (int i = 1; i < segments; ++i) {
+        float const nx = rx * stepCos - ry * stepSin;
+        float const ny = rx * stepSin + ry * stepCos;
+        rx = nx;
+        ry = ny;
+        out.push_back({cx + rx, cy + ry});
     }
+    float const endA = a0 + sweep;
+    out.push_back({cx + std::cos(endA) * r, cy + std::sin(endA) * r});
+}
+
+struct ThreadLocalTessArena {
+    static constexpr size_t kArenaBytes = 256u * 1024u;
+    std::vector<unsigned char> buffer;
+    size_t offset = 0;
+    std::vector<void*> fallbacks;
+
+    ThreadLocalTessArena() : buffer(kArenaBytes) {}
+
+    ~ThreadLocalTessArena() {
+        for (void* p : fallbacks) {
+            std::free(p);
+        }
+    }
+
+    void* alloc(size_t size) {
+        size_t const aligned = (offset + 15u) & ~size_t{15u};
+        if (aligned + size <= buffer.size()) {
+            void* ptr = buffer.data() + aligned;
+            offset = aligned + size;
+            return ptr;
+        }
+        void* p = std::malloc(size);
+        if (p) {
+            fallbacks.push_back(p);
+        }
+        return p;
+    }
+
+    bool owns(void* ptr) const noexcept {
+        auto const* p = static_cast<unsigned char const*>(ptr);
+        return p >= buffer.data() && p < buffer.data() + buffer.size();
+    }
+
+    void freePtr(void* ptr) {
+        if (!ptr || owns(ptr)) {
+            return;
+        }
+        auto it = std::find(fallbacks.begin(), fallbacks.end(), ptr);
+        if (it != fallbacks.end()) {
+            *it = fallbacks.back();
+            fallbacks.pop_back();
+            std::free(ptr);
+        }
+    }
+
+    void* reallocPtr(void* ptr, size_t size) {
+        if (!ptr) {
+            return alloc(size);
+        }
+        if (owns(ptr)) {
+            void* next = alloc(size);
+            if (next) {
+                size_t const maxCopy = std::min(size, static_cast<size_t>((buffer.data() + buffer.size()) - static_cast<unsigned char*>(ptr)));
+                std::memcpy(next, ptr, maxCopy);
+            }
+            return next;
+        }
+        void* next = std::realloc(ptr, size);
+        if (next && next != ptr) {
+            auto it = std::find(fallbacks.begin(), fallbacks.end(), ptr);
+            if (it != fallbacks.end()) {
+                *it = next;
+            }
+        }
+        return next;
+    }
+
+    void reset() {
+        offset = 0;
+        if (!fallbacks.empty()) {
+            for (void* p : fallbacks) {
+                std::free(p);
+            }
+            fallbacks.clear();
+        }
+    }
+
+    TESSalloc makeTessAlloc() noexcept {
+        TESSalloc a{};
+        a.memalloc = [](void* userData, unsigned int size) -> void* {
+            return static_cast<ThreadLocalTessArena*>(userData)->alloc(size);
+        };
+        a.memrealloc = [](void* userData, void* ptr, unsigned int size) -> void* {
+            return static_cast<ThreadLocalTessArena*>(userData)->reallocPtr(ptr, size);
+        };
+        a.memfree = [](void* userData, void* ptr) {
+            static_cast<ThreadLocalTessArena*>(userData)->freePtr(ptr);
+        };
+        a.userData = this;
+        a.meshEdgeBucketSize = 64;
+        a.meshVertexBucketSize = 64;
+        a.meshFaceBucketSize = 64;
+        a.dictNodeBucketSize = 64;
+        a.regionBucketSize = 64;
+        a.extraVertices = 0;
+        return a;
+    }
+};
+
+ThreadLocalTessArena& threadTessArena() {
+    static thread_local ThreadLocalTessArena arena;
+    return arena;
+}
+
+bool isSimpleConvexPolygon(std::vector<Point> const& polyline, size_t& outCount) noexcept {
+    size_t n = polyline.size();
+    while (n > 1 && nearlySamePoint(polyline[0], polyline[n - 1])) {
+        --n;
+    }
+    if (n < 3) {
+        return false;
+    }
+    int crossSign = 0;
+    int prevDxSign = 0;
+    int firstDxSign = 0;
+    int dxSignChanges = 0;
+    int prevDySign = 0;
+    int firstDySign = 0;
+    int dySignChanges = 0;
+
+    for (size_t i = 0; i < n; ++i) {
+        Point const& a = polyline[i];
+        Point const& b = polyline[(i + 1) % n];
+        Point const& c = polyline[(i + 2) % n];
+        float const e1x = b.x - a.x;
+        float const e1y = b.y - a.y;
+        float const e2x = c.x - b.x;
+        float const e2y = c.y - b.y;
+        float const cross = e1x * e2y - e1y * e2x;
+        if (std::fabs(cross) > 1e-6f) {
+            int const s = cross > 0.f ? 1 : -1;
+            if (crossSign == 0) {
+                crossSign = s;
+            } else if (crossSign != s) {
+                return false;
+            }
+        }
+        int const dxS = e1x > 1e-6f ? 1 : (e1x < -1e-6f ? -1 : 0);
+        if (dxS != 0) {
+            if (firstDxSign == 0) {
+                firstDxSign = dxS;
+            } else if (prevDxSign != dxS) {
+                if (++dxSignChanges > 2) {
+                    return false;
+                }
+            }
+            prevDxSign = dxS;
+        }
+        int const dyS = e1y > 1e-6f ? 1 : (e1y < -1e-6f ? -1 : 0);
+        if (dyS != 0) {
+            if (firstDySign == 0) {
+                firstDySign = dyS;
+            } else if (prevDySign != dyS) {
+                if (++dySignChanges > 2) {
+                    return false;
+                }
+            }
+            prevDySign = dyS;
+        }
+    }
+    if (firstDxSign != 0 && prevDxSign != firstDxSign) {
+        ++dxSignChanges;
+    }
+    if (firstDySign != 0 && prevDySign != firstDySign) {
+        ++dySignChanges;
+    }
+    if (crossSign == 0 || dxSignChanges > 2 || dySignChanges > 2) {
+        return false;
+    }
+    outCount = n;
+    return true;
+}
+
+TessellatedPath emitConvexFan(std::vector<Point> const& polyline, size_t n,
+                              Color const& color, float vpW, float vpH) {
+    TessellatedPath result;
+    result.vertices.reserve((n - 2) * 3);
+    auto makeVert = [&](Point const& p) {
+        PathVertex v{};
+        v.x = p.x;
+        v.y = p.y;
+        v.color[0] = color.r;
+        v.color[1] = color.g;
+        v.color[2] = color.b;
+        v.color[3] = color.a;
+        v.viewport[0] = vpW;
+        v.viewport[1] = vpH;
+        return v;
+    };
+    PathVertex const v0 = makeVert(polyline[0]);
+    for (size_t i = 1; i + 1 < n; ++i) {
+        result.vertices.push_back(v0);
+        result.vertices.push_back(makeVert(polyline[i]));
+        result.vertices.push_back(makeVert(polyline[i + 1]));
+    }
+    return result;
 }
 
 CornerRadius clampedCornerRadii(float w, float h, CornerRadius r) {
@@ -307,26 +531,17 @@ TessellatedPath tessellateStrokeClosedRing(const std::vector<Point>& pts, float 
     const size_t n = pts.size();
     if (n < 3) return result;
 
-    std::vector<Point> expanded;
-    expanded.reserve(n * 2 + 2);
-
+    std::vector<Point> expanded(n * 2 + 1);
     for (size_t i = 0; i < n; i++) {
         const Point& pPrev = pts[(i + n - 1) % n];
         const Point& p = pts[i];
         const Point& pNext = pts[(i + 1) % n];
         float ox, oy, ix, iy;
         miterOffset(pPrev, p, pNext, hw, ox, oy, ix, iy);
-        expanded.push_back({ox, oy});
+        expanded[i] = {ox, oy};
+        expanded[n * 2 - 1 - i] = {ix, iy};
     }
-    for (int i = static_cast<int>(n) - 1; i >= 0; i--) {
-        const Point& pPrev = pts[(static_cast<size_t>(i) + n - 1) % n];
-        const Point& p = pts[static_cast<size_t>(i)];
-        const Point& pNext = pts[(static_cast<size_t>(i) + 1) % n];
-        float ox, oy, ix, iy;
-        miterOffset(pPrev, p, pNext, hw, ox, oy, ix, iy);
-        expanded.push_back({ix, iy});
-    }
-    expanded.push_back(expanded.front());
+    expanded[n * 2] = expanded[0];
 
     return PathFlattener::tessellateFill(expanded, color, vpW, vpH);
 }
@@ -580,11 +795,22 @@ std::vector<std::vector<Point>> PathFlattener::flattenSubpaths(const Path& path,
 
             case Path::CommandType::Circle: {
                 float cx = cv.data[0], cy = cv.data[1], r = cv.data[2];
-                int segments = std::max(16, static_cast<int>(r * 2));
-                for (int i = 0; i <= segments; i++) {
-                    float a = static_cast<float>(i) / static_cast<float>(segments) * kTwoPi;
-                    current.push_back({cx + std::cos(a) * r, cy + std::sin(a) * r});
+                int const segments = circleSegmentsForRadius(r);
+                current.reserve(current.size() + static_cast<size_t>(segments) + 1u);
+                float const dAngle = kTwoPi / static_cast<float>(segments);
+                float const stepCos = std::cos(dAngle);
+                float const stepSin = std::sin(dAngle);
+                float rx = r;
+                float ry = 0.f;
+                current.push_back({cx + r, cy});
+                for (int i = 1; i < segments; ++i) {
+                    float const nx = rx * stepCos - ry * stepSin;
+                    float const ny = rx * stepSin + ry * stepCos;
+                    rx = nx;
+                    ry = ny;
+                    current.push_back({cx + rx, cy + ry});
                 }
+                current.push_back({cx + r, cy});
                 curX = cx + r;
                 curY = cy;
                 break;
@@ -594,11 +820,22 @@ std::vector<std::vector<Point>> PathFlattener::flattenSubpaths(const Path& path,
                 float cx = cv.data[0], cy = cv.data[1];
                 float rx = cv.data[2], ry = cv.data[3];
                 float maxR = std::max(rx, ry);
-                int segments = std::max(16, static_cast<int>(maxR * 2));
-                for (int i = 0; i <= segments; i++) {
-                    float a = static_cast<float>(i) / static_cast<float>(segments) * kTwoPi;
-                    current.push_back({cx + std::cos(a) * rx, cy + std::sin(a) * ry});
+                int const segments = circleSegmentsForRadius(maxR);
+                current.reserve(current.size() + static_cast<size_t>(segments) + 1u);
+                float const dAngle = kTwoPi / static_cast<float>(segments);
+                float const stepCos = std::cos(dAngle);
+                float const stepSin = std::sin(dAngle);
+                float ux = 1.f;
+                float uy = 0.f;
+                current.push_back({cx + rx, cy});
+                for (int i = 1; i < segments; ++i) {
+                    float const nx = ux * stepCos - uy * stepSin;
+                    float const ny = ux * stepSin + uy * stepCos;
+                    ux = nx;
+                    uy = ny;
+                    current.push_back({cx + ux * rx, cy + uy * ry});
                 }
+                current.push_back({cx + rx, cy});
                 curX = cx + rx;
                 curY = cy;
                 break;
@@ -627,7 +864,7 @@ void PathFlattener::flattenCubic(std::vector<Point>& out, float x0, float y0, fl
     }
     float dx = x3 - x0, dy = y3 - y0;
     float d = std::abs((x1 - x3) * dy - (y1 - y3) * dx) + std::abs((x2 - x3) * dy - (y2 - y3) * dx);
-    if (d * d < tol * (dx * dx + dy * dy)) {
+    if (d * d < tol * tol * (dx * dx + dy * dy)) {
         out.push_back({x3, y3});
         return;
     }
@@ -649,7 +886,7 @@ void PathFlattener::flattenQuad(std::vector<Point>& out, float x0, float y0, flo
     }
     float dx = x1 - x0, dy = y1 - y0;
     float d = std::abs((cx - x1) * dy - (cy - y1) * dx);
-    if (d * d < tol * (dx * dx + dy * dy)) {
+    if (d * d < tol * tol * (dx * dx + dy * dy)) {
         out.push_back({x1, y1});
         return;
     }
@@ -665,20 +902,24 @@ TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline
     TessellatedPath result;
     if (polyline.size() < 3) return result;
 
-    TESStesselator* tess = tessNewTess(nullptr);
-    if (!tess) return result;
-
-    std::vector<float> coords;
-    coords.reserve(polyline.size() * 2);
-    for (const auto& p : polyline) {
-        coords.push_back(p.x);
-        coords.push_back(p.y);
+    size_t convexCount = 0;
+    if (isSimpleConvexPolygon(polyline, convexCount)) {
+        return emitConvexFan(polyline, convexCount, color, vpW, vpH);
     }
 
-    tessAddContour(tess, 2, coords.data(), sizeof(float) * 2, static_cast<int>(polyline.size()));
+    auto& arena = threadTessArena();
+    arena.reset();
+    TESSalloc alloc = arena.makeTessAlloc();
+    TESStesselator* tess = tessNewTess(&alloc);
+    if (!tess) {
+        arena.reset();
+        return result;
+    }
+
+    tessAddContour(tess, 2, polyline.data(), sizeof(Point), static_cast<int>(polyline.size()));
 
     if (!tessTesselate(tess, TESS_WINDING_NONZERO, TESS_POLYGONS, 3, 2, nullptr)) {
-        tessDeleteTess(tess);
+        arena.reset();
         return result;
     }
 
@@ -704,7 +945,7 @@ TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline
         }
     }
 
-    tessDeleteTess(tess);
+    arena.reset();
     return result;
 }
 
@@ -715,22 +956,29 @@ TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vec
     TessellatedPath result;
     if (contours.empty()) return result;
 
-    TESStesselator* tess = tessNewTess(nullptr);
-    if (!tess) return result;
+    if (contours.size() == 1) {
+        size_t convexCount = 0;
+        if (isSimpleConvexPolygon(contours[0], convexCount)) {
+            return emitConvexFan(contours[0], convexCount, color, vpW, vpH);
+        }
+    }
+
+    auto& arena = threadTessArena();
+    arena.reset();
+    TESSalloc alloc = arena.makeTessAlloc();
+    TESStesselator* tess = tessNewTess(&alloc);
+    if (!tess) {
+        arena.reset();
+        return result;
+    }
 
     for (const auto& polyline : contours) {
         if (polyline.size() < 3) continue;
-        std::vector<float> coords;
-        coords.reserve(polyline.size() * 2);
-        for (const auto& p : polyline) {
-            coords.push_back(p.x);
-            coords.push_back(p.y);
-        }
-        tessAddContour(tess, 2, coords.data(), sizeof(float) * 2, static_cast<int>(polyline.size()));
+        tessAddContour(tess, 2, polyline.data(), sizeof(Point), static_cast<int>(polyline.size()));
     }
 
     if (!tessTesselate(tess, tessWindingRule, TESS_POLYGONS, 3, 2, nullptr)) {
-        tessDeleteTess(tess);
+        arena.reset();
         return result;
     }
 
@@ -756,7 +1004,7 @@ TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vec
         }
     }
 
-    tessDeleteTess(tess);
+    arena.reset();
     return result;
 }
 
@@ -787,41 +1035,21 @@ TessellatedPath PathFlattener::tessellateStroke(const std::vector<Point>& polyli
     // Interior joints must use a miter between incoming and outgoing edges; using only the
     // outgoing normal at each vertex (previous implementation) made stroke width collapse on the
     // short leg of bends (e.g. a ✓ drawn as one 3-point chain).
-    std::vector<Point> expanded;
-    expanded.reserve(n * 2 + 2);
-
+    std::vector<Point> expanded(n * 2 + 1);
     for (size_t i = 0; i < n; ++i) {
-        if (i == 0) {
-            float nx, ny;
-            edgeNormalOpenPoly(pl, 0, nx, ny);
-            expanded.push_back({pl[0].x + nx * hw, pl[0].y + ny * hw});
-        } else if (i + 1 < n) {
-            float ox, oy, ix, iy;
-            miterOffset(pl[i - 1], pl[i], pl[i + 1], hw, ox, oy, ix, iy);
-            expanded.push_back({ox, oy});
-        } else {
+        if (i == 0 || i + 1 == n) {
             float nx, ny;
             edgeNormalOpenPoly(pl, i, nx, ny);
-            expanded.push_back({pl[i].x + nx * hw, pl[i].y + ny * hw});
-        }
-    }
-    for (int i = static_cast<int>(n) - 1; i >= 0; --i) {
-        size_t const si = static_cast<size_t>(i);
-        if (i == static_cast<int>(n) - 1) {
-            float nx, ny;
-            edgeNormalOpenPoly(pl, si, nx, ny);
-            expanded.push_back({pl[si].x - nx * hw, pl[si].y - ny * hw});
-        } else if (i > 0) {
-            float ox, oy, ix, iy;
-            miterOffset(pl[si - 1], pl[si], pl[si + 1], hw, ox, oy, ix, iy);
-            expanded.push_back({ix, iy});
+            expanded[i] = {pl[i].x + nx * hw, pl[i].y + ny * hw};
+            expanded[n * 2 - 1 - i] = {pl[i].x - nx * hw, pl[i].y - ny * hw};
         } else {
-            float nx, ny;
-            edgeNormalOpenPoly(pl, 0, nx, ny);
-            expanded.push_back({pl[0].x - nx * hw, pl[0].y - ny * hw});
+            float ox, oy, ix, iy;
+            miterOffset(pl[i - 1], pl[i], pl[i + 1], hw, ox, oy, ix, iy);
+            expanded[i] = {ox, oy};
+            expanded[n * 2 - 1 - i] = {ix, iy};
         }
     }
-    expanded.push_back(expanded.front());
+    expanded[n * 2] = expanded[0];
 
     return tessellateFill(expanded, color, vpW, vpH);
 }

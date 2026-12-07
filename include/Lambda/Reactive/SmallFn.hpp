@@ -103,17 +103,17 @@ public:
     if (!table_) {
       return;
     }
+    bool const isHeap = table_->heap;
     table_->destroy(ptr());
-    if (heap_) {
+    if (isHeap) {
       ::operator delete(storage_.heap, std::align_val_t{table_->align});
     }
     table_ = nullptr;
-    heap_ = false;
     storage_.heap = nullptr;
   }
 
   bool usesHeapStorage() const {
-    return heap_;
+    return table_ != nullptr && table_->heap;
   }
 
 private:
@@ -124,6 +124,7 @@ private:
     void (*move)(void*, void*) noexcept;
     std::size_t size;
     std::size_t align;
+    bool heap;
   };
 
   template <typename Fn>
@@ -153,6 +154,7 @@ private:
       },
       sizeof(Fn),
       alignof(Fn),
+      !fitsInline<Fn>,
     };
     return &table;
   }
@@ -161,16 +163,13 @@ private:
   void emplace(Arg&& arg) {
     table_ = tableFor<Fn>();
     if constexpr (fitsInline<Fn>) {
-      heap_ = false;
       new (storage_.inlineBytes) Fn(std::forward<Arg>(arg));
     } else {
-      heap_ = true;
       storage_.heap = ::operator new(sizeof(Fn), std::align_val_t{alignof(Fn)});
       try {
         new (storage_.heap) Fn(std::forward<Arg>(arg));
       } catch (...) {
         ::operator delete(storage_.heap, std::align_val_t{alignof(Fn)});
-        heap_ = false;
         table_ = nullptr;
         storage_.heap = nullptr;
         throw;
@@ -182,7 +181,7 @@ private:
     if (!other.table_) {
       return;
     }
-    if (other.heap_) {
+    if (other.table_->heap) {
       void* heap = ::operator new(other.table_->size,
                                   std::align_val_t{other.table_->align});
       try {
@@ -192,10 +191,8 @@ private:
         throw;
       }
       storage_.heap = heap;
-      heap_ = true;
     } else {
       other.table_->copy(other.ptr(), storage_.inlineBytes);
-      heap_ = false;
     }
     table_ = other.table_;
   }
@@ -205,11 +202,9 @@ private:
       return;
     }
     table_ = other.table_;
-    heap_ = other.heap_;
-    if (heap_) {
+    if (table_->heap) {
       storage_.heap = other.storage_.heap;
       other.storage_.heap = nullptr;
-      other.heap_ = false;
       other.table_ = nullptr;
     } else {
       other.table_->move(other.storage_.inlineBytes, storage_.inlineBytes);
@@ -218,7 +213,7 @@ private:
   }
 
   void* ptr() const {
-    return heap_ ? storage_.heap : const_cast<unsigned char*>(storage_.inlineBytes);
+    return table_->heap ? storage_.heap : const_cast<unsigned char*>(storage_.inlineBytes);
   }
 
   union Storage {
@@ -229,7 +224,6 @@ private:
   } storage_;
 
   VTable const* table_ = nullptr;
-  bool heap_ = false;
 };
 
 } // namespace lambdaui::Reactive

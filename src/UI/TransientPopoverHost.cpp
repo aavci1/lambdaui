@@ -78,10 +78,10 @@ struct TargetSnapshot {
   Reactive::SmallFn<void(std::string const&)> onTextInput;
   Reactive::SmallFn<void(MouseButton)> onTap;
   Reactive::SmallFn<void(MouseButton, Modifiers)> onTapWithModifiers;
-  Reactive::Signal<bool> hoverSignal;
-  Reactive::Signal<bool> pressSignal;
-  Reactive::Signal<bool> focusSignal;
-  Reactive::Signal<bool> keyboardFocusSignal;
+  Reactive::Signal<bool> hoverSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> pressSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> focusSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> keyboardFocusSignal = Reactive::Signal<bool>::empty();
 };
 
 struct HitTarget {
@@ -131,10 +131,6 @@ TargetSnapshot snapshot(HitTarget const& hit) {
   return snapshot(hit.node, hit.interaction);
 }
 
-bool sameTarget(TargetSnapshot const& lhs, TargetSnapshot const& rhs) {
-  return lhs.node == rhs.node && lhs.interaction == rhs.interaction;
-}
-
 bool sameTarget(TargetSnapshot const& lhs, HitTarget const& rhs) {
   return lhs.node == rhs.node && lhs.interaction == rhs.interaction;
 }
@@ -158,17 +154,6 @@ std::optional<Point> localPointForTarget(scenegraph::SceneGraph const& graph, Ta
     return std::nullopt;
   }
   return scenegraph::localPointForNode(graph.root(), point, target.node);
-}
-
-std::vector<TargetSnapshot> hoverChainForHit(HitTarget const& hit) {
-  std::vector<TargetSnapshot> chain;
-  for (scenegraph::SceneNode const* node = hit.node; node; node = node->parent()) {
-    if (scenegraph::Interaction const* interaction = node->interaction()) {
-      chain.push_back(snapshot(node, &interactionData(*interaction)));
-    }
-  }
-  std::reverse(chain.begin(), chain.end());
-  return chain;
 }
 
 void writeSignal(Reactive::Signal<bool> const& signal, bool active) {
@@ -217,13 +202,30 @@ void setFocus(InputState& input, std::optional<HitTarget> hit, bool notify = tru
   }
 }
 
+struct HoverRef {
+  scenegraph::SceneNode const* node = nullptr;
+  InteractionData const* interaction = nullptr;
+};
+
 void updateHover(InputState& input, scenegraph::SceneGraph const& graph, Point point) {
   std::optional<HitTarget> hit = hitGraph(graph, point);
-  std::vector<TargetSnapshot> nextChain = hit ? hoverChainForHit(*hit) : std::vector<TargetSnapshot>{};
-  if (input.hoverChain.size() == nextChain.size()) {
+  std::vector<HoverRef> nextRefs;
+  if (hit) {
+    for (scenegraph::SceneNode const* node = hit->node; node; node = node->parent()) {
+      if (scenegraph::Interaction const* interaction = node->interaction()) {
+        nextRefs.push_back(HoverRef{node, &interactionData(*interaction)});
+      }
+    }
+    std::reverse(nextRefs.begin(), nextRefs.end());
+  }
+  if (input.hoverChain.size() == nextRefs.size()) {
     bool same = true;
-    for (std::size_t i = 0; i < nextChain.size(); ++i) {
-      same = same && sameTarget(input.hoverChain[i], nextChain[i]);
+    for (std::size_t i = 0; i < nextRefs.size(); ++i) {
+      if (input.hoverChain[i].node != nextRefs[i].node ||
+          input.hoverChain[i].interaction != nextRefs[i].interaction) {
+        same = false;
+        break;
+      }
     }
     if (same) {
       return;
@@ -231,8 +233,9 @@ void updateHover(InputState& input, scenegraph::SceneGraph const& graph, Point p
   }
 
   std::size_t common = 0;
-  while (common < input.hoverChain.size() && common < nextChain.size() &&
-         sameTarget(input.hoverChain[common], nextChain[common])) {
+  while (common < input.hoverChain.size() && common < nextRefs.size() &&
+         input.hoverChain[common].node == nextRefs[common].node &&
+         input.hoverChain[common].interaction == nextRefs[common].interaction) {
     ++common;
   }
   for (std::size_t i = input.hoverChain.size(); i > common; --i) {
@@ -241,13 +244,15 @@ void updateHover(InputState& input, scenegraph::SceneGraph const& graph, Point p
       exit();
     }
   }
-  for (std::size_t i = common; i < nextChain.size(); ++i) {
-    setHoverActive(nextChain[i], true);
-    if (auto enter = nextChain[i].onPointerEnter) {
+  input.hoverChain.resize(common);
+  input.hoverChain.reserve(nextRefs.size());
+  for (std::size_t i = common; i < nextRefs.size(); ++i) {
+    input.hoverChain.push_back(snapshot(nextRefs[i].node, nextRefs[i].interaction));
+    setHoverActive(input.hoverChain.back(), true);
+    if (auto enter = input.hoverChain.back().onPointerEnter) {
       enter();
     }
   }
-  input.hoverChain = std::move(nextChain);
 }
 
 } // namespace

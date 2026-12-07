@@ -71,6 +71,7 @@ public:
   bool pressureHighForHeadroom(std::uint32_t percent = 75) const;
 
   GlyphAtlasEntry const* find(GlyphAtlasKey const& key) const;
+  GlyphAtlasEntry const* findAndTouch(GlyphAtlasKey const& key);
   GlyphAtlasEntry const& touch(GlyphAtlasKey const& key);
   std::uint64_t nextUseStamp();
   GlyphAtlasEntry const& insert(GlyphAtlasKey const& key,

@@ -132,6 +132,14 @@ bool SceneNode::isSubtreeDirty() const noexcept {
     return subtreeDirty_;
 }
 
+bool SceneNode::isSubtreeLayoutDirty() const noexcept {
+    return subtreeLayoutDirty_;
+}
+
+std::uint32_t SceneNode::layoutRevision() const noexcept {
+    return layoutRevision_;
+}
+
 LayoutFlow SceneNode::layoutFlow() const noexcept {
     return layoutFlow_;
 }
@@ -151,6 +159,9 @@ void SceneNode::setBounds(Rect bounds) {
     bounds_ = bounds;
     if (sizeChanged) {
         markDirty();
+        if (gRelayoutDepth == 0) {
+            markSubtreeLayoutDirty();
+        }
     } else if (positionChanged) {
         markSubtreeDirty();
     }
@@ -172,6 +183,9 @@ void SceneNode::setSize(Size size) {
     bounds_.width = size.width;
     bounds_.height = size.height;
     markDirty();
+    if (gRelayoutDepth == 0) {
+        markSubtreeLayoutDirty();
+    }
 }
 
 void SceneNode::setTransform(Mat3 const &transformValue) {
@@ -205,11 +219,15 @@ LayoutConstraints SceneNode::layoutConstraints() const noexcept {
 }
 
 void SceneNode::setRelayout(RelayoutFn relayout) {
+    bool const hadRelayout = static_cast<bool>(relayout_);
     if (!relayout) {
         relayout_.reset();
         return;
     }
     relayout_ = std::make_unique<RelayoutFn>(std::move(relayout));
+    if (hadRelayout) {
+        markSubtreeLayoutDirty();
+    }
 }
 
 bool SceneNode::relayoutStoredConstraints() {
@@ -220,6 +238,7 @@ bool SceneNode::relayoutStoredConstraints() {
 }
 
 void SceneNode::invalidateSubtreeLayout() noexcept {
+    markSubtreeLayoutDirty();
     markSubtreeDirty();
 }
 
@@ -229,7 +248,7 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
     }
     bool const effectiveStoreConstraints = storeConstraints && gTransientRelayoutDepth == 0;
     if (effectiveStoreConstraints && hasLayoutConstraints_ &&
-        sameLayoutConstraints(layoutConstraints_, constraints) && !isSubtreeDirty()) {
+        sameLayoutConstraints(layoutConstraints_, constraints) && !subtreeLayoutDirty_) {
         return true;
     }
     if (effectiveStoreConstraints) {
@@ -240,6 +259,9 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
         RelayoutDepthScope const depthScope;
         TransientRelayoutScope const transientScope{!storeConstraints};
         (*relayout_)(constraints);
+    }
+    if (effectiveStoreConstraints) {
+        subtreeLayoutDirty_ = false;
     }
     if (shouldDump && gRelayoutDepth == 0) {
         layoutDebugDumpAttached(storeConstraints ? "scene-node-relayout"
@@ -386,9 +408,19 @@ void SceneNode::markSubtreeDirty() noexcept {
     }
 }
 
+void SceneNode::markSubtreeLayoutDirty() noexcept {
+    for (SceneNode *node = this; node; node = node->parent_) {
+        ++node->layoutRevision_;
+        node->subtreeLayoutDirty_ = true;
+    }
+}
+
 void SceneNode::invalidateStructuralCaches() noexcept {
     for (SceneNode *node = this; node; node = node->parent_) {
         node->cachedSubtreeHasRasterCache_.reset();
+        node->structuralDirty_ = true;
+        ++node->layoutRevision_;
+        node->subtreeLayoutDirty_ = true;
     }
 }
 
@@ -412,8 +444,13 @@ bool detail::SceneNodeAccess::subtreeDirty(SceneNode const &node) noexcept {
     return node.subtreeDirty_;
 }
 
+bool detail::SceneNodeAccess::structuralDirty(SceneNode const &node) noexcept {
+    return node.structuralDirty_;
+}
+
 void detail::SceneNodeAccess::clearSubtreeDirty(SceneNode const &node) noexcept {
     node.subtreeDirty_ = false;
+    node.structuralDirty_ = false;
 }
 
 bool detail::SceneNodeAccess::preparedGroupCacheOnCooldown(SceneNode const &node) noexcept {

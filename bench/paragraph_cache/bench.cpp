@@ -30,9 +30,14 @@ using BenchTextSystem = lambdaui::FreeTypeTextSystem;
 
 std::string makeDocument() {
   std::string s;
-  s.reserve(static_cast<std::size_t>(kParas) * (kCharsPerPara + 1));
+  s.reserve(static_cast<std::size_t>(kParas) * (kCharsPerPara + 16));
   for (int i = 0; i < kParas; ++i) {
-    s.append(static_cast<std::size_t>(kCharsPerPara), static_cast<char>('a' + (i % 26)));
+    std::string const prefix = std::to_string(i) + ": ";
+    s.append(prefix);
+    std::size_t const rem = prefix.size() < static_cast<std::size_t>(kCharsPerPara)
+                                ? (static_cast<std::size_t>(kCharsPerPara) - prefix.size())
+                                : 1u;
+    s.append(rem, static_cast<char>('a' + (i % 26)));
     s.push_back('\n');
   }
   return s;

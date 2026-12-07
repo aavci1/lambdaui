@@ -409,24 +409,6 @@ void setEncoderScissorForOp(id<MTLRenderCommandEncoder> enc, T const& op, MTLSci
   }
 }
 
-inline void setEncoderRoundedClipBuffer(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> clipBuffer,
-                                        MetalRoundedClipStack* clipDst, std::uint32_t* clipIndex,
-                                        MetalRoundedClipStack const& roundedClip) {
-  clipDst[*clipIndex] = roundedClip;
-  NSUInteger const offset = static_cast<NSUInteger>(*clipIndex) * sizeof(MetalRoundedClipStack);
-  [enc setFragmentBuffer:clipBuffer offset:offset atIndex:0];
-  ++(*clipIndex);
-}
-
-inline void setEncoderDrawUniformBuffer(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> uniformBuffer,
-                                        MetalDrawUniforms* uniformDst, std::uint32_t* uniformIndex,
-                                        MetalDrawUniforms const& uniforms, NSUInteger bufferIndex) {
-  uniformDst[*uniformIndex] = uniforms;
-  NSUInteger const offset = static_cast<NSUInteger>(*uniformIndex) * sizeof(MetalDrawUniforms);
-  [enc setVertexBuffer:uniformBuffer offset:offset atIndex:bufferIndex];
-  ++(*uniformIndex);
-}
-
 class ScopedCanvasPresentTimer {
 public:
   ScopedCanvasPresentTimer()
@@ -478,8 +460,7 @@ public:
     glyphAtlas_ = std::make_unique<GlyphAtlas>(metal_.device(), textSystem_, metal_.queue());
     glyphAtlas_->setBeforeGrowCallback([this]() {
       MetalFrameRecorder const& recorder = activeRecorder();
-      return recorder.glyphVerts.empty() && recorder.glyphVertexSources.empty() &&
-             recorder.glyphVertexCount == 0;
+      return recorder.glyphVertexSources.empty() && recorder.glyphVertexCount == 0;
     });
     frameSem_ = dispatch_semaphore_create(static_cast<int>(kFramesInFlight));
     frameSampleCount_ = chooseLiveFrameSampleCount(metal_.device());
@@ -497,8 +478,7 @@ public:
     glyphAtlas_ = std::make_unique<GlyphAtlas>(metal_.device(), textSystem_, metal_.queue());
     glyphAtlas_->setBeforeGrowCallback([this]() {
       MetalFrameRecorder const& recorder = activeRecorder();
-      return recorder.glyphVerts.empty() && recorder.glyphVertexSources.empty() &&
-             recorder.glyphVertexCount == 0;
+      return recorder.glyphVertexSources.empty() && recorder.glyphVertexCount == 0;
     });
     frameSem_ = dispatch_semaphore_create(static_cast<int>(kFramesInFlight));
     frameSampleCount_ = 1;
@@ -546,16 +526,6 @@ public:
     drawable_ = nil;
     cmdBuf_ = nil;
     inFrame_ = true;
-    if (!targetMode_ && frameDrawableW_ >= 1.f && frameDrawableH_ >= 1.f &&
-        !acquireDrawableForFrame()) {
-      dispatch_semaphore_signal(frameSem_);
-      inFrame_ = false;
-      syncPresent_ = false;
-      if (requestRedraw_) {
-        requestRedraw_();
-      }
-      return;
-    }
     const CGSize ds = frameDrawableSize_;
     CGFloat cs = 1.0;
     if (!targetMode_) {
@@ -579,6 +549,7 @@ public:
   void setSyncPresent(bool sync) noexcept { syncPresent_ = sync; }
 
   void present() override {
+    @autoreleasepool {
     if (!inFrame_) {
       syncPresent_ = false;
       return;
@@ -625,8 +596,24 @@ public:
 
     metal_.uploadPathVertices(frame_.pathVerts);
     metal_.uploadGlyphVertices(frame_);
-    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()),
-                                   static_cast<std::uint32_t>(frame_.opOrder.size()));
+    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u,
+                                   static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u);
+
+    if (captureNextFrame_ && metal_.layer().framebufferOnly) {
+      metal_.layer().framebufferOnly = NO;
+    }
+    if (!acquireDrawableForFrame()) {
+      dispatch_semaphore_signal(frameSem_);
+      cmdBuf_ = nil;
+      drawable_ = nil;
+      inFrame_ = false;
+      syncPresent_ = false;
+      frame_.clear();
+      if (requestRedraw_) {
+        requestRedraw_();
+      }
+      return;
+    }
 
     cmdBuf_ = [metal_.queue() commandBuffer];
     if (!drawable_ || !cmdBuf_) {
@@ -645,7 +632,9 @@ public:
 
     id<MTLTexture> renderTargetTexture = drawable_.texture;
     std::uint32_t renderSampleCount = 1;
-    if (frameSampleCount_ > 1) {
+    // Only use 4x MSAA on frames containing triangulated paths; rects/lines/images/glyphs are
+    // already analytically antialiased in the fragment shader.
+    if (frameSampleCount_ > 1 && !frame_.pathOps.empty()) {
       if (id<MTLTexture> msaaTexture = ensureLiveFrameMsaaTexture(drawable_.texture)) {
         renderTargetTexture = msaaTexture;
         renderSampleCount = frameSampleCount_;
@@ -693,20 +682,20 @@ public:
         [blit endEncoding];
       }
       captureNextFrame_ = false;
+      metal_.layer().framebufferOnly = YES;
     }
 
+    dispatch_semaphore_t sem = frameSem_;
+    [cmdBuf_ addCompletedHandler:^(id<MTLCommandBuffer> /*cb*/) {
+      dispatch_semaphore_signal(sem);
+    }];
     if (syncPresent_) {
       lastSubmittedCmdBuf_ = cmdBuf_;
       [cmdBuf_ commit];
       [cmdBuf_ waitUntilScheduled];
       [drawable_ present];
-      dispatch_semaphore_signal(frameSem_);
       syncPresent_ = false;
     } else {
-      dispatch_semaphore_t sem = frameSem_;
-      [cmdBuf_ addCompletedHandler:^(id<MTLCommandBuffer> /*cb*/) {
-        dispatch_semaphore_signal(sem);
-      }];
       [cmdBuf_ presentDrawable:drawable_];
       lastSubmittedCmdBuf_ = cmdBuf_;
       [cmdBuf_ commit];
@@ -718,6 +707,7 @@ public:
     cmdBuf_ = nil;
     drawable_ = nil;
     inFrame_ = false;
+    }
   }
 
   void save() override { pushState(); }
@@ -827,12 +817,21 @@ public:
   }
 
   bool quickReject(Rect rect) const override {
-    if (!currentState().clip.has_value()) {
+    if (captureRecorder_) {
       return false;
     }
-    // `rect` and `st.clip` are both in the current local coordinate system (same as drawRect).
-    // Do not compare transformed bounds to an axis-aligned clip in local space.
-    return !intersects(rect, *currentState().clip);
+    if (currentState().clip.has_value()) {
+      return !intersects(rect, *currentState().clip);
+    }
+    Rect const vp = viewportLogicalRect();
+    if (vp.width <= 0.f || vp.height <= 0.f) {
+      return false;
+    }
+    Mat3 const& M = currentState().transform;
+    Rect const world = M.isTranslationOnly()
+                           ? Rect::sharp(rect.x + M.m[6], rect.y + M.m[7], rect.width, rect.height)
+                           : boundsOfTransformedRect(rect, M);
+    return !intersects(world, vp);
   }
 
   void setOpacity(float o) override { currentState().opacity = std::clamp(o, 0.f, 1.f); }
@@ -1165,93 +1164,98 @@ public:
               image.premultipliedAlpha());
   }
 
-  void preflightTextGlyphs(TextLayout const& layout) {
-    for (auto const& placed : layout.runs) {
-      TextRun const& text = placed.run;
-      if (text.glyphIds.empty()) {
-        continue;
-      }
-      float const physicalFontSize = text.fontSize * dpiScaleX_;
-      std::size_t const glyphCount = std::min(text.glyphIds.size(), text.positions.size());
-      for (std::size_t i = 0; i < glyphCount; ++i) {
-        GlyphKey key{};
-        key.fontId = text.fontId;
-        key.glyphId = text.glyphIds[i];
-        unsigned const q = static_cast<unsigned>(physicalFontSize * 4.f);
-        key.size = static_cast<std::uint16_t>(std::min(65535u, q));
-        (void)glyphAtlas_->getOrUpload(key);
-      }
-    }
-  }
-
   void drawTextLayout(TextLayout const& layout, Point origin) override {
     if (!inFrame_) {
       return;
     }
-    preflightTextGlyphs(layout);
     MetalFrameRecorder& recorder = activeRecorder();
 
     Mat3 const& M = currentState().transform;
     BlendMode const blend = currentState().blendMode;
     float const op = effectiveOpacity();
 
-    float const aw = static_cast<float>(glyphAtlas_->atlasPixelWidth());
-    float const ah = static_cast<float>(glyphAtlas_->atlasPixelHeight());
-    if (aw < 1.f || ah < 1.f) {
-      return;
+    std::size_t totalGlyphs = 0;
+    for (auto const& placed : layout.runs) {
+      totalGlyphs += std::min(placed.run.glyphIds.size(), placed.run.positions.size());
     }
-    float const invAw = 1.f / aw;
-    float const invAh = 1.f / ah;
-    float const invDpiX = 1.f / dpiScaleX_;
-    float const invDpiY = 1.f / dpiScaleY_;
     std::uint32_t const glyphStart = recorder.glyphVertexCount;
     std::uint32_t const ownedGlyphStart = static_cast<std::uint32_t>(recorder.glyphVerts.size());
     std::size_t const glyphVertsCapacity = recorder.glyphVerts.capacity();
-    for (auto const& placed : layout.runs) {
-      TextRun const& text = placed.run;
-      float const baselineY = origin.y + placed.origin.y;
-      float const x = origin.x + placed.origin.x;
+    if (totalGlyphs > 0 && recorder.glyphVerts.size() + totalGlyphs * 6 > recorder.glyphVerts.capacity()) {
+      recorder.glyphVerts.reserve(std::max(recorder.glyphVerts.capacity() * 2,
+                                           recorder.glyphVerts.size() + totalGlyphs * 6));
+    }
 
-      if (text.backgroundColor.has_value() && text.width > 0.f) {
-        drawRect(Rect{x, baselineY - text.ascent, text.width, text.ascent + text.descent}, CornerRadius{}, FillStyle::solid(*text.backgroundColor), StrokeStyle::none(), ShadowStyle::none());
+    bool emittedBackgrounds = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      std::uint64_t const startGen = glyphAtlas_->generation();
+      float const aw = static_cast<float>(glyphAtlas_->atlasPixelWidth());
+      float const ah = static_cast<float>(glyphAtlas_->atlasPixelHeight());
+      if (aw < 1.f || ah < 1.f) {
+        return;
       }
+      float const invAw = 1.f / aw;
+      float const invAh = 1.f / ah;
+      float const invDpiX = 1.f / dpiScaleX_;
+      float const invDpiY = 1.f / dpiScaleY_;
+      recorder.glyphVerts.resize(ownedGlyphStart);
 
-      if (text.glyphIds.empty()) {
-        continue;
-      }
+      bool atlasGrew = false;
+      for (auto const& placed : layout.runs) {
+        TextRun const& text = placed.run;
+        float const baselineY = origin.y + placed.origin.y;
+        float const x = origin.x + placed.origin.x;
 
-      float const effectiveAlpha = text.color.a * op;
-      vector_float4 const premul = simd_make_float4(text.color.r * effectiveAlpha,
-                                                    text.color.g * effectiveAlpha,
-                                                    text.color.b * effectiveAlpha,
-                                                    effectiveAlpha);
+        if (!emittedBackgrounds && text.backgroundColor.has_value() && text.width > 0.f) {
+          drawRect(Rect{x, baselineY - text.ascent, text.width, text.ascent + text.descent}, CornerRadius{},
+                   FillStyle::solid(*text.backgroundColor), StrokeStyle::none(), ShadowStyle::none());
+        }
 
-      float const physicalFontSize = text.fontSize * dpiScaleX_;
-
-      std::size_t const glyphCount = std::min(text.glyphIds.size(), text.positions.size());
-      for (std::size_t i = 0; i < glyphCount; ++i) {
-        GlyphKey key{};
-        key.fontId = text.fontId;
-        key.glyphId = text.glyphIds[i];
-        unsigned const q = static_cast<unsigned>(physicalFontSize * 4.f);
-        key.size = static_cast<std::uint16_t>(std::min(65535u, q));
-
-        AtlasEntry const& entry = glyphAtlas_->getOrUpload(key);
-        if (entry.width == 0 || entry.height == 0) {
+        if (text.glyphIds.empty()) {
           continue;
         }
 
-        float const u0 = static_cast<float>(entry.u) * invAw;
-        float const u1 = static_cast<float>(entry.u + entry.width) * invAw;
-        float const vLo = static_cast<float>(entry.v) * invAh;
-        float const vHi = static_cast<float>(entry.v + entry.height) * invAh;
+        float const effectiveAlpha = text.color.a * op;
+        vector_float4 const premul = simd_make_float4(text.color.r * effectiveAlpha,
+                                                      text.color.g * effectiveAlpha,
+                                                      text.color.b * effectiveAlpha,
+                                                      effectiveAlpha);
 
-        Point const ink = {x + text.positions[i].x, baselineY + text.positions[i].y};
-        Point const tl = {ink.x - entry.bearing.x * invDpiX, ink.y - entry.bearing.y * invDpiY};
-        float const gw = static_cast<float>(entry.width) * invDpiX;
-        float const gh = static_cast<float>(entry.height) * invDpiY;
+        float const physicalFontSize = text.fontSize * dpiScaleX_;
+        unsigned const q = static_cast<unsigned>(physicalFontSize * 4.f);
+        std::uint16_t const sizeKey = static_cast<std::uint16_t>(std::min(65535u, q));
 
-        appendGlyphQuad(recorder.glyphVerts, M, dpiScaleX_, dpiScaleY_, tl, gw, gh, u0, vLo, u1, vHi, premul);
+        std::size_t const glyphCount = std::min(text.glyphIds.size(), text.positions.size());
+        for (std::size_t i = 0; i < glyphCount; ++i) {
+          GlyphKey key{};
+          key.fontId = text.fontId;
+          key.glyphId = text.glyphIds[i];
+          key.size = sizeKey;
+
+          AtlasEntry const& entry = glyphAtlas_->getOrUpload(key);
+          if (glyphAtlas_->generation() != startGen) {
+            atlasGrew = true;
+          }
+          if (atlasGrew || entry.width == 0 || entry.height == 0) {
+            continue;
+          }
+
+          float const u0 = static_cast<float>(entry.u) * invAw;
+          float const u1 = static_cast<float>(entry.u + entry.width) * invAw;
+          float const vLo = static_cast<float>(entry.v) * invAh;
+          float const vHi = static_cast<float>(entry.v + entry.height) * invAh;
+
+          Point const ink = {x + text.positions[i].x, baselineY + text.positions[i].y};
+          Point const tl = {ink.x - entry.bearing.x * invDpiX, ink.y - entry.bearing.y * invDpiY};
+          float const gw = static_cast<float>(entry.width) * invDpiX;
+          float const gh = static_cast<float>(entry.height) * invDpiY;
+
+          appendGlyphQuad(recorder.glyphVerts, M, dpiScaleX_, dpiScaleY_, tl, gw, gh, u0, vLo, u1, vHi, premul);
+        }
+      }
+      emittedBackgrounds = true;
+      if (!atlasGrew) {
+        break;
       }
     }
     recordVectorCapacityIncrease(glyphVertsCapacity, recorder.glyphVerts);
@@ -1476,7 +1480,13 @@ private:
                                                        mipmapped:NO];
     desc.textureType = MTLTextureType2DMultisample;
     desc.sampleCount = frameSampleCount_;
-    desc.storageMode = MTLStorageModePrivate;
+    if (@available(macOS 11.0, *)) {
+      desc.storageMode = [metal_.device() supportsFamily:MTLGPUFamilyApple1]
+                             ? MTLStorageModeMemoryless
+                             : MTLStorageModePrivate;
+    } else {
+      desc.storageMode = MTLStorageModePrivate;
+    }
     desc.usage = MTLTextureUsageRenderTarget;
     liveFrameMsaaTexture_ = [metal_.device() newTextureWithDescriptor:desc];
     return liveFrameMsaaTexture_;
@@ -1692,8 +1702,8 @@ private:
     metal_.uploadImageOps(recorder.imageOps);
     metal_.uploadPathVertices(recorder.pathVerts);
     metal_.uploadGlyphVertices(recorder);
-    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(recorder.opOrder.size()),
-                                   static_cast<std::uint32_t>(recorder.opOrder.size()));
+    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(recorder.opOrder.size()) + 1u,
+                                   static_cast<std::uint32_t>(recorder.opOrder.size()) + 1u);
   }
 
   void encodeRecorderOps(MetalFrameRecorder& recorder, id<MTLRenderCommandEncoder> enc,
@@ -1716,6 +1726,99 @@ private:
     auto* clipDst = clipBuf ? static_cast<MetalRoundedClipStack*>([clipBuf contents]) : nullptr;
     std::uint32_t uniformIndex = encodeState ? encodeState->uniformIndex : 0;
     std::uint32_t clipIndex = encodeState ? encodeState->clipIndex : 0;
+
+    // Reserve slot 0 for the common empty rounded-clip stack (~95% of draws).
+    std::uint32_t emptyClipSlot = 0;
+    if (clipDst && clipIndex == 0) {
+      clipDst[0] = MetalRoundedClipStack{};
+      clipIndex = 1;
+    }
+
+    // Track last bound Metal encoder state to suppress redundant driver calls & PSO map lookups.
+    id<MTLRenderPipelineState> lastPSO = nil;
+    bool quadBound = false;
+    id<MTLTexture> lastFragTex = nil;
+    id<MTLSamplerState> lastFragSampler = nil;
+    bool haveClipBound = false;
+    bool lastClipEmpty = false;
+    MetalRoundedClipStack lastClipStack{};
+    bool haveUniformAt1 = false;
+    MetalDrawUniforms lastUniform1{};
+    bool haveUniformAt2 = false;
+    MetalDrawUniforms lastUniform2{};
+
+    auto bindPSO = [&](id<MTLRenderPipelineState> pso) {
+      if (pso != lastPSO) {
+        [enc setRenderPipelineState:pso];
+        lastPSO = pso;
+      }
+    };
+    auto bindQuad = [&]() {
+      if (!quadBound) {
+        [enc setVertexBuffer:metal_.quadBuffer() offset:0 atIndex:0];
+        quadBound = true;
+      }
+    };
+    auto bindFragTex = [&](id<MTLTexture> tex) {
+      if (tex != lastFragTex) {
+        [enc setFragmentTexture:tex atIndex:0];
+        lastFragTex = tex;
+      }
+    };
+    auto bindFragSampler = [&](id<MTLSamplerState> smpl) {
+      if (smpl != lastFragSampler) {
+        [enc setFragmentSamplerState:smpl atIndex:0];
+        lastFragSampler = smpl;
+      }
+    };
+    auto bindRoundedClip = [&](MetalRoundedClipStack const& clip) {
+      bool const isEmpty = clip.header.x <= 0.f;
+      if (isEmpty) {
+        if (haveClipBound && lastClipEmpty) {
+          return;
+        }
+        NSUInteger const off = static_cast<NSUInteger>(emptyClipSlot) * sizeof(MetalRoundedClipStack);
+        [enc setFragmentBuffer:clipBuf offset:off atIndex:0];
+        haveClipBound = true;
+        lastClipEmpty = true;
+        return;
+      }
+      if (haveClipBound && !lastClipEmpty &&
+          sameBatchPayloadBytes(&lastClipStack, &clip, sizeof(MetalRoundedClipStack))) {
+        return;
+      }
+      clipDst[clipIndex] = clip;
+      NSUInteger const off = static_cast<NSUInteger>(clipIndex) * sizeof(MetalRoundedClipStack);
+      [enc setFragmentBuffer:clipBuf offset:off atIndex:0];
+      ++clipIndex;
+      haveClipBound = true;
+      lastClipEmpty = false;
+      lastClipStack = clip;
+    };
+    auto bindUniform = [&](MetalDrawUniforms const& u, NSUInteger bufferIndex) {
+      if (bufferIndex == 1 && haveUniformAt1 &&
+          lastUniform1.viewport.x == u.viewport.x && lastUniform1.viewport.y == u.viewport.y &&
+          lastUniform1.translation.x == u.translation.x && lastUniform1.translation.y == u.translation.y) {
+        return;
+      }
+      if (bufferIndex == 2 && haveUniformAt2 &&
+          lastUniform2.viewport.x == u.viewport.x && lastUniform2.viewport.y == u.viewport.y &&
+          lastUniform2.translation.x == u.translation.x && lastUniform2.translation.y == u.translation.y) {
+        return;
+      }
+      uniformDst[uniformIndex] = u;
+      NSUInteger const off = static_cast<NSUInteger>(uniformIndex) * sizeof(MetalDrawUniforms);
+      [enc setVertexBuffer:uniformBuf offset:off atIndex:bufferIndex];
+      ++uniformIndex;
+      if (bufferIndex == 1) {
+        haveUniformAt1 = true;
+        lastUniform1 = u;
+      } else if (bufferIndex == 2) {
+        haveUniformAt2 = true;
+        lastUniform2 = u;
+      }
+    };
+
     std::size_t const opCount = std::min(orderEnd, recorder.opOrder.size());
     std::size_t i = std::min(orderStart, opCount);
     while (i < opCount) {
@@ -1746,30 +1849,22 @@ private:
         std::size_t const runLen = j - i;
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
         MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
-        setEncoderRoundedClipBuffer(enc, clipBuf, clipDst, &clipIndex, op.roundedClip);
+        bindRoundedClip(op.roundedClip);
         id<MTLBuffer> instanceBuf =
             op.externalInstanceBuffer ? (__bridge id<MTLBuffer>)op.externalInstanceBuffer
                                       : metal_.instanceArenaBuffer();
         std::uint32_t const instanceIndex =
             op.externalInstanceBuffer ? op.externalInstanceIndex : op.arenaInstanceIndex;
-        setEncoderDrawUniformBuffer(enc, uniformBuf, uniformDst, &uniformIndex, uniforms, 2);
-        if (!op.isLine) {
-          [enc setRenderPipelineState:metal_.rectPSO(op.blendMode, renderSampleCount)];
-          [enc setVertexBuffer:metal_.quadBuffer() offset:0 atIndex:0];
-          const NSUInteger off = static_cast<NSUInteger>(instanceIndex) * sizeof(MetalRectInstance);
-          [enc setVertexBuffer:instanceBuf offset:off atIndex:1];
-          [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:kQuadStripCount
-                  instanceCount:static_cast<NSUInteger>(runLen)];
-          debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Rect);
-        } else {
-          [enc setRenderPipelineState:metal_.linePSO(op.blendMode, renderSampleCount)];
-          [enc setVertexBuffer:metal_.quadBuffer() offset:0 atIndex:0];
-          const NSUInteger off = static_cast<NSUInteger>(instanceIndex) * sizeof(MetalRectInstance);
-          [enc setVertexBuffer:instanceBuf offset:off atIndex:1];
-          [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:kQuadStripCount
-                  instanceCount:static_cast<NSUInteger>(runLen)];
-          debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Rect);
-        }
+        bindUniform(uniforms, 2);
+        bindPSO(!op.isLine ? metal_.rectPSO(op.blendMode, renderSampleCount)
+                           : metal_.linePSO(op.blendMode, renderSampleCount));
+        bindQuad();
+        const NSUInteger off = static_cast<NSUInteger>(instanceIndex) * sizeof(MetalRectInstance);
+        [enc setVertexBuffer:instanceBuf offset:off atIndex:1];
+        haveUniformAt1 = false;
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:kQuadStripCount
+                instanceCount:static_cast<NSUInteger>(runLen)];
+        debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Rect);
         i = j;
         continue;
       }
@@ -1794,16 +1889,17 @@ private:
           ++j;
         }
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
-        setEncoderRoundedClipBuffer(enc, clipBuf, clipDst, &clipIndex, op.roundedClip);
-        [enc setRenderPipelineState:metal_.glyphPSO(op.blendMode, renderSampleCount)];
+        bindRoundedClip(op.roundedClip);
+        bindPSO(metal_.glyphPSO(op.blendMode, renderSampleCount));
         id<MTLBuffer> gbuf =
             op.externalVertexBuffer ? (__bridge id<MTLBuffer>)op.externalVertexBuffer : metal_.glyphVertexArenaBuffer();
         const NSUInteger goff = static_cast<NSUInteger>(runStart) * sizeof(MetalGlyphVertex);
         [enc setVertexBuffer:gbuf offset:goff atIndex:0];
+        quadBound = false;
         MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
-        setEncoderDrawUniformBuffer(enc, uniformBuf, uniformDst, &uniformIndex, uniforms, 1);
-        [enc setFragmentTexture:glyphAtlas_->texture() atIndex:0];
-        [enc setFragmentSamplerState:metal_.linearSampler() atIndex:0];
+        bindUniform(uniforms, 1);
+        bindFragTex(glyphAtlas_->texture());
+        bindFragSampler(metal_.linearSampler());
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:static_cast<NSUInteger>(runVerts)];
         debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Glyph);
         i = j;
@@ -1812,14 +1908,37 @@ private:
 
       if (ref.kind == MetalOpRef::Image) {
         MetalImageOp const& op = recorder.imageOps[ref.index];
-        setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
         if (!op.texture) {
           ++i;
           continue;
         }
-        setEncoderRoundedClipBuffer(enc, clipBuf, clipDst, &clipIndex, op.roundedClip);
-        [enc setRenderPipelineState:metal_.imagePSO(op.blendMode, renderSampleCount)];
-        [enc setVertexBuffer:metal_.quadBuffer() offset:0 atIndex:0];
+        std::size_t j = i + 1;
+        while (j < opCount) {
+          MetalOpRef const nextRef = recorder.opOrder[j];
+          if (nextRef.kind != MetalOpRef::Image) {
+            break;
+          }
+          MetalImageOp const& o2 = recorder.imageOps[nextRef.index];
+          MetalOpRef const prevRef = recorder.opOrder[j - 1];
+          MetalImageOp const& prev = recorder.imageOps[prevRef.index];
+          std::uint32_t const prevInstanceIndex =
+              prev.externalInstanceBuffer ? prev.externalInstanceIndex : prev.arenaInstanceIndex;
+          std::uint32_t const nextInstanceIndex =
+              o2.externalInstanceBuffer ? o2.externalInstanceIndex : o2.arenaInstanceIndex;
+          if (o2.texture != op.texture || o2.repeatSampler != op.repeatSampler ||
+              o2.externalInstanceBuffer != op.externalInstanceBuffer ||
+              o2.blendMode != op.blendMode || !sameScissorForBatch(op, o2) ||
+              !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
+              nextInstanceIndex != prevInstanceIndex + 1) {
+            break;
+          }
+          ++j;
+        }
+        std::size_t const runLen = j - i;
+        setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
+        bindRoundedClip(op.roundedClip);
+        bindPSO(metal_.imagePSO(op.blendMode, renderSampleCount));
+        bindQuad();
         id<MTLBuffer> imageInstanceBuf =
             op.externalInstanceBuffer ? (__bridge id<MTLBuffer>)op.externalInstanceBuffer
                                       : metal_.imageInstanceArenaBuffer();
@@ -1827,34 +1946,54 @@ private:
             op.externalInstanceBuffer ? op.externalInstanceIndex : op.arenaInstanceIndex;
         const NSUInteger off = static_cast<NSUInteger>(imageInstanceIndex) * sizeof(MetalImageInstance);
         [enc setVertexBuffer:imageInstanceBuf offset:off atIndex:1];
+        haveUniformAt1 = false;
         MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
-        setEncoderDrawUniformBuffer(enc, uniformBuf, uniformDst, &uniformIndex, uniforms, 2);
-        [enc setFragmentTexture:(__bridge id<MTLTexture>)op.texture atIndex:0];
-        [enc setFragmentSamplerState:op.repeatSampler ? metal_.repeatSampler() : metal_.linearSampler() atIndex:0];
+        bindUniform(uniforms, 2);
+        bindFragTex((__bridge id<MTLTexture>)op.texture);
+        bindFragSampler(op.repeatSampler ? metal_.repeatSampler() : metal_.linearSampler());
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:kQuadStripCount
-                instanceCount:1];
+                instanceCount:static_cast<NSUInteger>(runLen)];
         debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Image);
-        ++i;
+        i = j;
         continue;
       }
       if (ref.kind == MetalOpRef::Path) {
         MetalPathOp const& op = recorder.pathOps[ref.index];
-        setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
         if (op.pathCount == 0) {
           ++i;
           continue;
         }
-        setEncoderRoundedClipBuffer(enc, clipBuf, clipDst, &clipIndex, op.roundedClip);
-        [enc setRenderPipelineState:metal_.pathPSO(op.blendMode, renderSampleCount)];
-        const NSUInteger off = static_cast<NSUInteger>(op.pathStart) * sizeof(PathVertex);
+        std::size_t j = i + 1;
+        std::uint32_t runStart = op.pathStart;
+        std::uint32_t runVerts = op.pathCount;
+        while (j < opCount) {
+          MetalOpRef const nextRef = recorder.opOrder[j];
+          if (nextRef.kind != MetalOpRef::Path) {
+            break;
+          }
+          MetalPathOp const& o2 = recorder.pathOps[nextRef.index];
+          if (o2.pathCount == 0 || o2.externalVertexBuffer != op.externalVertexBuffer ||
+              o2.blendMode != op.blendMode || !sameScissorForBatch(op, o2) ||
+              !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
+              o2.pathStart != runStart + runVerts) {
+            break;
+          }
+          runVerts += o2.pathCount;
+          ++j;
+        }
+        setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
+        bindRoundedClip(op.roundedClip);
+        bindPSO(metal_.pathPSO(op.blendMode, renderSampleCount));
+        const NSUInteger off = static_cast<NSUInteger>(runStart) * sizeof(PathVertex);
         id<MTLBuffer> effectivePathBuf =
             op.externalVertexBuffer ? (__bridge id<MTLBuffer>)op.externalVertexBuffer : pathBuf;
         [enc setVertexBuffer:effectivePathBuf offset:off atIndex:0];
+        quadBound = false;
         MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
-        setEncoderDrawUniformBuffer(enc, uniformBuf, uniformDst, &uniformIndex, uniforms, 1);
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:static_cast<NSUInteger>(op.pathCount)];
+        bindUniform(uniforms, 1);
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:static_cast<NSUInteger>(runVerts)];
         debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Path);
-        ++i;
+        i = j;
         continue;
       }
       assert(false && "unsupported Metal op ref kind");
@@ -1983,6 +2122,7 @@ public:
 
   std::shared_ptr<Image> rasterizeWithRenderTarget(Size logicalSize, RasterizeDrawCallback const& draw,
                                                    float dpiScale) {
+    @autoreleasepool {
     if (logicalSize.width <= 0.f || logicalSize.height <= 0.f || dpiScale <= 0.f) {
       return nullptr;
     }
@@ -2003,21 +2143,141 @@ public:
     if (!texture) {
       return nullptr;
     }
-    MetalRenderTargetSpec spec{
-        .texture = (__bridge void*)texture,
-        .width = static_cast<std::uint32_t>(pixelW),
-        .height = static_cast<std::uint32_t>(pixelH),
+
+    // Reuse this canvas's existing MetalDeviceResources (MTLCommandQueue, PSO caches, samplers,
+    // quad buffer, frame arenas) and GlyphAtlas instead of allocating a throwaway MetalCanvas.
+    struct SavedCanvasState {
+      MetalCanvas& self;
+      MetalFrameRecorder frame;
+      MetalFrameRecorder* captureRecorder;
+      std::vector<GpuState> stateStack;
+      MTLScissorRect clipScissor;
+      bool clipScissorValid;
+      MetalRoundedClipStack clipRoundedStack;
+      Color clearColor;
+      int logicalW;
+      int logicalH;
+      float dpiScaleX;
+      float dpiScaleY;
+      float dpiScale;
+      CGSize frameDrawableSize;
+      float frameDrawableW;
+      float frameDrawableH;
+      NSUInteger frameDrawablePixelsW;
+      NSUInteger frameDrawablePixelsH;
+      bool inFrame;
+
+      explicit SavedCanvasState(MetalCanvas& s)
+          : self(s)
+          , frame(std::move(s.frame_))
+          , captureRecorder(s.captureRecorder_)
+          , stateStack(std::move(s.stateStack_))
+          , clipScissor(s.clipScissor_)
+          , clipScissorValid(s.clipScissorValid_)
+          , clipRoundedStack(s.clipRoundedStack_)
+          , clearColor(s.clearColor_)
+          , logicalW(s.logicalW_)
+          , logicalH(s.logicalH_)
+          , dpiScaleX(s.dpiScaleX_)
+          , dpiScaleY(s.dpiScaleY_)
+          , dpiScale(s.dpiScale_)
+          , frameDrawableSize(s.frameDrawableSize_)
+          , frameDrawableW(s.frameDrawableW_)
+          , frameDrawableH(s.frameDrawableH_)
+          , frameDrawablePixelsW(s.frameDrawablePixelsW_)
+          , frameDrawablePixelsH(s.frameDrawablePixelsH_)
+          , inFrame(s.inFrame_) {}
+
+      ~SavedCanvasState() {
+        self.frame_.clear();
+        self.frame_ = std::move(frame);
+        self.captureRecorder_ = captureRecorder;
+        self.stateStack_ = std::move(stateStack);
+        self.clipScissor_ = clipScissor;
+        self.clipScissorValid_ = clipScissorValid;
+        self.clipRoundedStack_ = clipRoundedStack;
+        self.clearColor_ = clearColor;
+        self.logicalW_ = logicalW;
+        self.logicalH_ = logicalH;
+        self.dpiScaleX_ = dpiScaleX;
+        self.dpiScaleY_ = dpiScaleY;
+        self.dpiScale_ = dpiScale;
+        self.frameDrawableSize_ = frameDrawableSize;
+        self.frameDrawableW_ = frameDrawableW;
+        self.frameDrawableH_ = frameDrawableH;
+        self.frameDrawablePixelsW_ = frameDrawablePixelsW;
+        self.frameDrawablePixelsH_ = frameDrawablePixelsH;
+        self.inFrame_ = inFrame;
+      }
     };
-    auto targetCanvas = std::make_unique<MetalCanvas>(spec, textSystem_);
-    targetCanvas->resize(static_cast<int>(std::ceil(logicalSize.width)),
-                         static_cast<int>(std::ceil(logicalSize.height)));
-    targetCanvas->updateDpiScale(dpiScale, dpiScale);
-    targetCanvas->beginFrame();
-    targetCanvas->clear(Colors::transparent);
-    draw(*targetCanvas, Rect::sharp(0.f, 0.f, logicalSize.width, logicalSize.height));
-    targetCanvas->present();
+
+    SavedCanvasState saved{*this};
+    frame_.clear();
+    captureRecorder_ = nullptr;
+    stateStack_.clear();
+    stateStack_.push_back(GpuState{});
+    logicalW_ = static_cast<int>(std::ceil(logicalSize.width));
+    logicalH_ = static_cast<int>(std::ceil(logicalSize.height));
+    dpiScaleX_ = dpiScale;
+    dpiScaleY_ = dpiScale;
+    dpiScale_ = dpiScale;
+    frameDrawableSize_ = CGSizeMake(static_cast<CGFloat>(pixelW), static_cast<CGFloat>(pixelH));
+    frameDrawableW_ = static_cast<float>(pixelW);
+    frameDrawableH_ = static_cast<float>(pixelH);
+    frameDrawablePixelsW_ = pixelW;
+    frameDrawablePixelsH_ = pixelH;
+    clearColor_ = Colors::transparent;
+    inFrame_ = true;
+    updateClipScissor();
+
+    draw(*this, Rect::sharp(0.f, 0.f, logicalSize.width, logicalSize.height));
+
+    metal_.uploadRectOps(frame_.rectOps);
+    metal_.uploadImageOps(frame_.imageOps);
+    metal_.uploadPathVertices(frame_.pathVerts);
+    metal_.uploadGlyphVertices(frame_);
+    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u,
+                                   static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u);
+
+    id<MTLCommandBuffer> offCmdBuf = [metal_.queue() commandBuffer];
+    if (!offCmdBuf) {
+      return nullptr;
+    }
+    glyphAtlas_->flushUploads(offCmdBuf);
+
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor =
+        MTLClearColorMake(clearColor_.r, clearColor_.g, clearColor_.b, clearColor_.a);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+    id<MTLRenderCommandEncoder> enc = [offCmdBuf renderCommandEncoderWithDescriptor:pass];
+    if (enc) {
+      MTLViewport vp = {0, 0, frameDrawableSize_.width, frameDrawableSize_.height, 0.0, 1.0};
+      [enc setViewport:vp];
+      encodeRecorderOps(frame_, enc, frameDrawableW_, frameDrawableH_, frameDrawablePixelsW_,
+                        frameDrawablePixelsH_);
+      [enc endEncoding];
+    }
+
+    id<MTLSharedEvent> signalEvent = internalRenderTargetCompletionEvent();
+    std::uint64_t signalValue = 0;
+    if (signalEvent) {
+      signalValue = ++renderTargetCompletionValue_;
+      [offCmdBuf encodeSignalEvent:signalEvent value:signalValue];
+    }
+    [offCmdBuf commit];
+    if (signalEvent) {
+      (void)waitForSharedEvent(signalEvent, signalValue);
+    } else {
+      [offCmdBuf waitUntilCompleted];
+    }
+    glyphAtlas_->afterPresent();
+
     return std::make_shared<MetalImage>(texture, static_cast<std::uint32_t>(pixelW),
                                         static_cast<std::uint32_t>(pixelH), true);
+    }
   }
 
   void* preparedRectInstanceBuffer(MetalFrameRecorder const& recorded) {
@@ -2269,48 +2529,47 @@ public:
     std::optional<Rect> const clipRect = currentState().clip;
     MetalFrameRecorder& frame = frame_;
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(frame);
+    // For small per-node rect/glyph prepared slices, bake translation directly into the shared frame arena
+    // instead of allocating dedicated page-aligned MTLBuffers that break instanced draw batching.
+    constexpr std::uint32_t kMinPreparedRectInstances = 32;
+    constexpr std::uint32_t kMinPreparedGlyphVertices = 1024;
     void* const externalGlyphBuffer =
-        (slice.glyphVertexCount > 0 && opacityScale >= 0.9999f) ? preparedGlyphVertexBuffer(recorded) : nullptr;
+        (slice.glyphVertexCount >= kMinPreparedGlyphVertices && opacityScale >= 0.9999f)
+            ? preparedGlyphVertexBuffer(recorded)
+            : nullptr;
     void* const externalRectBuffer =
-        (slice.rectCount > 0 && opacityScale >= 0.9999f) ? preparedRectInstanceBuffer(recorded) : nullptr;
+        (slice.rectCount >= kMinPreparedRectInstances && opacityScale >= 0.9999f)
+            ? preparedRectInstanceBuffer(recorded)
+            : nullptr;
     void* const externalImageBuffer =
-        (slice.imageCount > 0 && opacityScale >= 0.9999f) ? preparedImageInstanceBuffer(recorded) : nullptr;
+        (slice.imageCount > 0 && opacityScale >= 0.9999f)
+            ? preparedImageInstanceBuffer(recorded)
+            : nullptr;
     void* const externalPathBuffer =
-        (slice.pathVertexCount > 0 && opacityScale >= 0.9999f) ? preparedPathVertexBuffer(recorded) : nullptr;
+        (slice.pathVertexCount > 0 && opacityScale >= 0.9999f)
+            ? preparedPathVertexBuffer(recorded)
+            : nullptr;
     std::uint32_t const framePathVertexBase = static_cast<std::uint32_t>(frame.pathVerts.size());
     std::uint32_t const frameGlyphVertexBase = frame.glyphVertexCount;
     std::uint32_t const frameRectBase = static_cast<std::uint32_t>(frame.rectOps.size());
     std::uint32_t const frameImageBase = static_cast<std::uint32_t>(frame.imageOps.size());
     std::uint32_t const framePathOpBase = static_cast<std::uint32_t>(frame.pathOps.size());
     std::uint32_t const frameGlyphOpBase = static_cast<std::uint32_t>(frame.glyphOps.size());
-
-    if (slice.pathVertexCount > 0 && !externalPathBuffer) {
-      frame.pathVerts.reserve(frame.pathVerts.size() + slice.pathVertexCount);
-    }
-    if (slice.glyphVertexCount > 0 && opacityScale < 0.9999f) {
-      frame.glyphVerts.reserve(frame.glyphVerts.size() + slice.glyphVertexCount);
-    }
-    if (slice.rectCount > 0) {
-      frame.rectOps.reserve(frame.rectOps.size() + slice.rectCount);
-    }
-    if (slice.imageCount > 0) {
-      frame.imageOps.reserve(frame.imageOps.size() + slice.imageCount);
-    }
-    if (slice.pathOpCount > 0) {
-      frame.pathOps.reserve(frame.pathOps.size() + slice.pathOpCount);
-    }
-    if (slice.glyphOpCount > 0) {
-      frame.glyphOps.reserve(frame.glyphOps.size() + slice.glyphOpCount);
-    }
-    if (slice.orderCount > 0) {
-      frame.opOrder.reserve(frame.opOrder.size() + slice.orderCount);
-    }
+    bool const bakeGlyphTranslation = !externalGlyphBuffer;
+    bool const bakePathTranslation = !externalPathBuffer;
 
     if (slice.pathVertexCount > 0 && !externalPathBuffer) {
       std::size_t const start = static_cast<std::size_t>(slice.pathVertexStart);
       std::size_t const count = static_cast<std::size_t>(slice.pathVertexCount);
       frame.pathVerts.insert(frame.pathVerts.end(), recorded.pathVerts.begin() + static_cast<std::ptrdiff_t>(start),
                              recorded.pathVerts.begin() + static_cast<std::ptrdiff_t>(start + count));
+      if (bakePathTranslation && (dx != 0.f || dy != 0.f)) {
+        for (std::size_t i = 0; i < count; ++i) {
+          PathVertex& vertex = frame.pathVerts[static_cast<std::size_t>(framePathVertexBase) + i];
+          vertex.x += dx;
+          vertex.y += dy;
+        }
+      }
       if (opacityScale < 0.9999f) {
         for (std::size_t i = 0; i < count; ++i) {
           PathVertex& vertex = frame.pathVerts[static_cast<std::size_t>(framePathVertexBase) + i];
@@ -2322,7 +2581,7 @@ public:
     if (slice.glyphVertexCount > 0) {
       std::size_t const start = static_cast<std::size_t>(slice.glyphVertexStart);
       std::size_t const count = static_cast<std::size_t>(slice.glyphVertexCount);
-      if (opacityScale < 0.9999f) {
+      if (opacityScale < 0.9999f || (bakeGlyphTranslation && (dx != 0.f || dy != 0.f))) {
         std::uint32_t const ownedGlyphStart = static_cast<std::uint32_t>(frame.glyphVerts.size());
         frame.glyphVerts.insert(frame.glyphVerts.end(),
                                 recorded.glyphVerts.begin() + static_cast<std::ptrdiff_t>(start),
@@ -2330,7 +2589,12 @@ public:
         appendOwnedGlyphSource(frame, ownedGlyphStart, slice.glyphVertexCount);
         for (std::size_t i = 0; i < count; ++i) {
           MetalGlyphVertex& vertex = frame.glyphVerts[static_cast<std::size_t>(ownedGlyphStart) + i];
-          vertex.color *= opacityScale;
+          if (bakeGlyphTranslation) {
+            vertex.pos += translation;
+          }
+          if (opacityScale < 0.9999f) {
+            vertex.color *= opacityScale;
+          }
         }
       } else if (!externalGlyphBuffer) {
         appendBorrowedGlyphSource(frame, recorded.glyphVerts.data() + start, slice.glyphVertexCount);
@@ -2345,11 +2609,14 @@ public:
       for (std::size_t i = 0; i < count; ++i) {
         MetalRectOp& op = frame.rectOps[static_cast<std::size_t>(frameRectBase) + i];
         (void)clipRect;
-        op.translation = translation;
         op.externalInstanceBuffer = externalRectBuffer;
         if (externalRectBuffer) {
+          op.translation = translation;
           op.externalInstanceIndex = static_cast<std::uint32_t>(start + i);
         } else {
+          op.inst.rect.x += dx;
+          op.inst.rect.y += dy;
+          op.translation = simd_make_float2(0.f, 0.f);
           op.inst.strokeWidthOpacity.y *= opacityScale;
         }
         tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
@@ -2363,11 +2630,14 @@ public:
                             recorded.imageOps.begin() + static_cast<std::ptrdiff_t>(start + count));
       for (std::size_t i = 0; i < count; ++i) {
         MetalImageOp& op = frame.imageOps[static_cast<std::size_t>(frameImageBase) + i];
-        op.translation = translation;
         op.externalInstanceBuffer = externalImageBuffer;
         if (externalImageBuffer) {
+          op.translation = translation;
           op.externalInstanceIndex = static_cast<std::uint32_t>(start + i);
         } else {
+          op.inst.sdf.rect.x += dx;
+          op.inst.sdf.rect.y += dy;
+          op.translation = simd_make_float2(0.f, 0.f);
           op.inst.sdf.strokeWidthOpacity.y *= opacityScale;
         }
         if (op.texture) {
@@ -2387,8 +2657,10 @@ public:
         op.externalVertexBuffer = externalPathBuffer;
         if (!externalPathBuffer) {
           op.pathStart = framePathVertexBase + (op.pathStart - slice.pathVertexStart);
+          op.translation = simd_make_float2(0.f, 0.f);
+        } else {
+          op.translation = translation;
         }
-        op.translation = translation;
         tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
       }
     }
@@ -2403,8 +2675,10 @@ public:
         op.externalVertexBuffer = externalGlyphBuffer;
         if (!externalGlyphBuffer) {
           op.glyphStart = frameGlyphVertexBase + (op.glyphStart - slice.glyphVertexStart);
+          op.translation = simd_make_float2(0.f, 0.f);
+        } else {
+          op.translation = translation;
         }
-        op.translation = translation;
         tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
       }
     }
@@ -2451,6 +2725,7 @@ public:
   }
 
   void presentRenderTarget() {
+    @autoreleasepool {
     id<MTLTexture> texture = targetTexture();
     if (!texture || frameDrawablePixelsW_ == 0 || frameDrawablePixelsH_ == 0) {
       frame_.clear();
@@ -2478,8 +2753,8 @@ public:
 
     metal_.uploadPathVertices(frame_.pathVerts);
     metal_.uploadGlyphVertices(frame_);
-    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()),
-                                   static_cast<std::uint32_t>(frame_.opOrder.size()));
+    metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u,
+                                   static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u);
 
     id<MTLCommandBuffer> externalCommandBuffer = targetCommandBuffer();
     cmdBuf_ = externalCommandBuffer ? externalCommandBuffer : [metal_.queue() commandBuffer];
@@ -2536,6 +2811,7 @@ public:
     glyphAtlas_->afterPresent();
     cmdBuf_ = nil;
     inFrame_ = false;
+    }
   }
 
   void waitForLastPresentComplete() {

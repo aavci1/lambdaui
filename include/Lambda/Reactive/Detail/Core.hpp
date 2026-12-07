@@ -291,6 +291,7 @@ struct Observable : Disposable {
 
 struct Computation : Observable {
   Link* sources = nullptr;
+  Link* sourcesTail = nullptr;
   Link* sourceReuseCursor = nullptr;
   Link* spareLinks = nullptr;
   bool scheduled = false;
@@ -333,6 +334,8 @@ inline void unlinkFromSourceList(Link* link) {
   }
   if (link->nextSource) {
     link->nextSource->prevSource = link->prevSource;
+  } else {
+    observer->sourcesTail = link->prevSource;
   }
   link->nextSource = nullptr;
   link->prevSource = nullptr;
@@ -408,6 +411,8 @@ inline void Observable::subscribe(Computation& observer) {
   link->nextSource = observer.sources;
   if (observer.sources) {
     observer.sources->prevSource = link;
+  } else {
+    observer.sourcesTail = link;
   }
   observer.sources = link;
 }
@@ -477,11 +482,6 @@ inline std::uint16_t Computation::observerDepthContribution() const {
 
 inline bool Computation::pollSourcesChanged() {
   [[maybe_unused]] profile::ScopedTimer timer{profile::Bucket::PollSourcesChanged};
-  // TODO(v5-action-items #10): add a transient Checking flag and per-flush poll result
-  // cache if profiling shows diamond dependency graphs revisiting the same upstream
-  // computeds. AmbientLoopLab's graph is currently shallow/wide and did not surface this
-  // as a measurable hot path; effect-body work dominates the post-cutover samples.
-  bool changed = false;
   auto* link = sources;
   while (link) {
     auto* next = link->nextSource;
@@ -489,13 +489,14 @@ inline bool Computation::pollSourcesChanged() {
     if (source) {
       bool const sourceChanged = source->updateIfNeeded();
       if (sourceChanged || link->sourceVersion != source->version) {
-        changed = true;
+        link->sourceVersion = source->version;
+        return true;
       }
       link->sourceVersion = source->version;
     }
     link = next;
   }
-  return changed;
+  return false;
 }
 
 inline void Computation::markDirty() {
@@ -532,10 +533,7 @@ inline void Computation::beginTrackingRun() {
   if (runVersion == 0) {
     ++runVersion;
   }
-  sourceReuseCursor = sources;
-  while (sourceReuseCursor && sourceReuseCursor->nextSource) {
-    sourceReuseCursor = sourceReuseCursor->nextSource;
-  }
+  sourceReuseCursor = sourcesTail;
   setFlag(flags, Running);
 }
 
@@ -718,6 +716,10 @@ public:
   Signal()
       : Signal(T{}) {}
 
+  static Signal empty() noexcept {
+    return Signal{EmptyTag{}, 0};
+  }
+
   explicit Signal(T initial)
       : state_(std::make_shared<SignalState<T>>(std::move(initial))) {
     detail::ownNode(state_);
@@ -771,6 +773,9 @@ public:
   }
 
 private:
+  struct EmptyTag {};
+  Signal(EmptyTag, int) noexcept {}
+
   std::shared_ptr<SignalState<T>> state_;
 };
 
@@ -993,16 +998,29 @@ inline void flushEffects() {
       break;
     }
     sEffectFlushQueue.clear();
-    sEffectFlushQueue.insert(sEffectFlushQueue.end(), sEffectQueue.begin(), sEffectQueue.end());
-    sEffectQueue.clear();
-    std::stable_sort(
-        sEffectFlushQueue.begin(), sEffectFlushQueue.end(),
-        [](EffectQueueEntry const& lhs, EffectQueueEntry const& rhs) {
+    sEffectFlushQueue.swap(sEffectQueue);
+    if (sEffectFlushQueue.size() > 1) {
+      bool needsSort = false;
+      for (std::size_t i = 1; i < sEffectFlushQueue.size(); ++i) {
 #if LAMBDAUI_PROFILE_REACTIVE
-          gEffectQueueSortComparisons.fetch_add(1, std::memory_order_relaxed);
+        gEffectQueueSortComparisons.fetch_add(1, std::memory_order_relaxed);
 #endif
-          return lhs.depth < rhs.depth;
-        });
+        if (sEffectFlushQueue[i].depth < sEffectFlushQueue[i - 1].depth) {
+          needsSort = true;
+          break;
+        }
+      }
+      if (needsSort) {
+        std::stable_sort(
+            sEffectFlushQueue.begin(), sEffectFlushQueue.end(),
+            [](EffectQueueEntry const& lhs, EffectQueueEntry const& rhs) {
+#if LAMBDAUI_PROFILE_REACTIVE
+              gEffectQueueSortComparisons.fetch_add(1, std::memory_order_relaxed);
+#endif
+              return lhs.depth < rhs.depth;
+            });
+      }
+    }
     for (EffectQueueEntry const& entry : sEffectFlushQueue) {
       std::shared_ptr<EffectState> effect = entry.effect.lock();
       if (!effect) {
@@ -1015,6 +1033,7 @@ inline void flushEffects() {
         (void)effect->updateIfNeeded();
       }
     }
+    sEffectFlushQueue.clear();
   }
 }
 

@@ -39,10 +39,10 @@ struct InteractionData : public scenegraph::Interaction {
   Reactive::SmallFn<void(std::string const&)> onTextInput;
   Reactive::SmallFn<void(MouseButton)> onTap;
   Reactive::SmallFn<void(MouseButton, Modifiers)> onTapWithModifiers;
-  Reactive::Signal<bool> hoverSignal;
-  Reactive::Signal<bool> pressSignal;
-  Reactive::Signal<bool> focusSignal;
-  Reactive::Signal<bool> keyboardFocusSignal;
+  Reactive::Signal<bool> hoverSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> pressSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> focusSignal = Reactive::Signal<bool>::empty();
+  Reactive::Signal<bool> keyboardFocusSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> hoverSignals;
   std::vector<Reactive::Signal<bool>> pressSignals;
   std::vector<Reactive::Signal<bool>> focusSignals;

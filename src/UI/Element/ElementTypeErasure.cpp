@@ -105,8 +105,52 @@ LayoutConstraints fixedConstraints(Size size) {
   };
 }
 
-Theme activeTheme(EnvironmentBinding const& environment) {
-  return environment.value<ThemeKey>();
+Theme const& activeTheme(EnvironmentBinding const& environment) {
+  return environment.valueRef<ThemeKey>();
+}
+
+bool isIdentityMatrix(Mat3 const& m) noexcept {
+  Mat3 const id = Mat3::identity();
+  for (int i = 0; i < 9; ++i) {
+    if (m.m[i] != id.m[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename Gradient>
+bool gradientHasSemanticColor(Gradient const& gradient) noexcept {
+  for (std::uint8_t i = 0; i < gradient.stopCount; ++i) {
+    if (gradient.stops[i].color.isSemantic()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool fillHasSemanticColor(FillStyle const& style) noexcept {
+  if (auto const* color = std::get_if<Color>(&style.data)) {
+    return color->isSemantic();
+  }
+  if (auto const* gradient = std::get_if<LinearGradient>(&style.data)) {
+    return gradientHasSemanticColor(*gradient);
+  }
+  if (auto const* radial = std::get_if<RadialGradient>(&style.data)) {
+    return gradientHasSemanticColor(*radial);
+  }
+  if (auto const* conical = std::get_if<ConicalGradient>(&style.data)) {
+    return gradientHasSemanticColor(*conical);
+  }
+  return false;
+}
+
+bool strokeHasSemanticColor(StrokeStyle const& style) noexcept {
+  return style.type == StrokeStyle::Type::Solid && style.color.isSemantic();
+}
+
+bool shadowHasSemanticColor(ShadowStyle const& style) noexcept {
+  return style.radius > 0.f && style.color.isSemantic();
 }
 
 template <typename Gradient>
@@ -118,24 +162,20 @@ Gradient resolveGradientStops(Gradient gradient, Theme const& theme) {
 }
 
 FillStyle resolveFillStyle(FillStyle style, Theme const& theme) {
-  Color color{};
-  if (style.solidColor(&color)) {
-    style.data = resolveColor(color, theme);
+  if (auto* color = std::get_if<Color>(&style.data)) {
+    *color = resolveColor(*color, theme);
     return style;
   }
-  LinearGradient gradient{};
-  if (style.linearGradient(&gradient)) {
-    style.data = resolveGradientStops(gradient, theme);
+  if (auto* gradient = std::get_if<LinearGradient>(&style.data)) {
+    *gradient = resolveGradientStops(*gradient, theme);
     return style;
   }
-  RadialGradient radial{};
-  if (style.radialGradient(&radial)) {
-    style.data = resolveGradientStops(radial, theme);
+  if (auto* radial = std::get_if<RadialGradient>(&style.data)) {
+    *radial = resolveGradientStops(*radial, theme);
     return style;
   }
-  ConicalGradient conical{};
-  if (style.conicalGradient(&conical)) {
-    style.data = resolveGradientStops(conical, theme);
+  if (auto* conical = std::get_if<ConicalGradient>(&style.data)) {
+    *conical = resolveGradientStops(*conical, theme);
   }
   return style;
 }
@@ -213,8 +253,11 @@ void installBinding(MountContext& ctx, Reactive::Bindable<T> binding, Setter set
     Reactive::Effect([binding = std::move(binding), setter = std::move(setter),
                       requestRedraw = std::move(requestRedraw),
                       lastValue = std::optional<T>{},
-                      compareEvaluatedValue]() mutable {
+                      compareEvaluatedValue,
+                      initialRun = true]() mutable {
       T value = binding.evaluate();
+      bool const firstRun = initialRun;
+      initialRun = false;
       if constexpr (std::equality_comparable<T>) {
         if (compareEvaluatedValue && lastValue && *lastValue == value) {
           return;
@@ -222,7 +265,7 @@ void installBinding(MountContext& ctx, Reactive::Bindable<T> binding, Setter set
         lastValue = value;
       }
       setter(std::move(value));
-      if (requestRedraw) {
+      if (!firstRun && requestRedraw) {
         requestRedraw();
       }
     });
@@ -254,10 +297,8 @@ Popover* popoverOverlayStateIf(Element& el) {
 
 Element::Element(Element const& other)
     : impl_(other.impl_)
-    , mountsWhenCollapsed_(other.mountsWhenCollapsed_)
-    , envOverrides_(other.envOverrides_)
     , options_(other.options_)
-    , key_(other.key_)
+    , mountsWhenCollapsed_(other.mountsWhenCollapsed_)
 {}
 
 Element& Element::operator=(Element const& other) {
@@ -265,10 +306,8 @@ Element& Element::operator=(Element const& other) {
     return *this;
   }
   impl_ = other.impl_;
-  mountsWhenCollapsed_ = other.mountsWhenCollapsed_;
-  envOverrides_ = other.envOverrides_;
   options_ = other.options_;
-  key_ = other.key_;
+  mountsWhenCollapsed_ = other.mountsWhenCollapsed_;
   return *this;
 }
 
@@ -286,8 +325,12 @@ detail::ElementOptions& Element::writableOptions() {
 
 detail::ElementModifiers& Element::writableModifiers() {
   detail::ElementOptions& options = writableOptions();
-  options.hasModifiers = true;
-  return options.modifiers;
+  if (!options.modifiers) {
+    options.modifiers = std::make_shared<detail::ElementModifiers>();
+  } else if (options.modifiers.use_count() != 1) {
+    options.modifiers = std::make_shared<detail::ElementModifiers>(*options.modifiers);
+  }
+  return *options.modifiers;
 }
 
 detail::LayoutOverrides& Element::writableOverrides() {
@@ -382,18 +425,18 @@ Element Element::rowSpan(std::size_t span) && {
 }
 
 Element Element::key(std::string key) && {
-  key_ = std::move(key);
+  writableOptions().key = std::move(key);
   return std::move(*this);
 }
 
 std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
-  std::unique_ptr<MountContext> scopedEnvironmentContext;
-  if (!envOverrides_.empty()) {
+  std::optional<MountContext> scopedEnvironmentContext;
+  if (options_ && !options_->envOverrides.empty()) {
     EnvironmentBinding activeEnvironment = ctx.environmentBinding();
-    for (auto const& override : envOverrides_) {
+    for (auto const& override : options_->envOverrides) {
       activeEnvironment = override->apply(activeEnvironment);
     }
-    scopedEnvironmentContext = std::make_unique<MountContext>(
+    scopedEnvironmentContext.emplace(
         ctx.owner(), ctx.textSystem(), ctx.measureContext(),
         ctx.constraints(), ctx.hints(), ctx.redrawCallback(),
         std::move(activeEnvironment));
@@ -428,9 +471,34 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     return nullptr;
   }
 
-  Size outerSize = resolveModifierOuterSize(
-      measuredOuterSize(*this, activeCtx), activeCtx.constraints(), activeCtx.hints(), width, height,
-      modifiers.hasSizeWidth, modifiers.hasSizeHeight);
+  Size outerSize{};
+  if (modifiers.overlay) {
+    outerSize = resolveModifierOuterSize(
+        measuredOuterSize(*this, activeCtx), activeCtx.constraints(), activeCtx.hints(), width, height,
+        modifiers.hasSizeWidth, modifiers.hasSizeHeight);
+  } else {
+    float const padW = std::max(0.f, padding.left) + std::max(0.f, padding.right);
+    float const padH = std::max(0.f, padding.top) + std::max(0.f, padding.bottom);
+    Size const contentSize = content->size();
+    outerSize = Size{contentSize.width + padW, contentSize.height + padH};
+    if (hasResolvedWidth) {
+      outerSize.width = detail::resolvedModifierWidth(activeCtx.constraints(), activeCtx.hints(), width);
+    } else {
+      outerSize.width = std::max(outerSize.width, activeCtx.constraints().minWidth);
+      if (std::isfinite(activeCtx.constraints().maxWidth)) {
+        outerSize.width = std::min(outerSize.width, activeCtx.constraints().maxWidth);
+      }
+    }
+    if (hasResolvedHeight) {
+      outerSize.height = detail::resolvedModifierHeight(activeCtx.constraints(), activeCtx.hints(), height);
+    } else {
+      outerSize.height = std::max(outerSize.height, activeCtx.constraints().minHeight);
+      if (std::isfinite(activeCtx.constraints().maxHeight)) {
+        outerSize.height = std::min(outerSize.height, activeCtx.constraints().maxHeight);
+      }
+    }
+    outerSize = Size{positive(outerSize.width), positive(outerSize.height)};
+  }
   auto wrapper = std::make_unique<scenegraph::RectNode>(
       Rect{0.f, 0.f, positive(outerSize.width), positive(outerSize.height)});
 
@@ -439,9 +507,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     auto interaction = std::make_unique<InteractionData>();
     if (ComponentKey const* scopeKey = detail::currentInteractionScopeKey()) {
       ComponentKey targetKey = *scopeKey;
-      for (LocalId const id : ctx.measureContext().currentElementKey().materialize()) {
-        targetKey.push_back(id);
-      }
+      targetKey.append(ctx.measureContext().currentElementKey());
       interaction->stableTargetKey_ = std::move(targetKey);
     } else {
       interaction->stableTargetKey_ = ctx.measureContext().currentElementKey();
@@ -466,35 +532,169 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     auto signalChain = detail::currentInteractionSignalChain();
     if (!signalChain.empty()) {
       for (detail::InteractionSignalBundle const* signals : signalChain) {
-        interaction->hoverSignals.push_back(signals->hover);
-        interaction->pressSignals.push_back(signals->press);
-        interaction->focusSignals.push_back(signals->focus);
-        interaction->keyboardFocusSignals.push_back(signals->keyboardFocus);
+        if (signals->hover) {
+          interaction->hoverSignals.push_back(*signals->hover);
+        }
+        if (signals->press) {
+          interaction->pressSignals.push_back(*signals->press);
+        }
+        if (signals->focus) {
+          interaction->focusSignals.push_back(*signals->focus);
+        }
+        if (signals->keyboardFocus) {
+          interaction->keyboardFocusSignals.push_back(*signals->keyboardFocus);
+        }
       }
       detail::InteractionSignalBundle const* signals = signalChain.back();
-      interaction->hoverSignal = signals->hover;
-      interaction->pressSignal = signals->press;
-      interaction->focusSignal = signals->focus;
-      interaction->keyboardFocusSignal = signals->keyboardFocus;
+      if (signals->hover) {
+        interaction->hoverSignal = *signals->hover;
+      }
+      if (signals->press) {
+        interaction->pressSignal = *signals->press;
+      }
+      if (signals->focus) {
+        interaction->focusSignal = *signals->focus;
+      }
+      if (signals->keyboardFocus) {
+        interaction->keyboardFocusSignal = *signals->keyboardFocus;
+      }
     }
     rawWrapper->setInteraction(std::move(interaction));
   }
-  EnvironmentBinding bindingEnvironment = activeCtx.environmentBinding();
-  installBinding<FillStyle>(activeCtx, modifiers.fill, [rawWrapper, bindingEnvironment](FillStyle fill) {
-    rawWrapper->setFill(resolveFillStyle(std::move(fill), activeTheme(bindingEnvironment)));
-  }, false);
-  installBinding<StrokeStyle>(activeCtx, modifiers.stroke, [rawWrapper, bindingEnvironment](StrokeStyle stroke) {
-    rawWrapper->setStroke(resolveStrokeStyle(std::move(stroke), activeTheme(bindingEnvironment)));
-  }, false);
-  installBinding<ShadowStyle>(activeCtx, modifiers.shadow, [rawWrapper, bindingEnvironment](ShadowStyle shadow) {
-    rawWrapper->setShadow(resolveShadowStyle(shadow, activeTheme(bindingEnvironment)));
-  }, false);
-  installBinding<CornerRadius>(activeCtx, modifiers.cornerRadius, [rawWrapper](CornerRadius radius) {
-    rawWrapper->setCornerRadius(radius);
-  });
-  installBinding<float>(activeCtx, modifiers.opacity, [rawWrapper](float opacity) {
-    rawWrapper->setOpacity(opacity);
-  });
+  EnvironmentBinding const& bindingEnvironment = activeCtx.environmentBinding();
+  std::optional<Reactive::Signal<Theme>> themeSignal;
+  bool themeSignalChecked = false;
+  auto getThemeSignal = [&]() -> std::optional<Reactive::Signal<Theme>> const& {
+    if (!themeSignalChecked) {
+      themeSignal = bindingEnvironment.signal<ThemeKey>();
+      themeSignalChecked = true;
+    }
+    return themeSignal;
+  };
+
+  if (!modifiers.fill.isReactive()) {
+    FillStyle const& fill = modifiers.fill.value();
+    if (!fill.isNone()) {
+      if (!fillHasSemanticColor(fill)) {
+        rawWrapper->setFill(fill);
+      } else if (auto const& ts = getThemeSignal(); ts.has_value()) {
+        Reactive::Signal<Theme> sig = *ts;
+        Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
+        Reactive::withOwner(activeCtx.owner(), [rawWrapper, fill, sig = std::move(sig),
+                                                requestRedraw = std::move(requestRedraw)]() mutable {
+          Reactive::Effect([rawWrapper, fill, sig = std::move(sig),
+                            requestRedraw = std::move(requestRedraw), initialRun = true]() mutable {
+            bool const firstRun = initialRun;
+            initialRun = false;
+            rawWrapper->setFill(resolveFillStyle(fill, sig.get()));
+            if (!firstRun && requestRedraw) {
+              requestRedraw();
+            }
+          });
+        });
+      } else {
+        rawWrapper->setFill(resolveFillStyle(fill, bindingEnvironment.peekRef<ThemeKey>()));
+      }
+    }
+  } else {
+    installBinding<FillStyle>(activeCtx, modifiers.fill, [rawWrapper, env = bindingEnvironment](FillStyle fill) {
+      if (!fillHasSemanticColor(fill)) {
+        rawWrapper->setFill(std::move(fill));
+      } else {
+        rawWrapper->setFill(resolveFillStyle(std::move(fill), activeTheme(env)));
+      }
+    }, false);
+  }
+
+  if (!modifiers.stroke.isReactive()) {
+    StrokeStyle const& stroke = modifiers.stroke.value();
+    if (stroke.type != StrokeStyle::Type::None) {
+      if (!strokeHasSemanticColor(stroke)) {
+        rawWrapper->setStroke(stroke);
+      } else if (auto const& ts = getThemeSignal(); ts.has_value()) {
+        Reactive::Signal<Theme> sig = *ts;
+        Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
+        Reactive::withOwner(activeCtx.owner(), [rawWrapper, stroke, sig = std::move(sig),
+                                                requestRedraw = std::move(requestRedraw)]() mutable {
+          Reactive::Effect([rawWrapper, stroke, sig = std::move(sig),
+                            requestRedraw = std::move(requestRedraw), initialRun = true]() mutable {
+            bool const firstRun = initialRun;
+            initialRun = false;
+            rawWrapper->setStroke(resolveStrokeStyle(stroke, sig.get()));
+            if (!firstRun && requestRedraw) {
+              requestRedraw();
+            }
+          });
+        });
+      } else {
+        rawWrapper->setStroke(resolveStrokeStyle(stroke, bindingEnvironment.peekRef<ThemeKey>()));
+      }
+    }
+  } else {
+    installBinding<StrokeStyle>(activeCtx, modifiers.stroke, [rawWrapper, env = bindingEnvironment](StrokeStyle stroke) {
+      if (!strokeHasSemanticColor(stroke)) {
+        rawWrapper->setStroke(std::move(stroke));
+      } else {
+        rawWrapper->setStroke(resolveStrokeStyle(std::move(stroke), activeTheme(env)));
+      }
+    }, false);
+  }
+
+  if (!modifiers.shadow.isReactive()) {
+    ShadowStyle const& shadow = modifiers.shadow.value();
+    if (!shadow.isNone() || shadowHasSemanticColor(shadow)) {
+      if (!shadowHasSemanticColor(shadow)) {
+        rawWrapper->setShadow(shadow);
+      } else if (auto const& ts = getThemeSignal(); ts.has_value()) {
+        Reactive::Signal<Theme> sig = *ts;
+        Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
+        Reactive::withOwner(activeCtx.owner(), [rawWrapper, shadow, sig = std::move(sig),
+                                                requestRedraw = std::move(requestRedraw)]() mutable {
+          Reactive::Effect([rawWrapper, shadow, sig = std::move(sig),
+                            requestRedraw = std::move(requestRedraw), initialRun = true]() mutable {
+            bool const firstRun = initialRun;
+            initialRun = false;
+            rawWrapper->setShadow(resolveShadowStyle(shadow, sig.get()));
+            if (!firstRun && requestRedraw) {
+              requestRedraw();
+            }
+          });
+        });
+      } else {
+        rawWrapper->setShadow(resolveShadowStyle(shadow, bindingEnvironment.peekRef<ThemeKey>()));
+      }
+    }
+  } else {
+    installBinding<ShadowStyle>(activeCtx, modifiers.shadow, [rawWrapper, env = bindingEnvironment](ShadowStyle shadow) {
+      if (!shadowHasSemanticColor(shadow)) {
+        rawWrapper->setShadow(shadow);
+      } else {
+        rawWrapper->setShadow(resolveShadowStyle(shadow, activeTheme(env)));
+      }
+    }, false);
+  }
+
+  if (!modifiers.cornerRadius.isReactive()) {
+    CornerRadius const& radius = modifiers.cornerRadius.value();
+    if (radius != CornerRadius{}) {
+      rawWrapper->setCornerRadius(radius);
+    }
+  } else {
+    installBinding<CornerRadius>(activeCtx, modifiers.cornerRadius, [rawWrapper](CornerRadius radius) {
+      rawWrapper->setCornerRadius(radius);
+    });
+  }
+
+  if (!modifiers.opacity.isReactive()) {
+    float const op = modifiers.opacity.value();
+    if (op != 1.f) {
+      rawWrapper->setOpacity(op);
+    }
+  } else {
+    installBinding<float>(activeCtx, modifiers.opacity, [rawWrapper](float opacity) {
+      rawWrapper->setOpacity(opacity);
+    });
+  }
   rawWrapper->setFlattenOpacity(
       modifiers.flattenOpacity.value_or(scenegraph::kFlattenOpacityByDefault));
   rawWrapper->setClipsContents(modifiers.clip);
@@ -513,57 +713,91 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
 
   LayoutConstraints const bindingConstraints = activeCtx.constraints();
   LayoutHints const bindingHints = activeCtx.hints();
-  auto applyTransform = [rawWrapper, transform = modifiers.transform]() mutable {
-    rawWrapper->setTransform(transform.evaluate());
-  };
-  applyTransform();
-  if (modifiers.transform.isReactive()) {
+  bool const reactiveTransform = modifiers.transform.isReactive();
+  if (!reactiveTransform) {
+    Mat3 const& m = modifiers.transform.value();
+    if (!isIdentityMatrix(m)) {
+      rawWrapper->setTransform(m);
+    }
+  } else {
     Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
-    Reactive::withOwner(activeCtx.owner(), [applyTransform, requestRedraw = std::move(requestRedraw)]() mutable {
-      Reactive::Effect([applyTransform, requestRedraw]() mutable {
-        applyTransform();
-        if (requestRedraw) {
+    Reactive::withOwner(activeCtx.owner(), [rawWrapper, transform = modifiers.transform,
+                                            requestRedraw = std::move(requestRedraw)]() mutable {
+      Reactive::Effect([rawWrapper, transform = std::move(transform),
+                        requestRedraw = std::move(requestRedraw), initialRun = true]() mutable {
+        bool const firstRun = initialRun;
+        initialRun = false;
+        rawWrapper->setTransform(transform.evaluate());
+        if (!firstRun && requestRedraw) {
           requestRedraw();
         }
       });
     });
   }
-  if (modifiers.hasSizeWidth) {
+  if (modifiers.hasSizeWidth && modifiers.sizeWidth.isReactive()) {
     installBinding<float>(activeCtx, modifiers.sizeWidth,
-                          [rawWrapper, bindingConstraints, bindingHints, applyTransform](float width) mutable {
+                          [rawWrapper, bindingConstraints, bindingHints, reactiveTransform,
+                           transform = modifiers.transform](float width) mutable {
                             float const resolvedWidth =
                                 detail::resolvedModifierWidth(bindingConstraints, bindingHints, width);
                             Size size = rawWrapper->size();
                             Size const oldSize = size;
                             size.width = resolvedWidth;
                             rawWrapper->setSize(size);
-                            applyTransform();
+                            if (reactiveTransform) {
+                              rawWrapper->setTransform(transform.evaluate());
+                            }
                             if (rawWrapper->size() != oldSize) {
                               relayoutStoredAncestors(*rawWrapper);
                             }
                           });
   }
-  if (modifiers.hasSizeHeight) {
+  if (modifiers.hasSizeHeight && modifiers.sizeHeight.isReactive()) {
     installBinding<float>(activeCtx, modifiers.sizeHeight,
-                          [rawWrapper, bindingConstraints, bindingHints, applyTransform](float height) mutable {
+                          [rawWrapper, bindingConstraints, bindingHints, reactiveTransform,
+                           transform = modifiers.transform](float height) mutable {
                             float const resolvedHeight =
                                 detail::resolvedModifierHeight(bindingConstraints, bindingHints, height);
                             Size size = rawWrapper->size();
                             Size const oldSize = size;
                             size.height = resolvedHeight;
                             rawWrapper->setSize(size);
-                            applyTransform();
+                            if (reactiveTransform) {
+                              rawWrapper->setTransform(transform.evaluate());
+                            }
                             if (rawWrapper->size() != oldSize) {
                               relayoutStoredAncestors(*rawWrapper);
                             }
                           });
   }
-  installBinding<float>(activeCtx, modifiers.positionX, [rawWrapper, py = modifiers.positionY](float x) mutable {
-    rawWrapper->setPosition(Point{x, py.evaluate()});
-  });
-  installBinding<float>(activeCtx, modifiers.positionY, [rawWrapper, px = modifiers.positionX](float y) mutable {
-    rawWrapper->setPosition(Point{px.evaluate(), y});
-  });
+  if (!modifiers.positionX.isReactive() && !modifiers.positionY.isReactive()) {
+    float const px = modifiers.positionX.value();
+    float const py = modifiers.positionY.value();
+    if (px != 0.f || py != 0.f) {
+      rawWrapper->setPosition(Point{px, py});
+    }
+  } else {
+    Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
+    Reactive::withOwner(activeCtx.owner(), [rawWrapper, px = modifiers.positionX,
+                                            py = modifiers.positionY,
+                                            requestRedraw = std::move(requestRedraw)]() mutable {
+      Reactive::Effect([rawWrapper, px = std::move(px), py = std::move(py),
+                        requestRedraw = std::move(requestRedraw),
+                        lastPos = std::optional<Point>{}, initialRun = true]() mutable {
+        Point const pos{px.evaluate(), py.evaluate()};
+        bool const firstRun = initialRun;
+        initialRun = false;
+        if (lastPos && *lastPos == pos) {
+          return;
+        }
+        lastPos = pos;
+        rawWrapper->setPosition(pos);
+        if (!firstRun && requestRedraw) {
+          requestRedraw();
+        }
+      });
+    });
+  }
   if (rawRasterNode) {
     for (Reactive::BindingFn invalidator : modifiers.rasterizeInvalidators) {
       Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
@@ -595,59 +829,127 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
 
   LayoutHints const relayoutHints = activeCtx.hints();
   rawWrapper->setLayoutConstraints(activeCtx.constraints());
-  rawWrapper->setRelayout([rawWrapper, rawContent, relayoutHints,
-                           modifiers](LayoutConstraints const& constraints) mutable {
-    EdgeInsets const padding = modifiers.padding.evaluate();
-    float const padL = std::max(0.f, padding.left);
-    float const padR = std::max(0.f, padding.right);
-    float const padT = std::max(0.f, padding.top);
-    float const padB = std::max(0.f, padding.bottom);
-    float const width = modifiers.sizeWidth.evaluate();
-    float const height = modifiers.sizeHeight.evaluate();
-    float const resolvedWidth = detail::resolvedModifierWidth(constraints, relayoutHints, width);
-    float const resolvedHeight = detail::resolvedModifierHeight(constraints, relayoutHints, height);
-    bool const hasResolvedWidth =
-        detail::hasResolvedModifierWidth(constraints, relayoutHints, modifiers.hasSizeWidth);
-    bool const hasResolvedHeight =
-        detail::hasResolvedModifierHeight(constraints, relayoutHints, modifiers.hasSizeHeight);
-    LayoutConstraints innerConstraints =
-        modifierInnerConstraints(constraints, padding, relayoutHints, width, height,
-                                 modifiers.hasSizeWidth, modifiers.hasSizeHeight);
-    if (rawContent) {
-      rawContent->relayout(innerConstraints);
-    }
-    Size contentSize = rawContent ? rawContent->size() : Size{};
-    Size nextSize{contentSize.width + padL + padR, contentSize.height + padT + padB};
-    if (hasResolvedWidth) {
-      nextSize.width = resolvedWidth;
-    }
-    if (hasResolvedHeight) {
-      nextSize.height = resolvedHeight;
-    }
-    if (!hasResolvedWidth) {
-      nextSize.width = std::max(nextSize.width, constraints.minWidth);
-    }
-    if (!hasResolvedHeight) {
-      nextSize.height = std::max(nextSize.height, constraints.minHeight);
-    }
-    if (!hasResolvedWidth && std::isfinite(constraints.maxWidth)) {
-      nextSize.width = std::min(nextSize.width, constraints.maxWidth);
-    }
-    if (!hasResolvedHeight && std::isfinite(constraints.maxHeight)) {
-      nextSize.height = std::min(nextSize.height, constraints.maxHeight);
-    }
-    rawWrapper->setSize(Size{positive(nextSize.width), positive(nextSize.height)});
-    rawWrapper->setTransform(modifiers.transform.evaluate());
-    if (rawContent) {
-      rawContent->setPosition(Point{padL, padT});
-    }
-    auto children = rawWrapper->children();
-    for (std::size_t i = 1; i < children.size(); ++i) {
-      if (children[i]) {
-        children[i]->relayout(fixedConstraints(rawWrapper->size()), false);
+  bool const hasReactiveLayoutModifier =
+      modifiers.padding.isReactive() || modifiers.sizeWidth.isReactive() ||
+      modifiers.sizeHeight.isReactive() || reactiveTransform;
+  if (!hasReactiveLayoutModifier) {
+    bool const hasW = modifiers.hasSizeWidth;
+    bool const hasH = modifiers.hasSizeHeight;
+    rawWrapper->setRelayout([rawWrapper, rawContent, relayoutHints, padding, width, height,
+                             hasW, hasH](LayoutConstraints const& constraints) {
+      float const padL = std::max(0.f, padding.left);
+      float const padR = std::max(0.f, padding.right);
+      float const padT = std::max(0.f, padding.top);
+      float const padB = std::max(0.f, padding.bottom);
+      float const resolvedWidth = detail::resolvedModifierWidth(constraints, relayoutHints, width);
+      float const resolvedHeight = detail::resolvedModifierHeight(constraints, relayoutHints, height);
+      bool const hasResolvedWidth =
+          detail::hasResolvedModifierWidth(constraints, relayoutHints, hasW);
+      bool const hasResolvedHeight =
+          detail::hasResolvedModifierHeight(constraints, relayoutHints, hasH);
+      LayoutConstraints innerConstraints =
+          modifierInnerConstraints(constraints, padding, relayoutHints, width, height, hasW, hasH);
+      if (rawContent) {
+        rawContent->relayout(innerConstraints);
       }
-    }
-  });
+      Size const contentSize = rawContent ? rawContent->size() : Size{};
+      Size nextSize{contentSize.width + padL + padR, contentSize.height + padT + padB};
+      if (hasResolvedWidth) {
+        nextSize.width = resolvedWidth;
+      } else {
+        nextSize.width = std::max(nextSize.width, constraints.minWidth);
+        if (std::isfinite(constraints.maxWidth)) {
+          nextSize.width = std::min(nextSize.width, constraints.maxWidth);
+        }
+      }
+      if (hasResolvedHeight) {
+        nextSize.height = resolvedHeight;
+      } else {
+        nextSize.height = std::max(nextSize.height, constraints.minHeight);
+        if (std::isfinite(constraints.maxHeight)) {
+          nextSize.height = std::min(nextSize.height, constraints.maxHeight);
+        }
+      }
+      rawWrapper->setSize(Size{positive(nextSize.width), positive(nextSize.height)});
+      if (rawContent) {
+        rawContent->setPosition(Point{padL, padT});
+      }
+      auto children = rawWrapper->children();
+      for (std::size_t i = 1; i < children.size(); ++i) {
+        if (children[i]) {
+          children[i]->relayout(fixedConstraints(rawWrapper->size()), false);
+        }
+      }
+    });
+  } else {
+    struct ReactiveLayoutState {
+      Reactive::Bindable<EdgeInsets> padding;
+      Reactive::Bindable<float> sizeWidth;
+      Reactive::Bindable<float> sizeHeight;
+      Reactive::Bindable<Mat3> transform;
+      bool hasSizeWidth = false;
+      bool hasSizeHeight = false;
+    };
+    auto state = std::make_shared<ReactiveLayoutState>(ReactiveLayoutState{
+        .padding = modifiers.padding,
+        .sizeWidth = modifiers.sizeWidth,
+        .sizeHeight = modifiers.sizeHeight,
+        .transform = modifiers.transform,
+        .hasSizeWidth = modifiers.hasSizeWidth,
+        .hasSizeHeight = modifiers.hasSizeHeight,
+    });
+    rawWrapper->setRelayout([rawWrapper, rawContent, relayoutHints,
+                             state = std::move(state)](LayoutConstraints const& constraints) mutable {
+      EdgeInsets const pad = state->padding.evaluate();
+      float const padL = std::max(0.f, pad.left);
+      float const padR = std::max(0.f, pad.right);
+      float const padT = std::max(0.f, pad.top);
+      float const padB = std::max(0.f, pad.bottom);
+      float const w = state->sizeWidth.evaluate();
+      float const h = state->sizeHeight.evaluate();
+      float const resolvedWidth = detail::resolvedModifierWidth(constraints, relayoutHints, w);
+      float const resolvedHeight = detail::resolvedModifierHeight(constraints, relayoutHints, h);
+      bool const hasResolvedWidth =
+          detail::hasResolvedModifierWidth(constraints, relayoutHints, state->hasSizeWidth);
+      bool const hasResolvedHeight =
+          detail::hasResolvedModifierHeight(constraints, relayoutHints, state->hasSizeHeight);
+      LayoutConstraints innerConstraints =
+          modifierInnerConstraints(constraints, pad, relayoutHints, w, h,
+                                   state->hasSizeWidth, state->hasSizeHeight);
+      if (rawContent) {
+        rawContent->relayout(innerConstraints);
+      }
+      Size const contentSize = rawContent ? rawContent->size() : Size{};
+      Size nextSize{contentSize.width + padL + padR, contentSize.height + padT + padB};
+      if (hasResolvedWidth) {
+        nextSize.width = resolvedWidth;
+      } else {
+        nextSize.width = std::max(nextSize.width, constraints.minWidth);
+        if (std::isfinite(constraints.maxWidth)) {
+          nextSize.width = std::min(nextSize.width, constraints.maxWidth);
+        }
+      }
+      if (hasResolvedHeight) {
+        nextSize.height = resolvedHeight;
+      } else {
+        nextSize.height = std::max(nextSize.height, constraints.minHeight);
+        if (std::isfinite(constraints.maxHeight)) {
+          nextSize.height = std::min(nextSize.height, constraints.maxHeight);
+        }
+      }
+      rawWrapper->setSize(Size{positive(nextSize.width), positive(nextSize.height)});
+      rawWrapper->setTransform(state->transform.evaluate());
+      if (rawContent) {
+        rawContent->setPosition(Point{padL, padT});
+      }
+      auto children = rawWrapper->children();
+      for (std::size_t i = 1; i < children.size(); ++i) {
+        if (children[i]) {
+          children[i]->relayout(fixedConstraints(rawWrapper->size()), false);
+        }
+      }
+    });
+  }
 
   return wrapper;
 }

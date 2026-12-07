@@ -101,6 +101,7 @@ VulkanFrameRecorder::VulkanFrameRecorder(VulkanFrameRecorder &&other) noexcept
       allocator(std::exchange(other.allocator, VK_NULL_HANDLE)),
       device(std::exchange(other.device, VK_NULL_HANDLE)),
       descriptorPool(std::exchange(other.descriptorPool, VK_NULL_HANDLE)),
+      preparedBuffersReady(std::exchange(other.preparedBuffersReady, false)),
       rootClip(other.rootClip),
       glyphAtlasGeneration(std::exchange(other.glyphAtlasGeneration, 0)),
       geometrySignaturesPrepared(std::exchange(other.geometrySignaturesPrepared, false)),
@@ -132,6 +133,7 @@ VulkanFrameRecorder &VulkanFrameRecorder::operator=(VulkanFrameRecorder &&other)
   allocator = std::exchange(other.allocator, VK_NULL_HANDLE);
   device = std::exchange(other.device, VK_NULL_HANDLE);
   descriptorPool = std::exchange(other.descriptorPool, VK_NULL_HANDLE);
+  preparedBuffersReady = std::exchange(other.preparedBuffersReady, false);
   rootClip = other.rootClip;
   glyphAtlasGeneration = std::exchange(other.glyphAtlasGeneration, 0);
   geometrySignaturesPrepared = std::exchange(other.geometrySignaturesPrepared, false);
@@ -170,6 +172,7 @@ void VulkanFrameRecorder::clear() {
   allocator = VK_NULL_HANDLE;
   device = VK_NULL_HANDLE;
   descriptorPool = VK_NULL_HANDLE;
+  preparedBuffersReady = false;
   ops.clear();
   quads.clear();
   rects.clear();

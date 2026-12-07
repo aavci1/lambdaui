@@ -309,9 +309,50 @@ void mountOverlay(OverlayEntry& entry, Size windowSize, Runtime& runtime,
   }
   updateTrackedAnchor(entry, runtime.window());
   if (contentNode && updateAutoFlipPlacement(entry, windowSize, contentBoundsFor(contentNode.get()))) {
+    contentNode->invalidateSubtreeLayout();
     contentNode->relayout(constraints);
   }
   rebuildOverlayRoot(entry, windowSize, runtime.window(), std::move(contentNode));
+}
+
+void rebuildSingleEntry(OverlayEntry& entry, Size windowSize, Runtime& runtime) {
+  LayoutConstraints const constraints = overlayConstraints(windowSize, entry.config);
+  std::unique_ptr<scenegraph::SceneNode> contentNode = takeMountedContentNode(entry);
+  if (contentNode) {
+    if (!contentNode->relayout(constraints)) {
+      contentNode->setSize(Size{constraints.maxWidth, constraints.maxHeight});
+    }
+    updateTrackedAnchor(entry, runtime.window());
+    if (updateAutoFlipPlacement(entry, windowSize, contentBoundsFor(contentNode.get()))) {
+      contentNode->invalidateSubtreeLayout();
+      if (!contentNode->relayout(constraints)) {
+        contentNode->setSize(Size{constraints.maxWidth, constraints.maxHeight});
+      }
+    }
+    rebuildOverlayRoot(entry, windowSize, runtime.window(), std::move(contentNode));
+  } else {
+    mountOverlay(entry, windowSize, runtime, constraints);
+  }
+  entry.lastRebuildWindowSize = windowSize;
+}
+
+bool sameRectApprox(std::optional<Rect> const& a, std::optional<Rect> const& b) noexcept {
+  if (a.has_value() != b.has_value()) {
+    return false;
+  }
+  if (!a.has_value()) {
+    return true;
+  }
+  constexpr float eps = 0.01f;
+  return std::fabs(a->x - b->x) <= eps &&
+         std::fabs(a->y - b->y) <= eps &&
+         std::fabs(a->width - b->width) <= eps &&
+         std::fabs(a->height - b->height) <= eps;
+}
+
+bool sameSizeApprox(Size a, Size b) noexcept {
+  constexpr float eps = 0.01f;
+  return std::fabs(a.width - b.width) <= eps && std::fabs(a.height - b.height) <= eps;
 }
 
 } // namespace
@@ -358,22 +399,26 @@ std::tuple<Reactive::SmallFn<void(Element, OverlayConfig)>, Reactive::SmallFn<vo
 
 void OverlayManager::rebuild(Size windowSize, Runtime& runtime) {
   for (auto& entryPtr : overlays_) {
+    rebuildSingleEntry(*entryPtr, windowSize, runtime);
+  }
+}
+
+void OverlayManager::syncTrackedAnchors(Size windowSize, Runtime& runtime) {
+  for (auto& entryPtr : overlays_) {
     OverlayEntry& entry = *entryPtr;
-    LayoutConstraints const constraints = overlayConstraints(windowSize, entry.config);
-    std::unique_ptr<scenegraph::SceneNode> contentNode = takeMountedContentNode(entry);
-    if (contentNode) {
-      if (!contentNode->relayout(constraints)) {
-        contentNode->setSize(Size{constraints.maxWidth, constraints.maxHeight});
-      }
-      updateTrackedAnchor(entry, runtime.window());
-      if (updateAutoFlipPlacement(entry, windowSize, contentBoundsFor(contentNode.get()))) {
-        if (!contentNode->relayout(constraints)) {
-          contentNode->setSize(Size{constraints.maxWidth, constraints.maxHeight});
-        }
-      }
-      rebuildOverlayRoot(entry, windowSize, runtime.window(), std::move(contentNode));
-    } else {
-      mountOverlay(entry, windowSize, runtime, constraints);
+    bool const tracksAnchor = entry.config.anchorTrackComponentKey.has_value() ||
+                              entry.config.anchorTrackLeafKey.has_value();
+    if (!tracksAnchor) {
+      continue;
+    }
+    if (entry.sceneGraph.root().children().empty() ||
+        !sameSizeApprox(entry.lastRebuildWindowSize, windowSize)) {
+      rebuildSingleEntry(entry, windowSize, runtime);
+      continue;
+    }
+    std::optional<Rect> const tracked = trackedAnchorRect(runtime.window(), entry.config);
+    if (tracked && !sameRectApprox(tracked, entry.config.anchor)) {
+      rebuildSingleEntry(entry, windowSize, runtime);
     }
   }
 }

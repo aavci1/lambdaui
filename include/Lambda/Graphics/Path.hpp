@@ -90,7 +90,9 @@ private:
   std::vector<Command> commands_;
   std::vector<float> data_;
   mutable Rect cachedBounds_{};
+  mutable uint64_t cachedHash_ = 0;
   mutable bool boundsDirty_ = true;
+  mutable bool hashDirty_ = true;
 
   void pushCommand(CommandType type, PathWinding w, std::initializer_list<float> params);
   void invalidateBounds();

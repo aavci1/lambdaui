@@ -75,6 +75,13 @@ bool sameLayoutScalar(float a, float b) noexcept {
   return std::fabs(a - b) <= epsilon;
 }
 
+bool sameLayoutConstraints(LayoutConstraints const& a, LayoutConstraints const& b) noexcept {
+  return sameLayoutScalar(a.maxWidth, b.maxWidth) &&
+         sameLayoutScalar(a.maxHeight, b.maxHeight) &&
+         sameLayoutScalar(a.minWidth, b.minWidth) &&
+         sameLayoutScalar(a.minHeight, b.minHeight);
+}
+
 bool sameTextLayoutGeometry(TextLayoutOptions const& options,
                             Rect const& a,
                             Rect const& b) noexcept {
@@ -248,7 +255,8 @@ void relayoutToFixedSizeIfNeeded(scenegraph::SceneNode& node, Size const& size) 
   LayoutConstraints const constraints = fixedConstraints(size);
   Size const currentSize = node.size();
   if (sameLayoutScalar(currentSize.width, size.width) &&
-      sameLayoutScalar(currentSize.height, size.height)) {
+      sameLayoutScalar(currentSize.height, size.height) &&
+      !node.isSubtreeLayoutDirty()) {
     node.setLayoutConstraints(constraints);
     return;
   }
@@ -312,7 +320,29 @@ struct MountedLayoutChild {
   float minMainSize = 0.f;
   bool mountsWhenCollapsed = false;
   bool fillsStack = false;
+  bool hasIntrinsicCache = false;
+  std::uint32_t cachedLayoutRevision = 0;
+  LayoutConstraints cachedIntrinsicConstraints{};
+  Size cachedIntrinsicSize{};
 };
+
+Size measureMountedChildIntrinsic(MountedLayoutChild& child, LayoutConstraints const& constraints) {
+  if (!child.node) {
+    return Size{};
+  }
+  std::uint32_t const revision = child.node->layoutRevision();
+  if (child.hasIntrinsicCache && child.cachedLayoutRevision == revision &&
+      sameLayoutConstraints(child.cachedIntrinsicConstraints, constraints)) {
+    return child.cachedIntrinsicSize;
+  }
+  (void)child.node->relayout(constraints, false);
+  Size const measured = child.node->size();
+  child.hasIntrinsicCache = true;
+  child.cachedLayoutRevision = child.node->layoutRevision();
+  child.cachedIntrinsicConstraints = constraints;
+  child.cachedIntrinsicSize = measured;
+  return measured;
+}
 
 void setMountedLayoutPosition(MountedLayoutChild& child, Point origin) {
   if (!child.node) {
@@ -527,12 +557,8 @@ void layoutMountedVStack(scenegraph::SceneNode& group,
 
   std::vector<Size> sizes;
   sizes.reserve(mountedChildren.size());
-  for (MountedLayoutChild const& child : mountedChildren) {
-    if (child.node && child.node->relayout(childConstraints)) {
-      sizes.push_back(child.node->size());
-    } else {
-      sizes.push_back(child.node ? child.node->size() : Size{});
-    }
+  for (MountedLayoutChild& child : mountedChildren) {
+    sizes.push_back(measureMountedChildIntrinsic(child, childConstraints));
   }
 
   std::vector<std::size_t> const activeIndices = activeMountedIndices(mountedChildren, sizes);
@@ -575,12 +601,8 @@ void layoutMountedHStack(scenegraph::SceneNode& group,
 
   std::vector<Size> initialSizes;
   initialSizes.reserve(mountedChildren.size());
-  for (MountedLayoutChild const& child : mountedChildren) {
-    if (child.node && child.node->relayout(initialConstraints)) {
-      initialSizes.push_back(child.node->size());
-    } else {
-      initialSizes.push_back(child.node ? child.node->size() : Size{});
-    }
+  for (MountedLayoutChild& child : mountedChildren) {
+    initialSizes.push_back(measureMountedChildIntrinsic(child, initialConstraints));
   }
   std::vector<std::size_t> const activeIndices = activeMountedIndices(mountedChildren, initialSizes);
   std::vector<layout::StackMainAxisChild> stackChildren =
@@ -595,12 +617,24 @@ void layoutMountedHStack(scenegraph::SceneNode& group,
   float rowInnerHeight = 0.f;
   for (std::size_t layoutIndex = 0; layoutIndex < activeIndices.size(); ++layoutIndex) {
     std::size_t const childIndex = activeIndices[layoutIndex];
+    float const assignedChildWidth = layoutIndex < mainLayout.mainSizes.size()
+                                         ? mainLayout.mainSizes[layoutIndex]
+                                         : std::numeric_limits<float>::infinity();
+    if (sameLayoutScalar(assignedChildWidth, initialSizes[childIndex].width)) {
+      rowSizes.push_back(initialSizes[childIndex]);
+      rowInnerHeight = std::max(rowInnerHeight, initialSizes[childIndex].height);
+      continue;
+    }
     LayoutConstraints childMeasure = stackChildConstraints(constraints);
-    childMeasure.maxWidth = layoutIndex < mainLayout.mainSizes.size()
-                                ? mainLayout.mainSizes[layoutIndex]
-                                : std::numeric_limits<float>::infinity();
+    childMeasure.maxWidth = assignedChildWidth;
+    if (std::isfinite(assignedChildWidth)) {
+      childMeasure.minWidth = std::max(0.f, assignedChildWidth);
+    }
     childMeasure.maxHeight = stretchCrossAxis ? nextAssignedHeight
                                               : std::numeric_limits<float>::infinity();
+    if (stretchCrossAxis && positiveFinite(nextAssignedHeight)) {
+      childMeasure.minHeight = nextAssignedHeight;
+    }
     layout::clampLayoutMinToMax(childMeasure);
     MountedLayoutChild const& child = mountedChildren[childIndex];
     if (child.node && child.node->relayout(childMeasure)) {
@@ -638,12 +672,8 @@ void layoutMountedZStack(scenegraph::SceneNode& group,
 
   std::vector<Size> sizes;
   sizes.reserve(mountedChildren.size());
-  for (MountedLayoutChild const& child : mountedChildren) {
-    if (child.node && child.node->relayout(childMeasure)) {
-      sizes.push_back(child.node->size());
-    } else {
-      sizes.push_back(child.node ? child.node->size() : Size{});
-    }
+  for (MountedLayoutChild& child : mountedChildren) {
+    sizes.push_back(measureMountedChildIntrinsic(child, childMeasure));
     width = std::max(width, sizes.back().width);
     height = std::max(height, sizes.back().height);
   }
@@ -781,12 +811,13 @@ std::unique_ptr<scenegraph::SceneNode> mountRectangle(Rectangle const&, MountCon
 }
 
 std::unique_ptr<scenegraph::SceneNode> mountText(Text const& text, MountContext& ctx) {
-  std::optional<Reactive::Signal<Theme>> themeSignal = ctx.environmentBinding().signal<ThemeKey>();
-  Theme const fallbackTheme = themeSignal ? themeSignal->peek() : ctx.environmentBinding().value<ThemeKey>();
-  Theme const& theme = themeSignal ? themeSignal->peek() : fallbackTheme;
-  Font const baseFont = text.font;
+  EnvironmentBinding const& env = ctx.environmentBinding();
+  std::optional<Reactive::Signal<Theme>> themeSignal = env.signal<ThemeKey>();
+  Theme const& theme = themeSignal ? themeSignal->peek() : env.peekRef<ThemeKey>();
+  Font const& baseFont = text.font;
   Font const font = resolveFont(baseFont, theme.bodyFont, theme);
-  Color const color = resolveColor(text.color.evaluate(), theme.labelColor, theme);
+  Color const rawInitialColor = text.color.evaluate();
+  Color const color = resolveColor(rawInitialColor, theme.labelColor, theme);
   TextLayoutOptions const options = textLayoutOptions(text);
   std::string const initialText = text.text.evaluate();
 
@@ -798,80 +829,171 @@ std::unique_ptr<scenegraph::SceneNode> mountText(Text const& text, MountContext&
   auto* rawNode = node.get();
   rawNode->setLayoutConstraints(ctx.constraints());
   TextSystem* textSystemForRelayout = &ctx.textSystem();
-  Reactive::Bindable<std::string> relayoutTextBinding = text.text;
-  Reactive::Bindable<Color> relayoutColorBinding = text.color;
-  rawNode->setRelayout([rawNode, relayoutTextBinding = std::move(relayoutTextBinding),
-                        relayoutColorBinding = std::move(relayoutColorBinding),
-                        textSystemForRelayout, baseFont, fallbackTheme, themeSignal, options,
-                        wrapping = text.wrapping, lastText = initialText, lastColor = color,
-                        lastFont = font, lastBox = initialLayout.box](LayoutConstraints const& constraints) mutable {
-    Theme const& currentTheme = themeSignal ? themeSignal->peek() : fallbackTheme;
-    Font const currentFont = resolveFont(baseFont, currentTheme.bodyFont, currentTheme);
-    std::string const currentText = relayoutTextBinding.evaluate();
-    Color const currentColor =
-        resolveColor(relayoutColorBinding.evaluate(), currentTheme.labelColor, currentTheme);
-    TextLayoutResult currentLayout =
-        computeTextLayout(*textSystemForRelayout, currentText, currentFont, currentColor,
-                          options, wrapping, constraints, rawNode->size(), true);
-    rawNode->setSize(currentLayout.size);
-    if (sameTextLayoutInputs(currentText, currentColor, currentFont, currentLayout.box,
-                             lastText, lastColor, lastFont, lastBox, options)) {
-      return;
-    }
-    rawNode->setLayout(std::move(currentLayout.layout));
-    lastText = currentText;
-    lastColor = currentColor;
-    lastFont = currentFont;
-    lastBox = currentLayout.box;
+  bool const textReactive = text.text.isReactive();
+  bool const colorReactive = text.color.isReactive();
+  bool const themeDependent =
+      themeSignal.has_value() &&
+      (baseFont.isSemantic() || colorReactive || rawInitialColor.isSemantic());
+  bool const needsReactiveEffect = textReactive || colorReactive || themeDependent;
+
+  if (!needsReactiveEffect) {
+    struct StaticTextRelayout {
+      scenegraph::TextNode* node;
+      TextSystem* textSystem;
+      std::string text;
+      Font font;
+      Color color;
+      TextLayoutOptions options;
+      TextWrapping wrapping;
+      Rect lastBox;
+    };
+    auto state = std::make_shared<StaticTextRelayout>(StaticTextRelayout{
+        .node = rawNode,
+        .textSystem = textSystemForRelayout,
+        .text = initialText,
+        .font = font,
+        .color = color,
+        .options = options,
+        .wrapping = text.wrapping,
+        .lastBox = initialLayout.box,
+    });
+    rawNode->setRelayout([state = std::move(state)](LayoutConstraints const& constraints) {
+      Size const nextSize = measuredTextFrameSize(
+          *state->textSystem, state->text, state->font, state->color,
+          state->options, state->wrapping, constraints);
+      Rect const nextBox{0.f, 0.f, finiteOrZero(nextSize.width), finiteOrZero(nextSize.height)};
+      state->node->setSize(Size{nextBox.width, nextBox.height});
+      if (sameTextLayoutGeometry(state->options, nextBox, state->lastBox)) {
+        return;
+      }
+      auto layout = canUseDirectTextLayout(state->options)
+                        ? state->textSystem->layout(state->text, state->font, state->color,
+                                                    directTextMaxWidth(state->options, nextBox),
+                                                    state->options)
+                        : state->textSystem->layout(state->text, state->font, state->color,
+                                                    nextBox, state->options);
+      state->node->setLayout(std::move(layout));
+      state->lastBox = nextBox;
+    });
+    return node;
+  }
+
+  struct ReactiveTextState {
+    scenegraph::TextNode* node;
+    TextSystem* textSystem;
+    Reactive::Bindable<std::string> textBinding;
+    Reactive::Bindable<Color> colorBinding;
+    EnvironmentBinding env;
+    std::optional<Reactive::Signal<Theme>> themeSignal;
+    Font baseFont;
+    TextLayoutOptions options;
+    TextWrapping wrapping;
+    std::string lastText;
+    Color lastColor;
+    Font lastFont;
+    Rect lastBox;
+  };
+  auto state = std::make_shared<ReactiveTextState>(ReactiveTextState{
+      .node = rawNode,
+      .textSystem = textSystemForRelayout,
+      .textBinding = text.text,
+      .colorBinding = text.color,
+      .env = env,
+      .themeSignal = themeSignal,
+      .baseFont = baseFont,
+      .options = options,
+      .wrapping = text.wrapping,
+      .lastText = initialText,
+      .lastColor = color,
+      .lastFont = font,
+      .lastBox = initialLayout.box,
   });
 
-  if (text.text.isReactive() || text.color.isReactive() || themeSignal.has_value()) {
-    Reactive::Bindable<std::string> textBinding = text.text;
-    Reactive::Bindable<Color> colorBinding = text.color;
-    TextSystem* textSystem = &ctx.textSystem();
-    LayoutConstraints constraints = ctx.constraints();
-    TextWrapping wrapping = text.wrapping;
-    Reactive::SmallFn<void()> requestRedraw = ctx.redrawCallback();
-    Reactive::withOwner(ctx.owner(), [rawNode, textBinding = std::move(textBinding), textSystem,
-                                      colorBinding = std::move(colorBinding), baseFont, fallbackTheme, themeSignal,
-                                      options, constraints, wrapping,
-                                      requestRedraw = std::move(requestRedraw)]() mutable {
-      Reactive::Effect([rawNode, textBinding, colorBinding, textSystem, baseFont, fallbackTheme, themeSignal,
-                        options, constraints, wrapping, requestRedraw,
-                        lastText = std::optional<std::string>{}, lastColor = std::optional<Color>{},
-                        lastFont = std::optional<Font>{}, lastBox = std::optional<Rect>{}]() mutable {
-        Theme const& currentTheme = themeSignal ? themeSignal->get() : fallbackTheme;
-        Font const currentFont = resolveFont(baseFont, currentTheme.bodyFont, currentTheme);
-        std::string const currentText = textBinding.evaluate();
-        Color const currentColor = resolveColor(colorBinding.evaluate(), currentTheme.labelColor, currentTheme);
-        LayoutConstraints const currentConstraints =
-            kTextContentChangesTriggerReflow
-                ? constraints
-                : (rawNode->hasLayoutConstraints() ? rawNode->layoutConstraints() : constraints);
-        TextLayoutResult currentLayout =
-            computeTextLayout(*textSystem, currentText, currentFont, currentColor,
-                              options, wrapping, currentConstraints, rawNode->size(),
-                              kTextContentChangesTriggerReflow);
-        if (lastText && lastColor && lastFont && lastBox &&
-            sameTextLayoutInputs(currentText, currentColor, currentFont, currentLayout.box,
-                                 *lastText, *lastColor, *lastFont, *lastBox, options)) {
-          return;
-        }
-        lastText = currentText;
-        lastColor = currentColor;
-        lastFont = currentFont;
-        lastBox = currentLayout.box;
-        rawNode->setSize(currentLayout.size);
-        rawNode->setLayout(std::move(currentLayout.layout));
-        if (currentLayout.resized && kTextContentChangesTriggerReflow) {
-          relayoutNearestLayoutOwner(*rawNode);
-        }
-        if (requestRedraw) {
-          requestRedraw();
-        }
-      });
+  rawNode->setRelayout([state](LayoutConstraints const& constraints) {
+    Theme const& currentTheme =
+        state->themeSignal ? state->themeSignal->peek() : state->env.peekRef<ThemeKey>();
+    Font const currentFont = resolveFont(state->baseFont, currentTheme.bodyFont, currentTheme);
+    std::string const currentText = state->textBinding.evaluate();
+    Color const currentColor =
+        resolveColor(state->colorBinding.evaluate(), currentTheme.labelColor, currentTheme);
+    Size const nextSize = measuredTextFrameSize(
+        *state->textSystem, currentText, currentFont, currentColor,
+        state->options, state->wrapping, constraints);
+    Rect const nextBox{0.f, 0.f, finiteOrZero(nextSize.width), finiteOrZero(nextSize.height)};
+    state->node->setSize(Size{nextBox.width, nextBox.height});
+    if (sameTextLayoutInputs(currentText, currentColor, currentFont, nextBox,
+                             state->lastText, state->lastColor, state->lastFont,
+                             state->lastBox, state->options)) {
+      return;
+    }
+    auto layout = canUseDirectTextLayout(state->options)
+                      ? state->textSystem->layout(currentText, currentFont, currentColor,
+                                                  directTextMaxWidth(state->options, nextBox),
+                                                  state->options)
+                      : state->textSystem->layout(currentText, currentFont, currentColor,
+                                                  nextBox, state->options);
+    state->node->setLayout(std::move(layout));
+    state->lastText = currentText;
+    state->lastColor = currentColor;
+    state->lastFont = currentFont;
+    state->lastBox = nextBox;
+  });
+
+  LayoutConstraints const initialConstraints = ctx.constraints();
+  Reactive::SmallFn<void()> requestRedraw = ctx.redrawCallback();
+  Reactive::withOwner(ctx.owner(), [state = std::move(state), initialConstraints,
+                                    requestRedraw = std::move(requestRedraw),
+                                    themeDependent]() mutable {
+    Reactive::Effect([state = std::move(state), initialConstraints,
+                      requestRedraw = std::move(requestRedraw),
+                      themeDependent, initialRun = true]() mutable {
+      Theme const& currentTheme =
+          state->themeSignal
+              ? (themeDependent ? state->themeSignal->get() : state->themeSignal->peek())
+              : state->env.peekRef<ThemeKey>();
+      Font const currentFont = resolveFont(state->baseFont, currentTheme.bodyFont, currentTheme);
+      std::string const currentText = state->textBinding.evaluate();
+      Color const currentColor =
+          resolveColor(state->colorBinding.evaluate(), currentTheme.labelColor, currentTheme);
+      bool const firstRun = initialRun;
+      initialRun = false;
+      if (firstRun && currentText == state->lastText && currentColor == state->lastColor &&
+          currentFont == state->lastFont) {
+        return;
+      }
+      LayoutConstraints const currentConstraints =
+          kTextContentChangesTriggerReflow
+              ? initialConstraints
+              : (state->node->hasLayoutConstraints() ? state->node->layoutConstraints()
+                                                     : initialConstraints);
+      if (currentText == state->lastText && currentColor == state->lastColor &&
+          currentFont == state->lastFont &&
+          sameLayoutConstraints(currentConstraints, state->node->layoutConstraints())) {
+        return;
+      }
+      TextLayoutResult currentLayout =
+          computeTextLayout(*state->textSystem, currentText, currentFont, currentColor,
+                            state->options, state->wrapping, currentConstraints,
+                            state->node->size(), kTextContentChangesTriggerReflow);
+      if (sameTextLayoutInputs(currentText, currentColor, currentFont, currentLayout.box,
+                               state->lastText, state->lastColor, state->lastFont,
+                               state->lastBox, state->options)) {
+        return;
+      }
+      state->lastText = currentText;
+      state->lastColor = currentColor;
+      state->lastFont = currentFont;
+      state->lastBox = currentLayout.box;
+      state->node->setSize(currentLayout.size);
+      state->node->setLayout(std::move(currentLayout.layout));
+      if (currentLayout.resized && kTextContentChangesTriggerReflow) {
+        relayoutNearestLayoutOwner(*state->node);
+      }
+      if (!firstRun && requestRedraw) {
+        requestRedraw();
+      }
     });
-  }
+  });
 
   return node;
 }
@@ -918,6 +1040,7 @@ std::unique_ptr<scenegraph::SceneNode> mountVStack(VStack const& stack, MountCon
   group->setLayoutFlow(scenegraph::LayoutFlow::VerticalStack);
   group->setLayoutSpacing(stack.spacing);
   auto mountedChildren = std::make_shared<std::vector<MountedLayoutChild>>();
+  mountedChildren->reserve(stack.children.size());
 
   Point nextCollapsedOrigin{};
   for (std::size_t childIndex = 0; childIndex < stack.children.size(); ++childIndex) {
@@ -938,6 +1061,7 @@ std::unique_ptr<scenegraph::SceneNode> mountVStack(VStack const& stack, MountCon
                                    nextCollapsedOrigin)
                : nextCollapsedOrigin;
     if (node) {
+      Size const intrinsicSize = node->size();
       if (active) {
         relayoutToFixedSizeIfNeeded(*node, slot->assignedSize);
       }
@@ -952,6 +1076,10 @@ std::unique_ptr<scenegraph::SceneNode> mountVStack(VStack const& stack, MountCon
           .minMainSize = child.minMainSize(),
           .mountsWhenCollapsed = child.mountsWhenCollapsed(),
           .fillsStack = child.is<Text>() || child.flexGrow() > 0.f,
+          .hasIntrinsicCache = true,
+          .cachedLayoutRevision = node->layoutRevision(),
+          .cachedIntrinsicConstraints = childConstraints,
+          .cachedIntrinsicSize = intrinsicSize,
       });
       group->appendChild(std::move(node));
     }
@@ -1022,27 +1150,50 @@ std::unique_ptr<scenegraph::SceneNode> mountHStack(HStack const& stack, MountCon
       computeStackMainAxisLayout(stackChildren, stack.spacing, assignedWidth,
                                  widthConstrained, stack.justifyContent);
 
-  rewindMeasuredChildren(ctx);
-
   LayoutHints rowHints{};
   rowHints.hStackCrossAlign = stack.alignment;
   std::vector<Size> rowSizes;
   rowSizes.reserve(activeIndices.size());
   float rowInnerHeight = 0.f;
+  bool needsSecondMeasure = false;
   for (std::size_t layoutIndex = 0; layoutIndex < activeIndices.size(); ++layoutIndex) {
     std::size_t const childIndex = activeIndices[layoutIndex];
-    LayoutConstraints childMeasure = stackChildConstraints(ctx.constraints());
-    childMeasure.maxWidth = layoutIndex < mainLayout.mainSizes.size()
-                                ? mainLayout.mainSizes[layoutIndex]
-                                : std::numeric_limits<float>::infinity();
-    childMeasure.maxHeight = stretchCrossAxis ? assignedHeight
-                                              : std::numeric_limits<float>::infinity();
-    layout::clampLayoutMinToMax(childMeasure);
-    ctx.measureContext().setChildIndex(childIndex);
-    Size const size = measureChild(stack.children[childIndex], ctx, childMeasure, rowHints,
-                                   true, stretchCrossAxis);
-    rowSizes.push_back(size);
-    rowInnerHeight = std::max(rowInnerHeight, size.height);
+    float const assignedChildWidth = layoutIndex < mainLayout.mainSizes.size()
+                                         ? mainLayout.mainSizes[layoutIndex]
+                                         : initialSizes[childIndex].width;
+    if (!sameLayoutScalar(assignedChildWidth, initialSizes[childIndex].width)) {
+      needsSecondMeasure = true;
+      break;
+    }
+  }
+  if (!needsSecondMeasure) {
+    for (std::size_t const childIndex : activeIndices) {
+      rowSizes.push_back(initialSizes[childIndex]);
+      rowInnerHeight = std::max(rowInnerHeight, initialSizes[childIndex].height);
+    }
+  } else {
+    rewindMeasuredChildren(ctx);
+    for (std::size_t layoutIndex = 0; layoutIndex < activeIndices.size(); ++layoutIndex) {
+      std::size_t const childIndex = activeIndices[layoutIndex];
+      float const assignedChildWidth = layoutIndex < mainLayout.mainSizes.size()
+                                           ? mainLayout.mainSizes[layoutIndex]
+                                           : std::numeric_limits<float>::infinity();
+      if (sameLayoutScalar(assignedChildWidth, initialSizes[childIndex].width)) {
+        rowSizes.push_back(initialSizes[childIndex]);
+        rowInnerHeight = std::max(rowInnerHeight, initialSizes[childIndex].height);
+        continue;
+      }
+      LayoutConstraints childMeasure = stackChildConstraints(ctx.constraints());
+      childMeasure.maxWidth = assignedChildWidth;
+      childMeasure.maxHeight = stretchCrossAxis ? assignedHeight
+                                                : std::numeric_limits<float>::infinity();
+      layout::clampLayoutMinToMax(childMeasure);
+      ctx.measureContext().setChildIndex(childIndex);
+      Size const size = measureChild(stack.children[childIndex], ctx, childMeasure, rowHints,
+                                     true, stretchCrossAxis);
+      rowSizes.push_back(size);
+      rowInnerHeight = std::max(rowInnerHeight, size.height);
+    }
   }
 
   float const rowCrossSize = heightConstrained ? assignedHeight : rowInnerHeight;
@@ -1057,6 +1208,7 @@ std::unique_ptr<scenegraph::SceneNode> mountHStack(HStack const& stack, MountCon
   group->setLayoutFlow(scenegraph::LayoutFlow::HorizontalStack);
   group->setLayoutSpacing(stack.spacing);
   auto mountedChildren = std::make_shared<std::vector<MountedLayoutChild>>();
+  mountedChildren->reserve(stack.children.size());
 
   Point nextCollapsedOrigin{};
   for (std::size_t childIndex = 0; childIndex < stack.children.size(); ++childIndex) {
@@ -1077,6 +1229,7 @@ std::unique_ptr<scenegraph::SceneNode> mountHStack(HStack const& stack, MountCon
                                    nextCollapsedOrigin)
                : nextCollapsedOrigin;
     if (node) {
+      Size const intrinsicSize = node->size();
       if (active) {
         relayoutToFixedSizeIfNeeded(*node, slot->assignedSize);
       }
@@ -1091,6 +1244,10 @@ std::unique_ptr<scenegraph::SceneNode> mountHStack(HStack const& stack, MountCon
           .minMainSize = child.minMainSize(),
           .mountsWhenCollapsed = child.mountsWhenCollapsed(),
           .fillsStack = child.is<Text>() || child.flexGrow() > 0.f,
+          .hasIntrinsicCache = true,
+          .cachedLayoutRevision = node->layoutRevision(),
+          .cachedIntrinsicConstraints = initialConstraints,
+          .cachedIntrinsicSize = intrinsicSize,
       });
       group->appendChild(std::move(node));
     }
@@ -1161,6 +1318,7 @@ std::unique_ptr<scenegraph::SceneNode> mountZStack(ZStack const& stack, MountCon
   auto group = std::make_unique<scenegraph::SceneNode>(
       Rect{0.f, 0.f, finiteOrZero(width), finiteOrZero(height)});
   auto mountedChildren = std::make_shared<std::vector<MountedLayoutChild>>();
+  mountedChildren->reserve(stack.children.size());
 
   for (std::size_t i = 0; i < stack.children.size(); ++i) {
     Element const& child = stack.children[i];
@@ -1179,6 +1337,7 @@ std::unique_ptr<scenegraph::SceneNode> mountZStack(ZStack const& stack, MountCon
         assignedHeight > 0.f && stack.verticalAlignment == Alignment::Stretch);
     auto node = child.mount(childCtx);
     if (node) {
+      Size const intrinsicSize = node->size();
       relayoutToFixedSizeIfNeeded(*node, childFrame);
       Point const origin{
           layout::hAlignOffset(childFrame.width, width, stack.horizontalAlignment),
@@ -1194,6 +1353,10 @@ std::unique_ptr<scenegraph::SceneNode> mountZStack(ZStack const& stack, MountCon
           .minMainSize = child.minMainSize(),
           .mountsWhenCollapsed = child.mountsWhenCollapsed(),
           .fillsStack = fillsStack,
+          .hasIntrinsicCache = true,
+          .cachedLayoutRevision = node->layoutRevision(),
+          .cachedIntrinsicConstraints = childMeasure,
+          .cachedIntrinsicSize = intrinsicSize,
       });
       group->appendChild(std::move(node));
     }

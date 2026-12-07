@@ -53,16 +53,21 @@ public:
     ctx.advanceChildSlot();
     Value const value = detail::readSelectorCopy(selector_);
     EnvironmentBinding const environment = ctx.environmentBinding();
-    for (SwitchCase<Value> const& candidate : cases_) {
-      if (candidate.value == value) {
-        Element element = candidate.factory();
+    Reactive::Scope measureScope;
+    return Reactive::untrack([&] {
+      return Reactive::withOwner(measureScope, [&] {
+        for (SwitchCase<Value> const& candidate : cases_) {
+          if (candidate.value == value) {
+            Element element = candidate.factory();
+            return detail::controlMeasureElement(
+                element, environment, textSystem, constraints, hints);
+          }
+        }
+        Element element = defaultFactory_();
         return detail::controlMeasureElement(
             element, environment, textSystem, constraints, hints);
-      }
-    }
-    Element element = defaultFactory_();
-    return detail::controlMeasureElement(
-        element, environment, textSystem, constraints, hints);
+      });
+    });
   }
 
   std::unique_ptr<scenegraph::SceneNode> mount(MountContext& ctx) const {

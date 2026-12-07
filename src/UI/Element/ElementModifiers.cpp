@@ -22,10 +22,25 @@ Mat3 scaleMatrix(Vec2 factors) {
   return Mat3::scale(finiteOr(factors.x, 1.f), finiteOr(factors.y, 1.f));
 }
 
+bool isIdentityMatrix(Mat3 const& m) noexcept {
+  Mat3 const id = Mat3::identity();
+  for (int i = 0; i < 9; ++i) {
+    if (m.m[i] != id.m[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 Reactive::Bindable<Mat3> composeTransform(Reactive::Bindable<Mat3> current,
                                           Reactive::Bindable<Mat3> next) {
-  if (!current.isReactive() && !next.isReactive()) {
-    return current.value() * next.value();
+  if (!current.isReactive()) {
+    if (isIdentityMatrix(current.value())) {
+      return next;
+    }
+    if (!next.isReactive()) {
+      return current.value() * next.value();
+    }
   }
   return Reactive::Bindable<Mat3>{
       [current = std::move(current), next = std::move(next)] {
@@ -148,6 +163,10 @@ Element Element::padding(Reactive::Bindable<EdgeInsets> insets) && {
 }
 
 Element Element::padding(Reactive::Bindable<float> all) && {
+  if (!all.isReactive()) {
+    writableModifiers().padding = EdgeInsets::uniform(all.value());
+    return std::move(*this);
+  }
   writableModifiers().padding = Reactive::Bindable<EdgeInsets>([all = std::move(all)] {
     return EdgeInsets::uniform(all.evaluate());
   });
@@ -156,6 +175,15 @@ Element Element::padding(Reactive::Bindable<float> all) && {
 
 Element Element::padding(Reactive::Bindable<float> top, Reactive::Bindable<float> right,
                          Reactive::Bindable<float> bottom, Reactive::Bindable<float> left) && {
+  if (!top.isReactive() && !right.isReactive() && !bottom.isReactive() && !left.isReactive()) {
+    writableModifiers().padding = EdgeInsets{
+        .top = top.value(),
+        .right = right.value(),
+        .bottom = bottom.value(),
+        .left = left.value(),
+    };
+    return std::move(*this);
+  }
   writableModifiers().padding = Reactive::Bindable<EdgeInsets>(
       [top = std::move(top), right = std::move(right), bottom = std::move(bottom),
        left = std::move(left)] {
@@ -175,6 +203,10 @@ Element Element::fill(Reactive::Bindable<FillStyle> style) && {
 }
 
 Element Element::fill(Reactive::Bindable<Color> color) && {
+  if (!color.isReactive()) {
+    writableModifiers().fill = FillStyle::solid(color.value());
+    return std::move(*this);
+  }
   writableModifiers().fill = Reactive::Bindable<FillStyle>([color = std::move(color)] {
     return FillStyle::solid(color.evaluate());
   });
@@ -215,6 +247,10 @@ Element Element::stroke(Reactive::Bindable<StrokeStyle> style) && {
 }
 
 Element Element::stroke(Reactive::Bindable<Color> color, Reactive::Bindable<float> width) && {
+  if (!color.isReactive() && !width.isReactive()) {
+    writableModifiers().stroke = StrokeStyle::solid(color.value(), width.value());
+    return std::move(*this);
+  }
   writableModifiers().stroke = Reactive::Bindable<StrokeStyle>(
       [color = std::move(color), width = std::move(width)] {
         return StrokeStyle::solid(color.evaluate(), width.evaluate());
@@ -228,6 +264,10 @@ Element Element::cornerRadius(Reactive::Bindable<CornerRadius> radius) && {
 }
 
 Element Element::cornerRadius(Reactive::Bindable<float> radius) && {
+  if (!radius.isReactive()) {
+    writableModifiers().cornerRadius = CornerRadius(radius.value());
+    return std::move(*this);
+  }
   writableModifiers().cornerRadius = Reactive::Bindable<CornerRadius>([radius = std::move(radius)] {
     return CornerRadius(radius.evaluate());
   });
@@ -249,8 +289,15 @@ Element Element::opacity(Reactive::Bindable<float> opacity, bool flattenOpacity)
 }
 
 Element Element::position(Reactive::Bindable<Vec2> p) && {
-  writableModifiers().positionX = Reactive::Bindable<float>([p] { return p.evaluate().x; });
-  writableModifiers().positionY = Reactive::Bindable<float>([p] { return p.evaluate().y; });
+  detail::ElementModifiers& modifiers = writableModifiers();
+  if (!p.isReactive()) {
+    Vec2 const v = p.value();
+    modifiers.positionX = v.x;
+    modifiers.positionY = v.y;
+    return std::move(*this);
+  }
+  modifiers.positionX = Reactive::Bindable<float>([p] { return p.evaluate().x; });
+  modifiers.positionY = Reactive::Bindable<float>([p] { return p.evaluate().y; });
   return std::move(*this);
 }
 

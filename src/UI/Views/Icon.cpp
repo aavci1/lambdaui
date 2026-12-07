@@ -38,16 +38,21 @@ std::string encodeUtf8(char32_t cp) {
 Element Icon::body() const {
     auto theme = useEnvironment<ThemeKey>();
 
-    Reactive::Bindable<IconName> nameBinding = name;
-    float const s = resolveFloat(size, theme().bodyFont.size);
-    float const w = resolveFloat(weight, theme().bodyFont.weight);
+    Theme const& currentTheme = theme();
+    float const s = resolveFloat(size, currentTheme.bodyFont.size);
+    float const w = resolveFloat(weight, currentTheme.bodyFont.weight);
+
+    Reactive::Bindable<std::string> glyphText =
+        !name.isReactive()
+            ? Reactive::Bindable<std::string>{encodeUtf8(static_cast<char32_t>(name.value()))}
+            : Reactive::Bindable<std::string>{[nameBinding = name] {
+                return encodeUtf8(static_cast<char32_t>(nameBinding.evaluate()));
+              }};
 
     return Text {
-        .text = [nameBinding] {
-            return encodeUtf8(static_cast<char32_t>(nameBinding.evaluate()));
-        },
+        .text = std::move(glyphText),
         .font = Font {
-            .family = theme().iconFontFamily,
+            .family = currentTheme.iconFontFamily,
             .size = s,
             .weight = w,
         },

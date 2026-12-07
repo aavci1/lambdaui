@@ -131,28 +131,6 @@ std::any const *findSortValue(TableView::Item const &item, std::size_t columnInd
     return nullptr;
 }
 
-bool shouldPlaceBefore(TableView::Item const &lhs, TableView::Item const &rhs, std::size_t columnIndex,
-                       TableColumn::Sort const &sort, bool ascending) {
-    std::any const *lhsValue = findSortValue(lhs, columnIndex);
-    std::any const *rhsValue = findSortValue(rhs, columnIndex);
-
-    bool const lhsPresent = lhsValue && lhsValue->has_value();
-    bool const rhsPresent = rhsValue && rhsValue->has_value();
-    if (lhsPresent != rhsPresent) {
-        return lhsPresent;
-    }
-    if (!lhsPresent) {
-        return false;
-    }
-
-    bool const lhsBeforeRhs = sort.less(*lhsValue, *rhsValue);
-    bool const rhsBeforeLhs = sort.less(*rhsValue, *lhsValue);
-    if (lhsBeforeRhs == rhsBeforeLhs) {
-        return false;
-    }
-    return ascending ? lhsBeforeRhs : rhsBeforeLhs;
-}
-
 Element sortIndicator(std::size_t columnIndex,
                       Theme const &theme,
                       Signal<int> sortColumn,
@@ -249,9 +227,24 @@ std::vector<std::size_t> sortedItemOrder(std::vector<TableView::Item> const &ite
     std::vector<std::size_t> order(items.size());
     std::iota(order.begin(), order.end(), 0u);
     if (TableColumn::Sort const *sort = activeSort(columns, activeColumn)) {
+        std::size_t const col = static_cast<std::size_t>(activeColumn);
+        std::vector<std::any const *> sortKeys(items.size(), nullptr);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            std::any const *val = findSortValue(items[i], col);
+            if (val && val->has_value()) {
+                sortKeys[i] = val;
+            }
+        }
         std::stable_sort(order.begin(), order.end(), [&](std::size_t lhsIndex, std::size_t rhsIndex) {
-            return shouldPlaceBefore(items[lhsIndex], items[rhsIndex], static_cast<std::size_t>(activeColumn), *sort,
-                                     ascending);
+            std::any const *lhsVal = sortKeys[lhsIndex];
+            std::any const *rhsVal = sortKeys[rhsIndex];
+            if ((lhsVal != nullptr) != (rhsVal != nullptr)) {
+                return lhsVal != nullptr;
+            }
+            if (!lhsVal) {
+                return false;
+            }
+            return ascending ? sort->less(*lhsVal, *rhsVal) : sort->less(*rhsVal, *lhsVal);
         });
     }
     return order;
@@ -429,9 +422,15 @@ Element TableView::body() const {
                showDividers = showDividers,
                resolved,
                sortColumn,
-               sortAscending] {
+               sortAscending,
+               initialRun = true]() mutable {
         int const column = activeSort(columns, sortColumn.get()) ? sortColumn.get() : -1;
-        renderedRows = buildRenderedRows(items, rows, columns, column, sortAscending.get(), showDividers, resolved);
+        bool const asc = sortAscending.get();
+        if (initialRun) {
+            initialRun = false;
+            return;
+        }
+        renderedRows = buildRenderedRows(items, rows, columns, column, asc, showDividers, resolved);
     });
 
     Element bodyContent = Element {For<RenderedTableRow>(
@@ -439,9 +438,8 @@ Element TableView::body() const {
         [](RenderedTableRow const &row) {
             return row.key;
         },
-        [layout](RenderedTableRow const &row) {
-            Element element = row.row;
-            return std::move(element).environment<TableLayoutContextKey>(layout);
+        [](RenderedTableRow const &row) {
+            return row.row;
         },
         0.f,
         Alignment::Stretch
@@ -462,7 +460,7 @@ Element TableView::body() const {
         if (!items.empty()) {
             headerRow = decorateHeader(std::move(headerRow), columns, theme(), sortColumn, sortAscending);
         }
-        childrenList.push_back(std::move(headerRow).environment<TableLayoutContextKey>(layout));
+        childrenList.push_back(std::move(headerRow));
         if (showDividers && (!items.empty() || !rows.empty())) {
             childrenList.push_back(divider(resolved.dividerColor, resolved.dividerInsetH));
         }
@@ -474,7 +472,8 @@ Element TableView::body() const {
         .alignment = Alignment::Stretch,
         .children = std::move(childrenList),
     }
-        .fill(FillStyle::solid(resolved.backgroundColor));
+        .fill(FillStyle::solid(resolved.backgroundColor))
+        .environment<TableLayoutContextKey>(std::move(layout));
 }
 
 } // namespace lambdaui

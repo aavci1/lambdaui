@@ -16,7 +16,7 @@ struct ByteRange {
     int end = 0;
 };
 
-bool utf8DecodeAt(std::string const &s, int i, char32_t &outCp, int &outLen) {
+bool utf8DecodeViewAt(std::string_view s, int i, char32_t &outCp, int &outLen) noexcept {
     int const n = static_cast<int>(s.size());
     if (i < 0 || i >= n) {
         return false;
@@ -58,6 +58,10 @@ bool utf8DecodeAt(std::string const &s, int i, char32_t &outCp, int &outLen) {
         return true;
     }
     return false;
+}
+
+bool utf8DecodeAt(std::string const &s, int i, char32_t &outCp, int &outLen) {
+    return utf8DecodeViewAt(s, i, outCp, outLen);
 }
 
 bool isSpaceChar(char32_t cp) {
@@ -377,13 +381,10 @@ bool shouldCoalesceInsert(std::string const &prev, int pos, std::string_view ins
     if (inserted.empty()) {
         return false;
     }
-    std::string const chunk(inserted);
-    if (utf8NextChar(chunk, 0) != static_cast<int>(chunk.size())) {
-        return false;
-    }
     char32_t insCp = 0;
     int insLen = 1;
-    if (!utf8DecodeAt(chunk, 0, insCp, insLen)) {
+    if (!utf8DecodeViewAt(inserted, 0, insCp, insLen) ||
+        insLen != static_cast<int>(inserted.size())) {
         return false;
     }
     if (isSpaceChar(insCp)) {
@@ -453,16 +454,6 @@ std::pair<int, int> TextEditSelection::ordered() const noexcept {
 
 namespace {
 
-float lineMinXForCtLine(TextLayout const &layout, std::uint32_t ctLine) {
-    float m = std::numeric_limits<float>::infinity();
-    for (auto const &pr : layout.runs) {
-        if (pr.ctLineIndex == ctLine) {
-            m = std::min(m, pr.origin.x);
-        }
-    }
-    return std::isfinite(m) ? m : 0.f;
-}
-
 std::vector<TextLayout::PlacedRun const *> runsForLineSorted(TextLayout const &layout,
                                                              std::uint32_t ctLine) {
     std::vector<TextLayout::PlacedRun const *> out;
@@ -475,12 +466,127 @@ std::vector<TextLayout::PlacedRun const *> runsForLineSorted(TextLayout const &l
     return out;
 }
 
+float caretXForIndexedRuns(TextLayout const &layout, LineMetrics const &line,
+                           std::uint32_t const *runIndices, std::size_t runCount,
+                           int byteOffset) noexcept {
+    if (runCount == 0) {
+        return 0.f;
+    }
+
+    int const b = byteOffset;
+    if (b < line.byteStart) {
+        return layout.runs[runIndices[0]].origin.x;
+    }
+    if (b > line.byteEnd) {
+        auto const &r = layout.runs[runIndices[runCount - 1]];
+        return r.origin.x + r.run.width;
+    }
+
+    for (std::size_t i = 0; i < runCount; ++i) {
+        auto const &pr = layout.runs[runIndices[i]];
+        int const rb0 = static_cast<int>(pr.utf8Begin);
+        int const rb1 = static_cast<int>(pr.utf8End);
+        if (b < rb0) {
+            return pr.origin.x;
+        }
+        if (b >= rb0 && b < rb1) {
+            return caretXInRun(pr, b);
+        }
+        if (b == rb1) {
+            return pr.origin.x + pr.run.width;
+        }
+    }
+
+    auto const &last = layout.runs[runIndices[runCount - 1]];
+    return last.origin.x + last.run.width;
+}
+
+int caretByteAtXForIndexedRuns(TextLayout const &layout, LineMetrics const &line,
+                               std::uint32_t const *runIndices, std::size_t runCount,
+                               float layoutX, std::string const &buf) noexcept {
+    if (runCount == 0) {
+        return utf8Clamp(buf, visualLineEndByte(line, buf));
+    }
+
+    auto const &rightmost = layout.runs[runIndices[runCount - 1]];
+    float const rightEdge = rightmost.origin.x + rightmost.run.width;
+    if (layoutX < line.lineMinX) {
+        return utf8Clamp(buf, line.byteStart);
+    }
+    if (layoutX >= rightEdge) {
+        return utf8Clamp(buf, visualLineEndByte(line, buf));
+    }
+
+    for (std::size_t i = 0; i < runCount; ++i) {
+        auto const &pr = layout.runs[runIndices[i]];
+        float const x0 = pr.origin.x;
+        float const x1 = pr.origin.x + pr.run.width;
+        if (layoutX < x0) {
+            break;
+        }
+        if (layoutX >= x0 && layoutX < x1) {
+            float const localX = layoutX - x0;
+            return utf8Clamp(buf, byteAtLocalXInRun(pr, localX, buf));
+        }
+        if (layoutX == x1 && i + 1 == runCount) {
+            return utf8Clamp(buf, static_cast<int>(pr.utf8End));
+        }
+    }
+
+    int const b0 = static_cast<int>(layout.runs[runIndices[0]].utf8Begin);
+    int const b1 = static_cast<int>(rightmost.utf8End);
+    return utf8Clamp(buf, std::clamp(line.byteStart, b0, b1));
+}
+
+std::pair<float, float> lineCaretYRangeForIndexedRuns(
+    TextLayout const &layout, LineMetrics const &line,
+    std::uint32_t const *runIndices, std::size_t runCount,
+    float fontLineH, float maxA, float maxD) noexcept {
+    float minTop = std::numeric_limits<float>::infinity();
+    float maxBot = -std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < runCount; ++i) {
+        auto const &pr = layout.runs[runIndices[i]];
+        minTop = std::min(minTop, pr.origin.y - pr.run.ascent);
+        maxBot = std::max(maxBot, pr.origin.y + pr.run.descent);
+    }
+    if (std::isfinite(minTop) && std::isfinite(maxBot) && maxBot > minTop + 1e-4f) {
+        return {minTop, maxBot};
+    }
+    if (line.bottom > line.top + 1e-3f) {
+        float t = line.top;
+        float b = line.bottom;
+        if (fontLineH > 1e-3f && b - t + 1e-4f < fontLineH) {
+            b = t + fontLineH;
+        }
+        return {t, b};
+    }
+    float const bl = line.baseline;
+    if (std::isfinite(bl) && (maxA > 1e-6f || maxD > 1e-6f)) {
+        return {bl - maxA, bl + maxD};
+    }
+    float const y0 = std::isfinite(line.top) ? line.top : 0.f;
+    float const fallbackH = fontLineH > 1e-3f ? fontLineH : 16.f;
+    return {y0, y0 + fallbackH};
+}
+
 } // namespace
 
 std::vector<LineMetrics> buildLineMetrics(TextLayout const &layout) {
     std::vector<LineMetrics> out;
 
     if (!layout.lines.empty()) {
+        std::uint32_t maxCtLine = 0;
+        for (auto const &lr : layout.lines) {
+            maxCtLine = std::max(maxCtLine, lr.ctLineIndex);
+        }
+        std::vector<float> minXByCtLine(static_cast<std::size_t>(maxCtLine) + 1u,
+                                        std::numeric_limits<float>::infinity());
+        for (auto const &pr : layout.runs) {
+            if (pr.ctLineIndex <= maxCtLine) {
+                float &slot = minXByCtLine[pr.ctLineIndex];
+                slot = std::min(slot, pr.origin.x);
+            }
+        }
         out.reserve(layout.lines.size());
         for (auto const &lr : layout.lines) {
             LineMetrics lm {};
@@ -490,7 +596,7 @@ std::vector<LineMetrics> buildLineMetrics(TextLayout const &layout) {
             lm.byteStart = lr.byteStart;
             lm.byteEnd = lr.byteEnd;
             lm.ctLineIndex = lr.ctLineIndex;
-            float const scanned = lineMinXForCtLine(layout, lr.ctLineIndex);
+            float const scanned = minXByCtLine[lr.ctLineIndex];
             lm.lineMinX = std::isfinite(scanned) ? scanned : lr.lineMinX;
             out.push_back(lm);
         }
@@ -612,8 +718,67 @@ TextEditLayoutResult makeTextEditLayoutResult(std::shared_ptr<TextLayout const> 
     result.contentWidth = std::max(0.f, contentWidth);
     result.layout = std::move(layout);
     if (result.layout) {
-        result.lines = buildLineMetrics(*result.layout);
+        TextLayout const &tl = *result.layout;
+        result.lines = buildLineMetrics(tl);
         normalizeLineMetricsForEditing(result.lines, result.textByteCount);
+
+        for (auto const &pr : tl.runs) {
+            result.maxTypographicLineHeight =
+                std::max(result.maxTypographicLineHeight, pr.run.ascent + pr.run.descent);
+            result.maxAscent = std::max(result.maxAscent, pr.run.ascent);
+            result.maxDescent = std::max(result.maxDescent, pr.run.descent);
+        }
+
+        std::size_t const lineCount = result.lines.size();
+        result.lineRunRanges.assign(lineCount, {0u, 0u});
+        if (lineCount > 0 && !tl.runs.empty()) {
+            std::uint32_t maxCtLine = 0;
+            for (auto const &lm : result.lines) {
+                maxCtLine = std::max(maxCtLine, lm.ctLineIndex);
+            }
+            constexpr std::uint32_t kNoLine = std::numeric_limits<std::uint32_t>::max();
+            std::vector<std::uint32_t> ctLineToRow(static_cast<std::size_t>(maxCtLine) + 1u, kNoLine);
+            for (std::size_t i = 0; i < lineCount; ++i) {
+                ctLineToRow[result.lines[i].ctLineIndex] = static_cast<std::uint32_t>(i);
+            }
+            std::vector<std::uint32_t> counts(lineCount, 0u);
+            std::size_t totalMatched = 0;
+            for (auto const &pr : tl.runs) {
+                if (pr.ctLineIndex <= maxCtLine) {
+                    std::uint32_t const row = ctLineToRow[pr.ctLineIndex];
+                    if (row != kNoLine) {
+                        ++counts[row];
+                        ++totalMatched;
+                    }
+                }
+            }
+            std::uint32_t offset = 0;
+            for (std::size_t i = 0; i < lineCount; ++i) {
+                result.lineRunRanges[i] = {offset, offset + counts[i]};
+                offset += counts[i];
+                counts[i] = result.lineRunRanges[i].first;
+            }
+            result.sortedRunIndices.resize(totalMatched);
+            for (std::uint32_t r = 0; r < static_cast<std::uint32_t>(tl.runs.size()); ++r) {
+                std::uint32_t const ct = tl.runs[r].ctLineIndex;
+                if (ct <= maxCtLine) {
+                    std::uint32_t const row = ctLineToRow[ct];
+                    if (row != kNoLine) {
+                        result.sortedRunIndices[counts[row]++] = r;
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < lineCount; ++i) {
+                auto const [begin, end] = result.lineRunRanges[i];
+                if (end - begin > 1u) {
+                    std::sort(result.sortedRunIndices.begin() + begin,
+                              result.sortedRunIndices.begin() + end,
+                              [&tl](std::uint32_t a, std::uint32_t b) {
+                                  return tl.runs[a].origin.x < tl.runs[b].origin.x;
+                              });
+                }
+            }
+        }
     }
     return result;
 }
@@ -1012,53 +1177,31 @@ int lineIndexForByte(std::vector<LineMetrics> const &lines, int byteOffset) noex
     if (lines.empty()) {
         return 0;
     }
-    int maxB = 0;
-    for (auto const &L : lines) {
-        maxB = std::max(maxB, L.byteEnd);
+    int const n = static_cast<int>(lines.size());
+    int maxB = lines.back().byteEnd;
+    if (n > 1 && lines[static_cast<std::size_t>(n - 2)].byteEnd > maxB) {
+        for (auto const &L : lines) {
+            maxB = std::max(maxB, L.byteEnd);
+        }
     }
-    int k = byteOffset;
-    if (k < 0) {
-        k = 0;
-    }
-    if (k > maxB) {
-        k = maxB;
-    }
+    int k = std::clamp(byteOffset, 0, maxB);
 
-    // Caret positions that land exactly on a visual line start belong to that line, even if the
-    // preceding line's UTF-8 span also "contains" the same byte (for example around newline-only lines).
-    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-        auto const &L = lines[static_cast<std::size_t>(i)];
-        if (L.byteStart == k) {
-            return i;
-        }
+    // Binary search for the first line with byteStart >= k.
+    auto it = std::lower_bound(lines.begin(), lines.end(), k,
+                               [](LineMetrics const &L, int val) { return L.byteStart < val; });
+    if (it != lines.end() && it->byteStart == k) {
+        return static_cast<int>(it - lines.begin());
     }
-
-    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-        auto const &L = lines[static_cast<std::size_t>(i)];
-        if (k >= L.byteStart && k < L.byteEnd) {
-            return i;
+    // Check preceding line whose [byteStart, byteEnd) may contain k, or fall back to most recent byteStart <= k.
+    if (it != lines.begin()) {
+        int const prevIdx = static_cast<int>((it - lines.begin()) - 1);
+        auto const &prev = lines[static_cast<std::size_t>(prevIdx)];
+        if (k >= prev.byteStart && k < prev.byteEnd) {
+            return prevIdx;
         }
+        return prevIdx;
     }
-    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-        auto const &L = lines[static_cast<std::size_t>(i)];
-        if (L.byteStart == L.byteEnd && L.byteStart == k) {
-            return i;
-        }
-    }
-
-    // When raw visual line ranges come from shaped text, the caret position at a visual line end can sit
-    // exactly on a boundary that is not included in any half-open [byteStart, byteEnd) span. In that case
-    // the caret still belongs to the most recent visual line whose start is <= k.
-    int best = 0;
-    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
-        auto const &L = lines[static_cast<std::size_t>(i)];
-        if (L.byteStart <= k) {
-            best = i;
-        } else {
-            break;
-        }
-    }
-    return best;
+    return 0;
 }
 
 int lineIndexForByte(TextEditLayoutResult const &result, int byteOffset) noexcept {
@@ -1066,41 +1209,41 @@ int lineIndexForByte(TextEditLayoutResult const &result, int byteOffset) noexcep
 }
 
 TextEditLineHit lineHitAtY(TextEditLayoutResult const &result, float layoutY) noexcept {
-    if (result.lines.empty()) {
+    std::size_t const n = result.lines.size();
+    if (n == 0) {
         return {};
     }
-    if (result.lines.size() == 1) {
+    if (n == 1) {
         return {.lineIndex = 0, .clamped = true};
     }
-    std::vector<float> baselines;
-    baselines.reserve(result.lines.size());
-    for (auto const &line : result.lines) {
-        baselines.push_back(line.baseline);
-    }
-    if (result.lines.size() == 2) {
-        float const boundary = (baselines[0] + baselines[1]) * 0.5f;
-        bool const clamped = layoutY < baselines[0] || layoutY >= baselines[1];
+    if (n == 2) {
+        float const b0 = result.lines[0].baseline;
+        float const b1 = result.lines[1].baseline;
+        float const boundary = (b0 + b1) * 0.5f;
+        bool const clamped = layoutY < b0 || layoutY >= b1;
         return {.lineIndex = layoutY < boundary ? 0 : 1, .clamped = clamped};
     }
-    float const firstBoundary = (baselines[0] + baselines[1]) * 0.5f;
+    float const firstBoundary = (result.lines[0].baseline + result.lines[1].baseline) * 0.5f;
     if (layoutY < firstBoundary) {
         return {.lineIndex = 0, .clamped = true};
     }
-    float const lastBoundary =
-        (baselines[baselines.size() - 2] + baselines[baselines.size() - 1]) * 0.5f;
+    float const lastBoundary = (result.lines[n - 2].baseline + result.lines[n - 1].baseline) * 0.5f;
     if (layoutY >= lastBoundary) {
-        return {.lineIndex = static_cast<int>(result.lines.size()) - 1, .clamped = true};
+        return {.lineIndex = static_cast<int>(n - 1), .clamped = true};
     }
-    for (int i = 1; i < static_cast<int>(baselines.size()) - 1; ++i) {
-        float const prevBoundary =
-            (baselines[static_cast<std::size_t>(i - 1)] + baselines[static_cast<std::size_t>(i)]) * 0.5f;
+    std::size_t lo = 1;
+    std::size_t hi = n - 2;
+    while (lo < hi) {
+        std::size_t const mid = lo + (hi - lo) / 2;
         float const nextBoundary =
-            (baselines[static_cast<std::size_t>(i)] + baselines[static_cast<std::size_t>(i + 1)]) * 0.5f;
-        if (layoutY >= prevBoundary && layoutY < nextBoundary) {
-            return {.lineIndex = i, .clamped = false};
+            (result.lines[mid].baseline + result.lines[mid + 1].baseline) * 0.5f;
+        if (layoutY < nextBoundary) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
     }
-    return {.lineIndex = static_cast<int>(result.lines.size()) - 1, .clamped = false};
+    return {.lineIndex = static_cast<int>(lo), .clamped = false};
 }
 
 float caretXForByte(TextLayout const &layout, LineMetrics const &line, int byteOffset) noexcept {
@@ -1129,11 +1272,7 @@ float caretXForByte(TextLayout const &layout, LineMetrics const &line, int byteO
             return caretXInRun(*pr, b);
         }
         if (b == rb1) {
-            float const endX = pr->origin.x + pr->run.width;
-            if (i + 1 < sorted.size() && b == static_cast<int>(sorted[i + 1]->utf8Begin)) {
-                return endX;
-            }
-            return endX;
+            return pr->origin.x + pr->run.width;
         }
     }
 
@@ -1146,7 +1285,15 @@ float caretXForByte(TextEditLayoutResult const &result, int byteOffset) noexcept
         return 0.f;
     }
     int const lineIndex = lineIndexForByte(result, byteOffset);
-    auto const &line = result.lines[static_cast<std::size_t>(lineIndex)];
+    auto const idx = static_cast<std::size_t>(lineIndex);
+    auto const &line = result.lines[idx];
+    if (idx < result.lineRunRanges.size()) {
+        auto const [begin, end] = result.lineRunRanges[idx];
+        return caretXForIndexedRuns(
+            *result.layout, line,
+            result.sortedRunIndices.data() + begin, static_cast<std::size_t>(end - begin),
+            byteOffset);
+    }
     return caretXForByte(*result.layout, line, byteOffset);
 }
 
@@ -1212,7 +1359,15 @@ std::pair<float, float> lineCaretYRangeInLayout(TextEditLayoutResult const &resu
         return {0.f, 0.f};
     }
     int const lineIndex = lineIndexForByte(result, byteOffset);
-    auto const &line = result.lines[static_cast<std::size_t>(lineIndex)];
+    auto const idx = static_cast<std::size_t>(lineIndex);
+    auto const &line = result.lines[idx];
+    if (idx < result.lineRunRanges.size()) {
+        auto const [begin, end] = result.lineRunRanges[idx];
+        return lineCaretYRangeForIndexedRuns(
+            *result.layout, line,
+            result.sortedRunIndices.data() + begin, static_cast<std::size_t>(end - begin),
+            result.maxTypographicLineHeight, result.maxAscent, result.maxDescent);
+    }
     return lineCaretYRangeInLayout(*result.layout, line);
 }
 
@@ -1258,7 +1413,15 @@ int caretByteAtPoint(TextEditLayoutResult const &result, Point layoutPoint, std:
         return 0;
     }
     TextEditLineHit const hit = lineHitAtY(result, layoutPoint.y);
-    auto const &line = result.lines[static_cast<std::size_t>(hit.lineIndex)];
+    auto const idx = static_cast<std::size_t>(hit.lineIndex);
+    auto const &line = result.lines[idx];
+    if (idx < result.lineRunRanges.size()) {
+        auto const [begin, end] = result.lineRunRanges[idx];
+        return caretByteAtXForIndexedRuns(
+            *result.layout, line,
+            result.sortedRunIndices.data() + begin, static_cast<std::size_t>(end - begin),
+            layoutPoint.x, buf);
+    }
     return caretByteAtX(*result.layout, line, layoutPoint.x, buf);
 }
 
@@ -1284,9 +1447,25 @@ int moveCaretVertically(TextEditLayoutResult const &result, std::string const &b
     if (srcIndex == dstIndex) {
         return currentByte;
     }
-    auto const &srcLine = result.lines[static_cast<std::size_t>(srcIndex)];
-    auto const &dstLine = result.lines[static_cast<std::size_t>(dstIndex)];
-    float const x = caretXForByte(*result.layout, srcLine, currentByte);
+    auto const sIdx = static_cast<std::size_t>(srcIndex);
+    auto const dIdx = static_cast<std::size_t>(dstIndex);
+    auto const &srcLine = result.lines[sIdx];
+    auto const &dstLine = result.lines[dIdx];
+    float const x = sIdx < result.lineRunRanges.size()
+                        ? caretXForIndexedRuns(
+                              *result.layout, srcLine,
+                              result.sortedRunIndices.data() + result.lineRunRanges[sIdx].first,
+                              static_cast<std::size_t>(result.lineRunRanges[sIdx].second -
+                                                       result.lineRunRanges[sIdx].first),
+                              currentByte)
+                        : caretXForByte(*result.layout, srcLine, currentByte);
+    if (dIdx < result.lineRunRanges.size()) {
+        auto const [begin, end] = result.lineRunRanges[dIdx];
+        return caretByteAtXForIndexedRuns(
+            *result.layout, dstLine,
+            result.sortedRunIndices.data() + begin, static_cast<std::size_t>(end - begin),
+            x, buf);
+    }
     return caretByteAtX(*result.layout, dstLine, x, buf);
 }
 
@@ -1301,8 +1480,8 @@ int scrollByteToKeepCaretVisible(TextEditLayoutResult const &result, std::string
     }
     int cur = utf8Clamp(buf, scrollByte);
     int const caret = utf8Clamp(buf, caretByte);
+    float const caretX = caretXForByte(result, caret);
     for (int iter = 0; iter < 128; ++iter) {
-        float const caretX = caretXForByte(result, caret);
         float const relativeX = caretX - scrollOffsetXForByte(result, cur);
         if (relativeX >= marginPx && relativeX <= viewportWidth - marginPx) {
             break;
@@ -1356,15 +1535,31 @@ std::vector<Rect> selectionRects(TextEditLayoutResult const &result, TextEditSel
     }
 
     auto const [s0, s1] = selection.ordered();
-    for (auto const &line : result.lines) {
+    bool const hasIndex = result.lineRunRanges.size() == result.lines.size();
+    std::size_t const startLine = static_cast<std::size_t>(lineIndexForByte(result.lines, s0));
+    for (std::size_t i = startLine; i < result.lines.size(); ++i) {
+        auto const &line = result.lines[i];
+        if (line.byteStart >= s1) {
+            break;
+        }
         int const a = std::max(s0, line.byteStart);
         int const b = std::min(s1, line.byteEnd);
         if (a >= b) {
             continue;
         }
 
-        float x0 = caretXForByte(*result.layout, line, a) + originX;
-        float x1 = caretXForByte(*result.layout, line, b) + originX;
+        float x0 = 0.f;
+        float x1 = 0.f;
+        if (hasIndex) {
+            auto const [begin, end] = result.lineRunRanges[i];
+            std::uint32_t const *runs = result.sortedRunIndices.data() + begin;
+            std::size_t const count = static_cast<std::size_t>(end - begin);
+            x0 = caretXForIndexedRuns(*result.layout, line, runs, count, a) + originX;
+            x1 = caretXForIndexedRuns(*result.layout, line, runs, count, b) + originX;
+        } else {
+            x0 = caretXForByte(*result.layout, line, a) + originX;
+            x1 = caretXForByte(*result.layout, line, b) + originX;
+        }
         if (x0 > x1) {
             std::swap(x0, x1);
         }

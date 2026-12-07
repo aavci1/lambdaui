@@ -506,13 +506,15 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
 
         float const triggerWidth = bounds.width > 0.f ? bounds.width : style.minMenuWidth;
         EdgeInsets const anchorOutsets = EdgeInsets {};
-        std::optional<float> const menuWidth = matchTriggerWidth ? std::optional<float> {triggerWidth} :
-                                                                   std::optional<float> {intrinsicMenuWidth(options, style, theme(), showCheckmark, emptyText)};
+        auto sharedOptions = std::make_shared<std::vector<SelectOption>>(options);
+        auto cachedMenuWidth = std::make_shared<std::optional<float>>(
+            matchTriggerWidth ? std::optional<float> {triggerWidth} : std::nullopt);
         std::optional<float> const anchorMaxHeight =
             triggerMode == SelectTriggerMode::Link ? std::nullopt : (bounds.height > 0.f ? std::optional<float> {bounds.height} : std::nullopt);
 
-        auto applySelection = [selectedIndex = selectedIndex, options = options, onChange = onChange](int nextIndex) {
-            if (!isValidIndex(nextIndex, options.size()) || options[static_cast<std::size_t>(nextIndex)].disabled) {
+        auto applySelection = [selectedIndex = selectedIndex, sharedOptions, onChange = onChange](int nextIndex) {
+            auto const& opts = *sharedOptions;
+            if (!isValidIndex(nextIndex, opts.size()) || opts[static_cast<std::size_t>(nextIndex)].disabled) {
                 return;
             }
             if (*selectedIndex != nextIndex) {
@@ -522,9 +524,10 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                 }
             }
         };
-        auto commitActiveSelection = [applySelection, activeIndex = activeIndex, options = options]() {
+        auto commitActiveSelection = [applySelection, activeIndex = activeIndex, sharedOptions]() {
+            auto const& opts = *sharedOptions;
             int const nextIndex = activeIndex.get();
-            if (isValidIndex(nextIndex, options.size()) && !options[static_cast<std::size_t>(nextIndex)].disabled) {
+            if (isValidIndex(nextIndex, opts.size()) && !opts[static_cast<std::size_t>(nextIndex)].disabled) {
                 applySelection(nextIndex);
             }
         };
@@ -538,13 +541,13 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                          selectedIndex = selectedIndex,
                          activeIndex = activeIndex,
                          menuOpen = menuOpen,
-                         options = options,
+                         sharedOptions,
                          emptyText = emptyText,
                          showCheckmark = showCheckmark,
                          dismissOnSelect = dismissOnSelect,
                          style = style,
-                         theme = theme(),
-                         menuWidth,
+                         theme,
+                         cachedMenuWidth,
                          matchTriggerWidth = matchTriggerWidth,
                          triggerMode = triggerMode,
                          placement = placement,
@@ -552,16 +555,23 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                          anchorOutsets,
                          popoverGap = triggerMode == SelectTriggerMode::Field ? theme().space1 : kFloatFromTheme,
                          onChange = onChange](bool highlightInitial) {
+            auto const& opts = *sharedOptions;
+            Theme const& currentTheme = theme();
+            if (!cachedMenuWidth->has_value()) {
+                *cachedMenuWidth = intrinsicMenuWidth(opts, style, currentTheme, showCheckmark, emptyText);
+            }
+            std::optional<float> const menuWidth = *cachedMenuWidth;
             menuOpen = true;
             int const selected = selectedIndex.get();
             activeIndex = highlightInitial
-                              ? (isValidIndex(selected, options.size()) &&
-                                         !options[static_cast<std::size_t>(selected)].disabled
+                              ? (isValidIndex(selected, opts.size()) &&
+                                         !opts[static_cast<std::size_t>(selected)].disabled
                                      ? selected
-                                     : firstEnabledIndex(options))
+                                     : firstEnabledIndex(opts))
                               : -1;
-            auto handleSelect = [selectedIndex, options = options, dismissOnSelect, closeMenu, onChange](int nextIndex) {
-                if (!isValidIndex(nextIndex, options.size()) || options[static_cast<std::size_t>(nextIndex)].disabled) {
+            auto handleSelect = [selectedIndex, sharedOptions, dismissOnSelect, closeMenu, onChange](int nextIndex) {
+                auto const& selectOpts = *sharedOptions;
+                if (!isValidIndex(nextIndex, selectOpts.size()) || selectOpts[static_cast<std::size_t>(nextIndex)].disabled) {
                     return;
                 }
                 if (*selectedIndex != nextIndex) {
@@ -579,12 +589,12 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                 .content = Element {SelectMenuContent {
                     .selectedIndex = selectedIndex,
                     .activeIndex = activeIndex,
-                    .options = options,
+                    .options = opts,
                     .emptyText = emptyText,
                     .showCheckmark = showCheckmark,
                     .menuWidth = menuWidth,
                     .style = style,
-                    .theme = theme,
+                    .theme = currentTheme,
                     .onSelect = handleSelect,
                 }},
                 .placement = placement,
@@ -622,11 +632,11 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
             });
         };
 
-        auto moveSelection = [applySelection, activeIndex = activeIndex, options = options,
+        auto moveSelection = [applySelection, activeIndex = activeIndex, sharedOptions,
                               selectedIndex = selectedIndex, menuOpen](int direction) {
             bool const open = menuOpen.get();
             Signal<int> target = open ? activeIndex : selectedIndex;
-            int const next = stepEnabledIndex(options, target.get(), direction);
+            int const next = stepEnabledIndex(*sharedOptions, target.get(), direction);
             if (next != target.get()) {
                 if (open) {
                     activeIndex = next;
@@ -636,8 +646,8 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
             }
         };
 
-        auto jumpSelection = [applySelection, activeIndex = activeIndex, options = options, menuOpen](bool toEnd) {
-            int const next = toEnd ? lastEnabledIndex(options) : firstEnabledIndex(options);
+        auto jumpSelection = [applySelection, activeIndex = activeIndex, sharedOptions, menuOpen](bool toEnd) {
+            int const next = toEnd ? lastEnabledIndex(*sharedOptions) : firstEnabledIndex(*sharedOptions);
             if (next >= 0) {
                 if (menuOpen.get()) {
                     activeIndex = next;
@@ -704,10 +714,11 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
 
         bool const hasDetail = showDetailInTrigger && currentOption && !currentOption->detail.empty();
         Element triggerLabel = Text {
-            .text = [selectedIndex = selectedIndex, options = options, placeholder = placeholder] {
+            .text = [selectedIndex = selectedIndex, sharedOptions, placeholder = placeholder] {
+                auto const& opts = *sharedOptions;
                 int const index = selectedIndex.get();
-                return isValidIndex(index, options.size())
-                           ? options[static_cast<std::size_t>(index)].label
+                return isValidIndex(index, opts.size())
+                           ? opts[static_cast<std::size_t>(index)].label
                            : placeholder;
             },
             .font = style.labelFont,
@@ -729,10 +740,11 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
             std::vector<Element> triggerTextChildren;
             triggerTextChildren.reserve(2);
             triggerTextChildren.emplace_back(Text {
-                .text = [selectedIndex = selectedIndex, options = options, placeholder = placeholder] {
+                .text = [selectedIndex = selectedIndex, sharedOptions, placeholder = placeholder] {
+                    auto const& opts = *sharedOptions;
                     int const index = selectedIndex.get();
-                    return isValidIndex(index, options.size())
-                               ? options[static_cast<std::size_t>(index)].label
+                    return isValidIndex(index, opts.size())
+                               ? opts[static_cast<std::size_t>(index)].label
                                : placeholder;
                 },
                 .font = style.labelFont,
@@ -744,10 +756,11 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                 .wrapping = TextWrapping::Wrap,
             });
             triggerTextChildren.emplace_back(Text {
-                .text = [selectedIndex = selectedIndex, options = options] {
+                .text = [selectedIndex = selectedIndex, sharedOptions] {
+                    auto const& opts = *sharedOptions;
                     int const index = selectedIndex.get();
-                    return isValidIndex(index, options.size())
-                               ? options[static_cast<std::size_t>(index)].detail
+                    return isValidIndex(index, opts.size())
+                               ? opts[static_cast<std::size_t>(index)].detail
                                : std::string {};
                 },
                 .font = style.detailFont,

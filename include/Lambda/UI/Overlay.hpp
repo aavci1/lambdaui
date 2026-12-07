@@ -82,6 +82,7 @@ struct OverlayEntry {
   Reactive::Scope scope{};
   scenegraph::SceneGraph sceneGraph{};
   Rect resolvedFrame{};
+  Size lastRebuildWindowSize{};
 };
 
 class OverlayManager {
@@ -89,6 +90,7 @@ public:
   OverlayManager() = default;
 
   void rebuild(Size windowSize, Runtime& runtime);
+  void syncTrackedAnchors(Size windowSize, Runtime& runtime);
   void remountEntry(OverlayId id, Runtime& runtime);
   OverlayId push(Element content, OverlayConfig config, Runtime* runtime);
   void remove(OverlayId id, Runtime* runtime);

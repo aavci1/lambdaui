@@ -282,6 +282,7 @@ struct Application::Impl {
   };
   std::vector<PollSourceEntry> pollSources_;
   std::uint64_t nextPollSourceId_ = 1;
+  std::vector<int> waitedEventFds_;
 
   void dispatchPollSources() {
     std::vector<std::uint64_t> ids;
@@ -324,7 +325,7 @@ struct Application::Impl {
     if (minNext <= now) {
       return 0;
     }
-    auto const ms = duration_cast<milliseconds>(minNext - now).count();
+    auto const ms = ceil<milliseconds>(minNext - now).count();
     return static_cast<int>(std::min<std::int64_t>(ms, static_cast<std::int64_t>(INT_MAX)));
   }
 };
@@ -909,23 +910,33 @@ int Application::exec() {
     int timeoutMs = d->nextTimerTimeoutMs();
     if (!d->windows_.empty()) {
       bool waited = false;
-      std::unordered_set<int> waitedEventFds;
+      d->waitedEventFds_.clear();
       for (auto const& window : d->windows_) {
         if (!window) {
           continue;
         }
         int const eventFd = eventPump(*window).eventFd();
-        if (eventFd >= 0 && !waitedEventFds.insert(eventFd).second) {
-          continue;
+        if (eventFd >= 0) {
+          if (std::find(d->waitedEventFds_.begin(), d->waitedEventFds_.end(), eventFd) !=
+              d->waitedEventFds_.end()) {
+            continue;
+          }
+          d->waitedEventFds_.push_back(eventFd);
         }
         eventPump(*window).waitForEvents(waited ? 0 : timeoutMs);
         waited = true;
       }
-      if (!waited && timeoutMs > 0) {
-        std::this_thread::sleep_for(milliseconds(timeoutMs));
+      if (!waited) {
+        if (timeoutMs > 0) {
+          std::this_thread::sleep_for(milliseconds(timeoutMs));
+        } else if (timeoutMs < 0) {
+          std::this_thread::sleep_for(milliseconds(10));
+        }
       }
     } else if (timeoutMs > 0) {
       std::this_thread::sleep_for(milliseconds(timeoutMs));
+    } else if (timeoutMs < 0) {
+      std::this_thread::sleep_for(milliseconds(10));
     }
   }
   return 0;

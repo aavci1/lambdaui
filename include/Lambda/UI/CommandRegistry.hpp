@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +44,7 @@ public:
                                   Reactive::SmallFn<bool()> isEnabled = {});
 
   void unregister(CommandId id);
+  void unregisterViewCommands(ComponentKey const& key, std::span<CommandId const> ids);
 
   /// Returns the view handler for (focusedKey, commandId), or nullptr.
   CommandHandler const* findViewHandler(ComponentKey const& focusedKey, std::string const& commandId) const;

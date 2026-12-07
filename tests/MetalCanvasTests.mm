@@ -905,3 +905,57 @@ TEST_CASE("SceneRenderer rasterizes RasterCacheNode into a reusable Metal image"
   }
 #endif
 }
+
+TEST_CASE("MetalCanvas renders glyphs after interleaved rects and images") {
+#if !defined(__APPLE__)
+  SUCCEED();
+#else
+  @autoreleasepool {
+    CoreTextSystem textSystem;
+    HeadlessMetalTarget target{textSystem, 320, 240};
+    REQUIRE(target);
+
+    std::vector<std::uint8_t> rgba(16 * 16 * 4, 128);
+    auto img = Image::fromPixels(16, 16, rgba, Image::PixelFormat::Rgba8888, target.canvas().gpuDevice());
+    REQUIRE(img);
+
+    auto root = std::make_unique<SceneNode>(lambdaui::Rect{0.f, 0.f, 320.f, 240.f});
+    root->appendChild(std::make_unique<TextNode>(
+        lambdaui::Rect{20.f, 20.f, 120.f, 24.f}, makeLabel(textSystem, "MMMM")));
+    root->appendChild(std::make_unique<RectNode>(
+        lambdaui::Rect{20.f, 60.f, 120.f, 20.f}, FillStyle::solid(Color{0.1f, 0.2f, 0.4f, 1.f})));
+    root->appendChild(std::make_unique<TextNode>(
+        lambdaui::Rect{20.f, 100.f, 120.f, 24.f}, makeLabel(textSystem, "MMMM")));
+    root->appendChild(std::make_unique<ImageNode>(
+        lambdaui::Rect{20.f, 140.f, 16.f, 16.f}, img, ImageFillMode::Stretch));
+    root->appendChild(std::make_unique<TextNode>(
+        lambdaui::Rect{20.f, 180.f, 120.f, 24.f}, makeLabel(textSystem, "MMMM")));
+
+    SceneGraph graph{std::move(root)};
+    auto countBrightPixels = [](std::vector<std::uint8_t> const& pixels, std::uint32_t width,
+                                std::uint32_t height, std::uint32_t x0, std::uint32_t y0,
+                                std::uint32_t x1, std::uint32_t y1) -> int {
+      int count = 0;
+      for (std::uint32_t y = y0; y < std::min(y1, height); ++y) {
+        for (std::uint32_t x = x0; x < std::min(x1, width); ++x) {
+          std::size_t const off = (static_cast<std::size_t>(y) * width + x) * 4u;
+          if (pixels[off] > 180 && pixels[off + 1] > 180 && pixels[off + 2] > 180) {
+            ++count;
+          }
+        }
+      }
+      return count;
+    };
+
+    for (int frame = 0; frame < 2; ++frame) {
+      target.render(graph, Colors::black);
+      std::vector<std::uint8_t> pixels = target.readPixels();
+      REQUIRE(!pixels.empty());
+      // HeadlessMetalTarget renders at 2x DPI (640x480 pixels for 320x240 logical)
+      CHECK(countBrightPixels(pixels, target.pixelW, target.pixelH, 30, 30, 260, 100) > 20);
+      CHECK(countBrightPixels(pixels, target.pixelW, target.pixelH, 30, 190, 260, 260) > 20);
+      CHECK(countBrightPixels(pixels, target.pixelW, target.pixelH, 30, 350, 260, 420) > 20);
+    }
+  }
+#endif
+}

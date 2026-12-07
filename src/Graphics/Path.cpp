@@ -15,7 +15,9 @@ Path::Path(const Path& other)
     : commands_(other.commands_)
     , data_(other.data_)
     , cachedBounds_(other.cachedBounds_)
-    , boundsDirty_(other.boundsDirty_) {
+    , cachedHash_(other.cachedHash_)
+    , boundsDirty_(other.boundsDirty_)
+    , hashDirty_(other.hashDirty_) {
 }
 
 Path& Path::operator=(const Path& other) {
@@ -23,7 +25,9 @@ Path& Path::operator=(const Path& other) {
     commands_ = other.commands_;
     data_ = other.data_;
     cachedBounds_ = other.cachedBounds_;
+    cachedHash_ = other.cachedHash_;
     boundsDirty_ = other.boundsDirty_;
+    hashDirty_ = other.hashDirty_;
   }
   return *this;
 }
@@ -32,7 +36,9 @@ Path::Path(Path&& other) noexcept
     : commands_(std::move(other.commands_))
     , data_(std::move(other.data_))
     , cachedBounds_(other.cachedBounds_)
-    , boundsDirty_(other.boundsDirty_) {
+    , cachedHash_(other.cachedHash_)
+    , boundsDirty_(other.boundsDirty_)
+    , hashDirty_(other.hashDirty_) {
 }
 
 Path& Path::operator=(Path&& other) noexcept {
@@ -40,7 +46,9 @@ Path& Path::operator=(Path&& other) noexcept {
     commands_ = std::move(other.commands_);
     data_ = std::move(other.data_);
     cachedBounds_ = other.cachedBounds_;
+    cachedHash_ = other.cachedHash_;
     boundsDirty_ = other.boundsDirty_;
+    hashDirty_ = other.hashDirty_;
   }
   return *this;
 }
@@ -57,6 +65,7 @@ void Path::pushCommand(CommandType type, PathWinding w, std::initializer_list<fl
   cmd.dataCount = static_cast<uint8_t>(params.size());
   data_.insert(data_.end(), params);
   commands_.push_back(cmd);
+  hashDirty_ = true;
 }
 
 void Path::setWinding(PathWinding winding) {
@@ -160,6 +169,7 @@ void Path::reset() {
   commands_.clear();
   data_.clear();
   invalidateBounds();
+  hashDirty_ = true;
 }
 
 bool Path::isEmpty() const {
@@ -265,6 +275,9 @@ static void hashCombineU64(uint64_t& h, uint64_t v) {
 }
 
 uint64_t Path::contentHash() const {
+  if (!hashDirty_) {
+    return cachedHash_;
+  }
   uint64_t h = 14695981039346656037ULL;
   for (const auto& cmd : commands_) {
     hashCombineU64(h, static_cast<uint64_t>(static_cast<uint8_t>(cmd.type)));
@@ -276,6 +289,8 @@ uint64_t Path::contentHash() const {
       hashCombineU64(h, bits);
     }
   }
+  cachedHash_ = h;
+  hashDirty_ = false;
   return h;
 }
 

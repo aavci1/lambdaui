@@ -51,20 +51,29 @@ constexpr std::size_t bucketFor() {
 } // namespace
 
 struct EventQueue::Impl {
-  using AnyHandler = Reactive::SmallFn<void(std::any const&)>;
-  struct HandlerEntry {
+  using FrameworkHandler = Reactive::SmallFn<void(void const*)>;
+  using CustomHandler = Reactive::SmallFn<void(std::any const&)>;
+
+  struct FrameworkEntry {
     std::uint64_t id = 0;
-    AnyHandler handler;
+    FrameworkHandler handler;
+    bool removed = false;
+  };
+
+  struct CustomEntry {
+    std::uint64_t id = 0;
+    CustomHandler handler;
     bool removed = false;
   };
 
   std::mutex mutex_{};
   std::array<std::deque<Event>, kBucketCount> buckets_{};
-  std::unordered_map<std::type_index, std::vector<HandlerEntry>> frameworkHandlers_;
-  std::unordered_map<std::uint32_t, std::vector<HandlerEntry>> customPayloadHandlers_;
+  std::array<std::vector<FrameworkEntry>, kBucketCount> frameworkHandlers_{};
+  std::unordered_map<std::uint32_t, std::vector<CustomEntry>> customPayloadHandlers_;
   std::uint64_t nextHandlerId_ = 1;
 
   bool dispatching_ = false;
+  bool anyRemovedDuringDispatch_ = false;
 
   struct DispatchScope {
     Impl& impl;
@@ -76,7 +85,10 @@ struct EventQueue::Impl {
 
     ~DispatchScope() {
       impl.dispatching_ = false;
-      impl.compactRemovedHandlers();
+      if (impl.anyRemovedDuringDispatch_) {
+        impl.anyRemovedDuringDispatch_ = false;
+        impl.compactRemovedHandlers();
+      }
     }
   };
 
@@ -88,16 +100,12 @@ struct EventQueue::Impl {
     return id == 0 ? nextHandlerId() : id;
   }
 
-  template<typename Key>
-  void removeFrom(std::unordered_map<Key, std::vector<HandlerEntry>>& handlers,
-                  Key const& key,
-                  std::uint64_t id) noexcept {
-    auto it = handlers.find(key);
-    if (it == handlers.end()) {
+  void removeFramework(std::size_t bucket, std::uint64_t id) noexcept {
+    if (bucket >= kBucketCount) {
       return;
     }
-    auto& entries = it->second;
-    auto entryIt = std::find_if(entries.begin(), entries.end(), [&](HandlerEntry const& entry) {
+    auto& entries = frameworkHandlers_[bucket];
+    auto entryIt = std::find_if(entries.begin(), entries.end(), [&](FrameworkEntry const& entry) {
       return entry.id == id;
     });
     if (entryIt == entries.end()) {
@@ -106,73 +114,66 @@ struct EventQueue::Impl {
     if (dispatching_) {
       entryIt->removed = true;
       entryIt->handler = {};
+      anyRemovedDuringDispatch_ = true;
+      return;
+    }
+    entries.erase(entryIt);
+  }
+
+  void removeCustom(std::uint32_t tid, std::uint64_t id) noexcept {
+    auto it = customPayloadHandlers_.find(tid);
+    if (it == customPayloadHandlers_.end()) {
+      return;
+    }
+    auto& entries = it->second;
+    auto entryIt = std::find_if(entries.begin(), entries.end(), [&](CustomEntry const& entry) {
+      return entry.id == id;
+    });
+    if (entryIt == entries.end()) {
+      return;
+    }
+    if (dispatching_) {
+      entryIt->removed = true;
+      entryIt->handler = {};
+      anyRemovedDuringDispatch_ = true;
       return;
     }
     entries.erase(entryIt);
     if (entries.empty()) {
-      handlers.erase(it);
+      customPayloadHandlers_.erase(it);
     }
   }
 
-  template<typename Key>
-  void compact(std::unordered_map<Key, std::vector<HandlerEntry>>& handlers) {
-    for (auto it = handlers.begin(); it != handlers.end();) {
+  void compactRemovedHandlers() {
+    for (auto& entries : frameworkHandlers_) {
+      entries.erase(std::remove_if(entries.begin(), entries.end(), [](FrameworkEntry const& entry) {
+        return entry.removed;
+      }), entries.end());
+    }
+    for (auto it = customPayloadHandlers_.begin(); it != customPayloadHandlers_.end();) {
       auto& entries = it->second;
-      entries.erase(std::remove_if(entries.begin(), entries.end(), [](HandlerEntry const& entry) {
+      entries.erase(std::remove_if(entries.begin(), entries.end(), [](CustomEntry const& entry) {
         return entry.removed;
       }), entries.end());
       if (entries.empty()) {
-        it = handlers.erase(it);
+        it = customPayloadHandlers_.erase(it);
       } else {
         ++it;
       }
     }
   }
 
-  void compactRemovedHandlers() {
-    compact(frameworkHandlers_);
-    compact(customPayloadHandlers_);
-  }
-
-  template<typename Key>
-  std::vector<std::uint64_t> liveIds(std::unordered_map<Key, std::vector<HandlerEntry>> const& handlers,
-                                     Key const& key) const {
-    std::vector<std::uint64_t> ids;
-    auto it = handlers.find(key);
-    if (it == handlers.end()) {
-      return ids;
-    }
-    ids.reserve(it->second.size());
-    for (HandlerEntry const& entry : it->second) {
-      if (!entry.removed && entry.handler) {
-        ids.push_back(entry.id);
+  std::size_t liveCount() const {
+    std::size_t count = 0;
+    for (auto const& entries : frameworkHandlers_) {
+      for (FrameworkEntry const& entry : entries) {
+        if (!entry.removed && entry.handler) {
+          ++count;
+        }
       }
     }
-    return ids;
-  }
-
-  template<typename Key>
-  AnyHandler handlerForId(std::unordered_map<Key, std::vector<HandlerEntry>> const& handlers,
-                          Key const& key,
-                          std::uint64_t id) const {
-    auto it = handlers.find(key);
-    if (it == handlers.end()) {
-      return {};
-    }
-    auto entryIt = std::find_if(it->second.begin(), it->second.end(), [&](HandlerEntry const& entry) {
-      return entry.id == id;
-    });
-    if (entryIt == it->second.end() || entryIt->removed || !entryIt->handler) {
-      return {};
-    }
-    return entryIt->handler;
-  }
-
-  template<typename Key>
-  std::size_t liveCount(std::unordered_map<Key, std::vector<HandlerEntry>> const& handlers) const {
-    std::size_t count = 0;
-    for (auto const& [_, entries] : handlers) {
-      for (HandlerEntry const& entry : entries) {
+    for (auto const& [_, entries] : customPayloadHandlers_) {
+      for (CustomEntry const& entry : entries) {
         if (!entry.removed && entry.handler) {
           ++count;
         }
@@ -186,11 +187,11 @@ EventQueue::EventQueue() : d(std::make_unique<Impl>()) {}
 
 EventQueue::~EventQueue() = default;
 
-EventSubscription::EventSubscription(EventQueue* queue, Kind kind, std::type_index frameworkType,
+EventSubscription::EventSubscription(EventQueue* queue, Kind kind, std::size_t frameworkBucket,
                                      std::uint32_t customType, std::uint64_t id) noexcept
     : queue_(queue)
     , kind_(kind)
-    , frameworkType_(frameworkType)
+    , frameworkBucket_(frameworkBucket)
     , customType_(customType)
     , id_(id) {}
 
@@ -201,7 +202,7 @@ EventSubscription::~EventSubscription() {
 EventSubscription::EventSubscription(EventSubscription&& other) noexcept
     : queue_(std::exchange(other.queue_, nullptr))
     , kind_(std::exchange(other.kind_, Kind::None))
-    , frameworkType_(std::exchange(other.frameworkType_, std::type_index(typeid(void))))
+    , frameworkBucket_(std::exchange(other.frameworkBucket_, 0))
     , customType_(std::exchange(other.customType_, 0))
     , id_(std::exchange(other.id_, 0)) {}
 
@@ -210,7 +211,7 @@ EventSubscription& EventSubscription::operator=(EventSubscription&& other) noexc
     reset();
     queue_ = std::exchange(other.queue_, nullptr);
     kind_ = std::exchange(other.kind_, Kind::None);
-    frameworkType_ = std::exchange(other.frameworkType_, std::type_index(typeid(void)));
+    frameworkBucket_ = std::exchange(other.frameworkBucket_, 0);
     customType_ = std::exchange(other.customType_, 0);
     id_ = std::exchange(other.id_, 0);
   }
@@ -221,10 +222,10 @@ void EventSubscription::reset() noexcept {
   if (!queue_ || id_ == 0) {
     return;
   }
-  detail::EventQueueImplAccess::removeHandler(*queue_, kind_, frameworkType_, customType_, id_);
+  detail::EventQueueImplAccess::removeHandler(*queue_, kind_, frameworkBucket_, customType_, id_);
   queue_ = nullptr;
   kind_ = Kind::None;
-  frameworkType_ = std::type_index(typeid(void));
+  frameworkBucket_ = 0;
   customType_ = 0;
   id_ = 0;
 }
@@ -234,22 +235,25 @@ void EventQueue::dispatch() {
     return;
   }
   Impl::DispatchScope dispatchScope{*d};
+  std::deque<Event> localBatch;
   bool progress = true;
   while (progress) {
     progress = false;
     for (auto& bucket : d->buckets_) {
       while (true) {
-        Event e;
         {
           std::lock_guard lock(d->mutex_);
           if (bucket.empty()) {
             break;
           }
-          e = std::move(bucket.front());
-          bucket.pop_front();
+          localBatch.swap(bucket);
         }
-        detail::EventQueueImplAccess::dispatchOne(*this, e);
         progress = true;
+        while (!localBatch.empty()) {
+          Event e = std::move(localBatch.front());
+          localBatch.pop_front();
+          detail::EventQueueImplAccess::dispatchOne(*this, e);
+        }
       }
     }
   }
@@ -305,38 +309,38 @@ void EventQueue::post(Event event) {
 }
 
 EventSubscription detail::EventQueueImplAccess::addFrameworkHandler(
-    EventQueue& q, std::type_index idx, Reactive::SmallFn<void(std::any const&)> handler) {
+    EventQueue& q, std::size_t bucket, Reactive::SmallFn<void(void const*)> handler) {
   std::uint64_t const id = q.d->nextHandlerId();
-  q.d->frameworkHandlers_[idx].push_back(EventQueue::Impl::HandlerEntry{
+  q.d->frameworkHandlers_[bucket].push_back(EventQueue::Impl::FrameworkEntry{
       .id = id,
       .handler = std::move(handler),
       .removed = false,
   });
-  return EventSubscription{&q, EventSubscription::Kind::Framework, idx, 0, id};
+  return EventSubscription{&q, EventSubscription::Kind::Framework, bucket, 0, id};
 }
 
 EventSubscription detail::EventQueueImplAccess::addCustomHandler(
     EventQueue& q, std::uint32_t tid, Reactive::SmallFn<void(std::any const&)> handler) {
   std::uint64_t const id = q.d->nextHandlerId();
-  q.d->customPayloadHandlers_[tid].push_back(EventQueue::Impl::HandlerEntry{
+  q.d->customPayloadHandlers_[tid].push_back(EventQueue::Impl::CustomEntry{
       .id = id,
       .handler = std::move(handler),
       .removed = false,
   });
-  return EventSubscription{&q, EventSubscription::Kind::Custom, std::type_index(typeid(void)), tid, id};
+  return EventSubscription{&q, EventSubscription::Kind::Custom, 0, tid, id};
 }
 
 void detail::EventQueueImplAccess::removeHandler(EventQueue& q, EventSubscription::Kind kind,
-                                                 std::type_index frameworkType,
+                                                 std::size_t frameworkBucket,
                                                  std::uint32_t customType,
                                                  std::uint64_t id) noexcept {
   if (id == 0) {
     return;
   }
   if (kind == EventSubscription::Kind::Framework) {
-    q.d->removeFrom(q.d->frameworkHandlers_, frameworkType, id);
+    q.d->removeFramework(frameworkBucket, id);
   } else if (kind == EventSubscription::Kind::Custom) {
-    q.d->removeFrom(q.d->customPayloadHandlers_, customType, id);
+    q.d->removeCustom(customType, id);
   }
 }
 
@@ -355,22 +359,30 @@ void detail::EventQueueImplAccess::dispatchOne(EventQueue& q, Event& event) {
   std::visit(
       [&q](auto& ev) {
         using T = std::decay_t<decltype(ev)>;
-        std::type_index const eventType{typeid(T)};
-        std::vector<std::uint64_t> handlerIds = q.d->liveIds(q.d->frameworkHandlers_, eventType);
-        if (!handlerIds.empty()) {
-          std::any a = ev;
-          for (std::uint64_t const id : handlerIds) {
-            auto handler = q.d->handlerForId(q.d->frameworkHandlers_, eventType, id);
-            if (handler) {
-              handler(a);
-            }
+        constexpr std::size_t bucket = bucketFor<T>();
+        auto& frameworkEntries = q.d->frameworkHandlers_[bucket];
+        std::size_t const initialCount = frameworkEntries.size();
+        for (std::size_t i = 0; i < initialCount; ++i) {
+          if (i >= frameworkEntries.size() || frameworkEntries[i].removed || !frameworkEntries[i].handler) {
+            continue;
           }
+          auto handler = frameworkEntries[i].handler;
+          handler(&ev);
         }
         if constexpr (std::is_same_v<T, CustomEvent>) {
-          std::vector<std::uint64_t> customIds = q.d->liveIds(q.d->customPayloadHandlers_, ev.type);
-          for (std::uint64_t const id : customIds) {
-            auto handler = q.d->handlerForId(q.d->customPayloadHandlers_, ev.type, id);
-            if (handler) {
+          auto it = q.d->customPayloadHandlers_.find(ev.type);
+          if (it != q.d->customPayloadHandlers_.end()) {
+            std::size_t const customCount = it->second.size();
+            for (std::size_t i = 0; i < customCount; ++i) {
+              auto curIt = q.d->customPayloadHandlers_.find(ev.type);
+              if (curIt == q.d->customPayloadHandlers_.end() || i >= curIt->second.size()) {
+                break;
+              }
+              auto& entry = curIt->second[i];
+              if (entry.removed || !entry.handler) {
+                continue;
+              }
+              auto handler = entry.handler;
               handler(ev.payload);
             }
           }
@@ -380,7 +392,7 @@ void detail::EventQueueImplAccess::dispatchOne(EventQueue& q, Event& event) {
 }
 
 std::size_t detail::EventQueueImplAccess::liveHandlerCountForTesting(EventQueue const& q) {
-  return q.d->liveCount(q.d->frameworkHandlers_) + q.d->liveCount(q.d->customPayloadHandlers_);
+  return q.d->liveCount();
 }
 
 } // namespace lambdaui

@@ -85,6 +85,7 @@ public:
 
   void clear() noexcept;
   void push_back(value_type value);
+  void append(ComponentKey const& suffix);
   void pop_back() noexcept;
   void reserve(std::size_t) noexcept {}
 

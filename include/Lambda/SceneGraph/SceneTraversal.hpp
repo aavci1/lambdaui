@@ -4,6 +4,7 @@
 ///
 /// Generic traversal and hit-testing helpers for the pure scenegraph.
 
+#include <Lambda/Detail/SmallVector.hpp>
 #include <Lambda/SceneGraph/RectNode.hpp>
 #include <Lambda/SceneGraph/SceneBounds.hpp>
 #include <Lambda/SceneGraph/SceneNode.hpp>
@@ -133,15 +134,25 @@ std::optional<std::pair<SceneNode const*, Point>> hitTestNode(SceneNode const& n
 
 inline std::optional<Point> localPointForNode(SceneNode const& node, Point point,
                                               SceneNode const* target) {
+  if (!target) {
+    return std::nullopt;
+  }
   if (&node == target) {
     return point;
   }
-  for (std::unique_ptr<SceneNode> const& child : node.children()) {
-    if (auto local = localPointForNode(*child, pointInChildSpace(*child, point), target)) {
-      return local;
-    }
+  lambdaui::detail::SmallVector<SceneNode const*, 32> path;
+  SceneNode const* cur = target;
+  while (cur && cur != &node) {
+    path.push_back(cur);
+    cur = cur->parent();
   }
-  return std::nullopt;
+  if (cur != &node) {
+    return std::nullopt;
+  }
+  for (std::size_t i = path.size(); i > 0; --i) {
+    point = pointInChildSpace(*path[i - 1], point);
+  }
+  return point;
 }
 
 } // namespace lambdaui::scenegraph

@@ -136,12 +136,6 @@ int vulkanPreparedGeometryOverride() {
 }
 
 
-struct ImageBatch {
-  Texture *texture = nullptr;
-  std::uint32_t first = 0;
-  std::uint32_t count = 0;
-};
-
 void putColor(float out[4], Color c, float opacity = 1.f) {
   out[0] = c.r;
   out[1] = c.g;
@@ -1182,7 +1176,6 @@ public:
     rects_.clear();
     callouts_.clear();
     quads_.clear();
-    batches_.clear();
     ops_.clear();
     pathVerts_.clear();
     stateStack_.clear();
@@ -1354,12 +1347,17 @@ public:
                         currentFramebufferPixelRect());
     drawOps(commandBuffer);
     vkCmdEndRendering(commandBuffer);
-    transition(commandBuffer, swapchainImages_[imageIndex], VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
-               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    writeDebugScreenshotIfRequested(commandBuffer, swapchainImages_[imageIndex], frameFence);
-    captureFrameIfRequested(commandBuffer, swapchainImages_[imageIndex], frameFence);
-    transition(commandBuffer, swapchainImages_[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-               VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if (needsSwapchainReadback()) {
+      transition(commandBuffer, swapchainImages_[imageIndex], VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+      writeDebugScreenshotIfRequested(commandBuffer, swapchainImages_[imageIndex], frameFence);
+      captureFrameIfRequested(commandBuffer, swapchainImages_[imageIndex], frameFence);
+      transition(commandBuffer, swapchainImages_[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    } else {
+      transition(commandBuffer, swapchainImages_[imageIndex], VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    }
     vkCheck(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
     double const recordMs = phaseMs(start);
 
@@ -1928,8 +1926,6 @@ public:
       Texture *atlas = &resources().atlas;
       if (captureTarget_) {
         captureTarget_->glyphAtlasGeneration = resources().atlasGeneration;
-      } else {
-        batches_.push_back(ImageBatch{atlas, first, count});
       }
       appendSignedDrawOp(target, makeDrawOp(DrawOp::Kind::Image, atlas, first, count));
       debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Glyph);
@@ -1983,9 +1979,6 @@ public:
     RecordingTarget target = recordingTarget();
     std::uint32_t first = static_cast<std::uint32_t>(target.quads.size());
     target.quads.push_back(q);
-    if (!captureTarget_) {
-      batches_.push_back(ImageBatch{texture, first, 1});
-    }
     DrawOp op = makeDrawOp(DrawOp::Kind::Image, texture, first, 1);
     op.sourceImage = vi;
     try {
@@ -2538,20 +2531,25 @@ private:
       alloc.descriptorSetCount = 1;
       alloc.pSetLayouts = &layout;
       vkCheck(vkAllocateDescriptorSets(device_, &alloc, &set), "vkAllocateDescriptorSets");
+      VkDescriptorBufferInfo bi{buffer, 0, capacity};
+      auto write = vkStructure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+      write.dstSet = set;
+      write.dstBinding = 0;
+      write.descriptorCount = 1;
+      write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      write.pBufferInfo = &bi;
+      vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
     }
-    VkDescriptorBufferInfo bi{buffer, 0, capacity};
-    auto write = vkStructure<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-    write.dstSet = set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    write.pBufferInfo = &bi;
-    vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
     return true;
   }
 
   bool prepareRecorderBuffers(VulkanFrameRecorder const &recorded) {
     if (!recorderPreparedGeometryFastPathEnabled()) {
+      return true;
+    }
+    if (recorded.preparedBuffersReady && recorded.device == device_ &&
+        recorded.allocator == allocator_ &&
+        recorded.descriptorPool == resources().descriptorPool) {
       return true;
     }
     if (!prepareRecorderOwnership(recorded))
@@ -2592,6 +2590,7 @@ private:
                                          recorded.preparedQuadCapacity)) {
       return false;
     }
+    recorded.preparedBuffersReady = true;
     return true;
   }
 
@@ -2997,7 +2996,12 @@ private:
       VkFormat const format = res.atlas.format == VK_FORMAT_UNDEFINED
                                   ? VK_FORMAT_R8G8B8A8_UNORM
                                   : res.atlas.format;
-      destroyTexture(res.atlas);
+      if (res.atlas.image || res.atlas.view || res.atlas.descriptor) {
+        auto retiredAtlas = std::make_unique<Texture>(res.atlas);
+        res.atlas = {};
+        pendingTextureDestroys_.push_back(
+            PendingTextureDestroy{std::move(retiredAtlas), kMaxFramesInFlight + 1u});
+      }
       createTexture(res.atlas, width, height, format);
       res.atlasTextureWidth = width;
       res.atlasTextureHeight = height;
@@ -3992,6 +3996,17 @@ private:
     return false;
   }
 
+  bool needsSwapchainReadback() const {
+    if (frameCaptureRequested_) {
+      return true;
+    }
+    if (!debugScreenshotWritten_) {
+      static char const *const path = std::getenv("LAMBDA_DEBUG_SCREENSHOT_PATH");
+      return path && *path;
+    }
+    return false;
+  }
+
   void writeDebugScreenshotIfRequested(VkCommandBuffer commandBuffer, VkImage source, VkFence frameFence) {
     if (debugScreenshotWritten_)
       return;
@@ -4183,7 +4198,6 @@ private:
   std::vector<RectInstance> rects_;
   std::vector<CalloutInstance> callouts_;
   std::vector<QuadInstance> quads_;
-  std::vector<ImageBatch> batches_;
   std::vector<DrawOp> ops_;
   std::vector<VulkanPathVertex> pathVerts_;
   BasicPathTessellationCache<VulkanPathVertex> pathCache_;

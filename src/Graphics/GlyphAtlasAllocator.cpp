@@ -134,6 +134,15 @@ GlyphAtlasEntry const* GlyphAtlasAllocator::find(GlyphAtlasKey const& key) const
   return it == entries_.end() ? nullptr : &it->second;
 }
 
+GlyphAtlasEntry const* GlyphAtlasAllocator::findAndTouch(GlyphAtlasKey const& key) {
+  auto it = entries_.find(key);
+  if (it == entries_.end()) {
+    return nullptr;
+  }
+  it->second.lastUsed = nextUseStamp();
+  return &it->second;
+}
+
 GlyphAtlasEntry const& GlyphAtlasAllocator::touch(GlyphAtlasKey const& key) {
   auto it = entries_.find(key);
   if (it == entries_.end()) {

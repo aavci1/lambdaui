@@ -237,20 +237,47 @@ void stretchRowsToAssignedHeight(std::vector<float>& rowHeights, float verticalS
   }
 }
 
-GridPlan planGrid(Grid const& grid, LayoutConstraints const& constraints,
-                  std::vector<Size> const& measured) {
+struct GridConfig {
+  std::size_t columns = 1;
+  float horizontalSpacing = 0.f;
+  float verticalSpacing = 0.f;
+  Alignment horizontalAlignment = Alignment::Stretch;
+  Alignment verticalAlignment = Alignment::Start;
+};
+
+GridConfig makeGridConfig(Grid const& grid) {
+  return GridConfig{
+      .columns = clampedColumns(grid.columns),
+      .horizontalSpacing = grid.horizontalSpacing,
+      .verticalSpacing = grid.verticalSpacing,
+      .horizontalAlignment = grid.horizontalAlignment,
+      .verticalAlignment = grid.verticalAlignment,
+  };
+}
+
+bool sameGridScalar(float a, float b) noexcept {
+  if (a == b) {
+    return true;
+  }
+  if (!std::isfinite(a) || !std::isfinite(b)) {
+    return false;
+  }
+  return std::fabs(a - b) <= 0.01f;
+}
+
+GridPlan planGrid(GridConfig const& config, std::vector<GridPlacement> const& placements,
+                  LayoutConstraints const& constraints, std::vector<Size> const& measured) {
   GridPlan plan{};
-  std::size_t const columns = clampedColumns(grid.columns);
+  std::size_t const columns = clampedColumns(config.columns);
   float const availableWidth = std::isfinite(constraints.maxWidth) && constraints.maxWidth > 0.f
                                    ? constraints.maxWidth
                                    : 0.f;
-  float const totalGap = static_cast<float>(columns - 1) * grid.horizontalSpacing;
+  float const totalGap = static_cast<float>(columns - 1) * config.horizontalSpacing;
   float const columnWidth = columns > 0 ? std::max(0.f, (availableWidth - totalGap) /
                                                             static_cast<float>(columns))
                                         : 0.f;
 
   plan.slots.resize(measured.size());
-  std::vector<GridPlacement> const placements = placeGridItems(grid, measured.size());
 
   std::size_t rows = 0;
   for (GridPlacement const& placement : placements) {
@@ -270,7 +297,7 @@ GridPlan planGrid(Grid const& grid, LayoutConstraints const& constraints,
       continue;
     }
     float const currentHeight = spannedHeight(rowHeights, placement.row, placement.rowSpan,
-                                             grid.verticalSpacing);
+                                             config.verticalSpacing);
     float const deficit = measured[i].height - currentHeight;
     if (deficit <= 0.f) {
       continue;
@@ -280,7 +307,7 @@ GridPlan planGrid(Grid const& grid, LayoutConstraints const& constraints,
       rowHeights[r] += perRow;
     }
   }
-  stretchRowsToAssignedHeight(rowHeights, grid.verticalSpacing, constraints);
+  stretchRowsToAssignedHeight(rowHeights, config.verticalSpacing, constraints);
 
   std::vector<float> rowY(rows, 0.f);
   float y = 0.f;
@@ -288,18 +315,18 @@ GridPlan planGrid(Grid const& grid, LayoutConstraints const& constraints,
     rowY[r] = y;
     y += rowHeights[r];
     if (r + 1 < rows) {
-      y += grid.verticalSpacing;
+      y += config.verticalSpacing;
     }
   }
 
   for (std::size_t i = 0; i < measured.size(); ++i) {
     GridPlacement const& placement = placements[i];
-    float const x = static_cast<float>(placement.column) * (columnWidth + grid.horizontalSpacing);
+    float const x = static_cast<float>(placement.column) * (columnWidth + config.horizontalSpacing);
     plan.slots[i] = Rect{
         x,
         placement.row < rowY.size() ? rowY[placement.row] : 0.f,
-        slotWidth(placement, columnWidth, grid.horizontalSpacing),
-        spannedHeight(rowHeights, placement.row, placement.rowSpan, grid.verticalSpacing),
+        slotWidth(placement, columnWidth, config.horizontalSpacing),
+        spannedHeight(rowHeights, placement.row, placement.rowSpan, config.verticalSpacing),
     };
   }
 
@@ -310,23 +337,23 @@ GridPlan planGrid(Grid const& grid, LayoutConstraints const& constraints,
 void layoutMountedGrid(scenegraph::SceneNode& group,
                        std::vector<MountedGridChild>& mountedChildren,
                        std::vector<Size>& measuredSizes,
-                       Grid const& grid,
+                       GridConfig const& config,
+                       std::vector<GridPlacement> const& placements,
                        LayoutConstraints const& constraints) {
-  std::size_t const columnsCount = clampedColumns(grid.columns);
+  std::size_t const columnsCount = clampedColumns(config.columns);
   float const availableWidth = std::isfinite(constraints.maxWidth) && constraints.maxWidth > 0.f
                                    ? constraints.maxWidth
                                    : 0.f;
-  float const totalGap = static_cast<float>(columnsCount - 1) * grid.horizontalSpacing;
+  float const totalGap = static_cast<float>(columnsCount - 1) * config.horizontalSpacing;
   float const columnWidth = std::max(0.f, (availableWidth - totalGap) /
                                              static_cast<float>(columnsCount));
-  std::vector<GridPlacement> const placements = placeGridItems(grid, grid.children.size());
   std::vector<Size> measured = measuredSizes;
-  measured.resize(grid.children.size());
+  measured.resize(placements.size());
   for (MountedGridChild const& child : mountedChildren) {
     if (!child.node || child.childIndex >= placements.size()) {
       continue;
     }
-    float const width = slotWidth(placements[child.childIndex], columnWidth, grid.horizontalSpacing);
+    float const width = slotWidth(placements[child.childIndex], columnWidth, config.horizontalSpacing);
     LayoutConstraints childConstraints{
         .maxWidth = width,
         .maxHeight = std::numeric_limits<float>::infinity(),
@@ -340,20 +367,25 @@ void layoutMountedGrid(scenegraph::SceneNode& group,
     }
   }
   measuredSizes = measured;
-  GridPlan const plan = planGrid(grid, constraints, measured);
+  GridPlan const plan = planGrid(config, placements, constraints, measured);
   for (MountedGridChild& child : mountedChildren) {
     if (!child.node || child.childIndex >= plan.slots.size()) {
       continue;
     }
     Rect const slot = plan.slots[child.childIndex];
-    child.node->relayout(fixedConstraints(Size{slot.width, slot.height}), false);
+    Size const currentSize = child.node->size();
+    if (!sameGridScalar(currentSize.width, slot.width) ||
+        !sameGridScalar(currentSize.height, slot.height) ||
+        child.node->isSubtreeLayoutDirty()) {
+      child.node->relayout(fixedConstraints(Size{slot.width, slot.height}), false);
+    }
     Rect const bounds = child.node->bounds();
     Point const current = child.node->position();
     Vec2 const localOffset{current.x - child.layoutOrigin.x,
                            current.y - child.layoutOrigin.y};
     Point const origin{
-        slot.x + alignedOffset(slot.width, bounds.width, grid.horizontalAlignment),
-        slot.y + alignedOffset(slot.height, bounds.height, grid.verticalAlignment),
+        slot.x + alignedOffset(slot.width, bounds.width, config.horizontalAlignment),
+        slot.y + alignedOffset(slot.height, bounds.height, config.verticalAlignment),
     };
     child.node->setPosition(Point{origin.x + localOffset.x, origin.y + localOffset.y});
     child.layoutOrigin = origin;
@@ -385,11 +417,12 @@ Size Grid::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
     };
     measured.push_back(measureChild(children[i], ctx, childConstraints, textSystem));
   }
-  return planGrid(*this, constraints, measured).size;
+  return planGrid(makeGridConfig(*this), placements, constraints, measured).size;
 }
 
 std::unique_ptr<scenegraph::SceneNode> Grid::mount(MountContext& ctx) const {
-  std::size_t const columnsCount = clampedColumns(columns);
+  GridConfig const config = makeGridConfig(*this);
+  std::size_t const columnsCount = config.columns;
   float const availableWidth = std::isfinite(ctx.constraints().maxWidth) && ctx.constraints().maxWidth > 0.f
                                    ? ctx.constraints().maxWidth
                                    : 0.f;
@@ -399,9 +432,9 @@ std::unique_ptr<scenegraph::SceneNode> Grid::mount(MountContext& ctx) const {
 
   std::vector<Size> measured;
   measured.reserve(children.size());
-  std::vector<GridPlacement> const placements = placeGridItems(*this, children.size());
+  auto placements = std::make_shared<std::vector<GridPlacement>>(placeGridItems(*this, children.size()));
   for (std::size_t i = 0; i < children.size(); ++i) {
-    float const width = slotWidth(placements[i], columnWidth, horizontalSpacing);
+    float const width = slotWidth((*placements)[i], columnWidth, horizontalSpacing);
     LayoutConstraints childConstraints{
         .maxWidth = width,
         .maxHeight = std::numeric_limits<float>::infinity(),
@@ -411,10 +444,11 @@ std::unique_ptr<scenegraph::SceneNode> Grid::mount(MountContext& ctx) const {
     measured.push_back(measureChild(children[i], ctx.measureContext(), childConstraints, ctx.textSystem()));
   }
 
-  GridPlan const plan = planGrid(*this, ctx.constraints(), measured);
+  GridPlan const plan = planGrid(config, *placements, ctx.constraints(), measured);
   auto group = std::make_unique<scenegraph::SceneNode>(Rect{0.f, 0.f, plan.size.width, plan.size.height});
   auto measuredSizes = std::make_shared<std::vector<Size>>(std::move(measured));
   auto mountedChildren = std::make_shared<std::vector<MountedGridChild>>();
+  mountedChildren->reserve(children.size());
   for (std::size_t i = 0; i < children.size(); ++i) {
     Rect const slot = plan.slots[i];
     MountContext childCtx = ctx.childWithSharedScope(fixedConstraints(Size{slot.width, slot.height}), {});
@@ -431,11 +465,10 @@ std::unique_ptr<scenegraph::SceneNode> Grid::mount(MountContext& ctx) const {
     }
   }
   auto* rawGroup = group.get();
-  Grid grid = *this;
   rawGroup->setLayoutConstraints(ctx.constraints());
-  rawGroup->setRelayout([rawGroup, mountedChildren, measuredSizes, grid = std::move(grid)](
+  rawGroup->setRelayout([rawGroup, mountedChildren, measuredSizes, config, placements](
                             LayoutConstraints const& constraints) mutable {
-    layoutMountedGrid(*rawGroup, *mountedChildren, *measuredSizes, grid, constraints);
+    layoutMountedGrid(*rawGroup, *mountedChildren, *measuredSizes, config, *placements, constraints);
   });
   return group;
 }

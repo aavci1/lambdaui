@@ -43,6 +43,8 @@ class RectNode final : public SceneNode {
 
     Rect localBounds() const noexcept override;
     void render(Renderer &renderer) const override;
+    bool canPrepareRenderOps() const noexcept override;
+    bool clipsChildVisualBounds() const noexcept override { return clipsContents_; }
 
   private:
     FillStyle fill_ = FillStyle::none();
