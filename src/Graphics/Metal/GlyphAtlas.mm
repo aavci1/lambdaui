@@ -15,9 +15,6 @@ GlyphAtlas::GlyphAtlas(id<MTLDevice> device, TextSystem& textSystem, id<MTLComma
   if (!texture_ || !queue_) {
     throw std::runtime_error("GlyphAtlas: failed to create atlas resources");
   }
-  if (!clearTexture(texture_, allocator_.width(), allocator_.height())) {
-    throw std::runtime_error("GlyphAtlas: failed to clear atlas texture");
-  }
 }
 
 id<MTLTexture> GlyphAtlas::createTexture(std::uint32_t width, std::uint32_t height) const {
@@ -25,51 +22,26 @@ id<MTLTexture> GlyphAtlas::createTexture(std::uint32_t width, std::uint32_t heig
                                                                                  width:width
                                                                                 height:height
                                                                              mipmapped:NO];
-  d.usage = MTLTextureUsageShaderRead;
+  d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
   d.storageMode = MTLStorageModePrivate;
   return [device_ newTextureWithDescriptor:d];
 }
 
-bool GlyphAtlas::encodeClearTexture(id<MTLBlitCommandEncoder> blit,
-                                    id<MTLTexture> texture,
-                                    std::uint32_t width,
-                                    std::uint32_t height) const {
-  if (!blit || !texture || width == 0 || height == 0) {
+bool GlyphAtlas::encodeClearTexture(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> texture) const {
+  if (!commandBuffer || !texture) {
     return false;
   }
-  std::size_t const byteCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-  id<MTLBuffer> zeroBuffer =
-      [device_ newBufferWithLength:static_cast<NSUInteger>(byteCount) options:MTLResourceStorageModeShared];
-  if (!zeroBuffer) {
+  MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+  pass.colorAttachments[0].texture = texture;
+  pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+  pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+  pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+  if (!enc) {
     return false;
   }
-  std::memset([zeroBuffer contents], 0, byteCount);
-  [blit copyFromBuffer:zeroBuffer
-          sourceOffset:0
-     sourceBytesPerRow:width
-   sourceBytesPerImage:width * height
-            sourceSize:MTLSizeMake(width, height, 1)
-             toTexture:texture
-      destinationSlice:0
-      destinationLevel:0
-     destinationOrigin:MTLOriginMake(0, 0, 0)];
+  [enc endEncoding];
   return true;
-}
-
-bool GlyphAtlas::clearTexture(id<MTLTexture> texture, std::uint32_t width, std::uint32_t height) const {
-  id<MTLCommandBuffer> commandBuffer = queue_ ? [queue_ commandBuffer] : nil;
-  id<MTLBlitCommandEncoder> blit = commandBuffer ? [commandBuffer blitCommandEncoder] : nil;
-  if (!commandBuffer || !blit) {
-    return false;
-  }
-  if (!encodeClearTexture(blit, texture, width, height)) {
-    [blit endEncoding];
-    return false;
-  }
-  [blit endEncoding];
-  [commandBuffer commit];
-  [commandBuffer waitUntilCompleted];
-  return commandBuffer.status == MTLCommandBufferStatusCompleted;
 }
 
 void GlyphAtlas::queueUpload(std::uint32_t x, std::uint32_t y, std::uint32_t width,
@@ -118,7 +90,16 @@ void GlyphAtlas::encodePendingUploads(id<MTLBlitCommandEncoder> blit, id<MTLText
 }
 
 void GlyphAtlas::flushUploads(id<MTLCommandBuffer> commandBuffer) {
-  if (!commandBuffer || pendingUploads_.empty()) {
+  if (!commandBuffer || (pendingUploads_.empty() && !needsInitialClear_)) {
+    return;
+  }
+  if (needsInitialClear_) {
+    if (!encodeClearTexture(commandBuffer, texture_)) {
+      throw std::runtime_error("GlyphAtlas: failed to clear atlas texture");
+    }
+    needsInitialClear_ = false;
+  }
+  if (pendingUploads_.empty()) {
     return;
   }
   id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
@@ -157,8 +138,20 @@ bool GlyphAtlas::grow() {
       throw std::runtime_error("GlyphAtlas: eviction failed to allocate texture");
     }
     id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
-    id<MTLBlitCommandEncoder> blit = commandBuffer ? [commandBuffer blitCommandEncoder] : nil;
-    if (!commandBuffer || !blit) {
+    if (!commandBuffer) {
+      throw std::runtime_error("GlyphAtlas: eviction failed to create blit command buffer");
+    }
+    if (needsInitialClear_ && oldTexture) {
+      if (!encodeClearTexture(commandBuffer, oldTexture)) {
+        throw std::runtime_error("GlyphAtlas: eviction failed to clear old texture");
+      }
+      needsInitialClear_ = false;
+    }
+    if (!encodeClearTexture(commandBuffer, newTex)) {
+      throw std::runtime_error("GlyphAtlas: eviction failed to clear new texture");
+    }
+    id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+    if (!blit) {
       throw std::runtime_error("GlyphAtlas: eviction failed to create blit command buffer");
     }
     // Flush any pending uploads into oldTexture first so kept entries have valid source pixels.
@@ -167,10 +160,6 @@ bool GlyphAtlas::grow() {
     } else {
       pendingUploads_.clear();
       stagingBytes_.clear();
-    }
-    if (!encodeClearTexture(blit, newTex, oldWidth, oldHeight)) {
-      [blit endEncoding];
-      throw std::runtime_error("GlyphAtlas: eviction failed to clear new texture");
     }
     auto newest = allocator_.entriesNewestFirst();
     std::size_t const evictCount = std::max<std::size_t>(1, newest.size() / 4);
@@ -215,15 +204,17 @@ bool GlyphAtlas::grow() {
   }
 
   id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
-  id<MTLBlitCommandEncoder> blit = commandBuffer ? [commandBuffer blitCommandEncoder] : nil;
-  if (!commandBuffer || !blit) {
+  if (!commandBuffer) {
     throw std::runtime_error("GlyphAtlas: grow failed to create blit command buffer");
   }
-  if (!encodeClearTexture(blit, newTex, newWidth, newHeight)) {
-    [blit endEncoding];
+  if (!encodeClearTexture(commandBuffer, newTex)) {
     throw std::runtime_error("GlyphAtlas: grow failed to clear new texture");
   }
-  if (oldTexture) {
+  id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+  if (!blit) {
+    throw std::runtime_error("GlyphAtlas: grow failed to create blit command buffer");
+  }
+  if (oldTexture && !needsInitialClear_) {
     [blit copyFromTexture:oldTexture
               sourceSlice:0
               sourceLevel:0
@@ -234,6 +225,7 @@ bool GlyphAtlas::grow() {
          destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
   }
+  needsInitialClear_ = false;
   encodePendingUploads(blit, newTex);
   [blit endEncoding];
   [commandBuffer commit];

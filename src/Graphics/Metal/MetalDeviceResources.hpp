@@ -7,7 +7,7 @@
 
 #include <cstdint>
 #include <array>
-#include <unordered_map>
+#include <memory>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -38,16 +38,16 @@ public:
 
   CAMetalLayer* layer() const { return layer_; }
   MTLPixelFormat pixelFormat() const { return pixelFormat_; }
-  id<MTLDevice> device() const { return device_; }
-  id<MTLCommandQueue> queue() const { return queue_; }
+  id<MTLDevice> device() const;
+  id<MTLCommandQueue> queue() const;
   id<MTLRenderPipelineState> rectPSO(BlendMode mode, std::uint32_t sampleCount = 1);
   id<MTLRenderPipelineState> linePSO(BlendMode mode, std::uint32_t sampleCount = 1);
   id<MTLRenderPipelineState> pathPSO(BlendMode mode, std::uint32_t sampleCount = 1);
   id<MTLRenderPipelineState> glyphPSO(BlendMode mode, std::uint32_t sampleCount = 1);
   id<MTLRenderPipelineState> imagePSO(BlendMode mode, std::uint32_t sampleCount = 1);
-  id<MTLSamplerState> linearSampler() const { return linearSampler_; }
-  id<MTLSamplerState> repeatSampler() const { return repeatSampler_; }
-  id<MTLBuffer> quadBuffer() const { return quadBuffer_; }
+  id<MTLSamplerState> linearSampler() const;
+  id<MTLSamplerState> repeatSampler() const;
+  id<MTLBuffer> quadBuffer() const;
   void advanceFrame();
 
   std::uint32_t uploadRectOps(std::vector<MetalRectOp>& ops, std::vector<MetalOpRef> const& opOrder);
@@ -75,21 +75,12 @@ private:
     void ensureCapacity(id<MTLDevice> device, std::size_t frameIdx, std::size_t requiredBytes);
   };
 
-  void initCommonResources();
+  struct SharedContext;
+  static std::shared_ptr<SharedContext> acquireSharedContext(id<MTLDevice> device);
 
   CAMetalLayer* layer_{nil};
   MTLPixelFormat pixelFormat_{MTLPixelFormatBGRA8Unorm};
-  id<MTLDevice> device_{nil};
-  id<MTLCommandQueue> queue_{nil};
-  id<MTLLibrary> lib_{nil};
-  std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>> rectPSOCache_;
-  std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>> linePSOCache_;
-  std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>> pathPSOCache_;
-  std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>> glyphPSOCache_;
-  std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>> imagePSOCache_;
-  id<MTLBuffer> quadBuffer_{nil};
-  id<MTLSamplerState> linearSampler_{nil};
-  id<MTLSamplerState> repeatSampler_{nil};
+  std::shared_ptr<SharedContext> shared_;
 
   MetalRingArena instanceArena_;
   MetalRingArena imageInstanceArena_;

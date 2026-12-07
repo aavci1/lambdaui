@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace lambdaui {
 
@@ -27,8 +29,10 @@ std::uint32_t blendModeKey(BlendMode m) {
 
 std::uint32_t normalizedSampleCount(std::uint32_t sampleCount) { return std::max(sampleCount, 1u); }
 
-std::uint32_t pipelineKey(BlendMode mode, std::uint32_t sampleCount, std::uint32_t salt = 0) {
-  return blendModeKey(mode) ^ (normalizedSampleCount(sampleCount) << 24) ^ salt;
+std::uint64_t pipelineKey(MTLPixelFormat pixelFormat, BlendMode mode, std::uint32_t sampleCount,
+                          std::uint32_t salt = 0) {
+  std::uint32_t const low = blendModeKey(mode) ^ (normalizedSampleCount(sampleCount) << 24) ^ salt;
+  return (static_cast<std::uint64_t>(pixelFormat) << 32) | static_cast<std::uint64_t>(low);
 }
 
 void setPipelineSampleCount(MTLRenderPipelineDescriptor* descriptor, std::uint32_t sampleCount) {
@@ -185,8 +189,10 @@ id<MTLRenderPipelineState> makePathPipeline(id<MTLDevice> device, id<MTLLibrary>
 
 template <typename Factory>
 id<MTLRenderPipelineState> cachedPSO(
-    std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>>& cache,
-    std::uint32_t key, char const* errorMessage, Factory&& create) {
+    std::mutex& mutex,
+    std::unordered_map<std::uint64_t, id<MTLRenderPipelineState>>& cache,
+    std::uint64_t key, char const* errorMessage, Factory&& create) {
+  std::lock_guard<std::mutex> lock(mutex);
   if (auto it = cache.find(key); it != cache.end()) {
     return it->second;
   }
@@ -231,88 +237,124 @@ std::uint32_t uploadInstanceOps(id<MTLDevice> device, std::size_t frameIdx,
 
 } // namespace
 
+struct MetalDeviceResources::SharedContext {
+  id<MTLDevice> device{nil};
+  id<MTLCommandQueue> queue{nil};
+  id<MTLLibrary> lib{nil};
+  id<MTLBuffer> quadBuffer{nil};
+  id<MTLSamplerState> linearSampler{nil};
+  id<MTLSamplerState> repeatSampler{nil};
+  std::mutex psoMutex;
+  std::unordered_map<std::uint64_t, id<MTLRenderPipelineState>> rectPSOCache;
+  std::unordered_map<std::uint64_t, id<MTLRenderPipelineState>> linePSOCache;
+  std::unordered_map<std::uint64_t, id<MTLRenderPipelineState>> pathPSOCache;
+  std::unordered_map<std::uint64_t, id<MTLRenderPipelineState>> glyphPSOCache;
+  std::unordered_map<std::uint64_t, id<MTLRenderPipelineState>> imagePSOCache;
+
+  explicit SharedContext(id<MTLDevice> dev) : device(dev) {
+    queue = [device newCommandQueue];
+    lib = lambdaui::detail::lambdauiLoadShaderLibrary(device);
+
+    static const vector_float2 kQuadStrip[kQuadStripCount] = {
+        {-1.f, -1.f},
+        {1.f, -1.f},
+        {-1.f, 1.f},
+        {1.f, 1.f},
+    };
+    quadBuffer = [device newBufferWithBytes:kQuadStrip length:sizeof(kQuadStrip) options:MTLResourceStorageModeShared];
+
+    auto makeSampler = [&](MTLSamplerAddressMode addressMode) {
+      MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
+      sd.minFilter = MTLSamplerMinMagFilterLinear;
+      sd.magFilter = MTLSamplerMinMagFilterLinear;
+      sd.sAddressMode = addressMode;
+      sd.tAddressMode = addressMode;
+      return [device newSamplerStateWithDescriptor:sd];
+    };
+    linearSampler = makeSampler(MTLSamplerAddressModeClampToEdge);
+    repeatSampler = makeSampler(MTLSamplerAddressModeRepeat);
+  }
+};
+
+std::shared_ptr<MetalDeviceResources::SharedContext> MetalDeviceResources::acquireSharedContext(id<MTLDevice> device) {
+  static std::mutex cacheMutex;
+  static std::unordered_map<void*, std::weak_ptr<MetalDeviceResources::SharedContext>> cache;
+  void* const key = (__bridge void*)device;
+  std::lock_guard<std::mutex> lock(cacheMutex);
+  if (auto it = cache.find(key); it != cache.end()) {
+    if (auto existing = it->second.lock()) {
+      return existing;
+    }
+  }
+  auto created = std::make_shared<MetalDeviceResources::SharedContext>(device);
+  cache[key] = created;
+  return created;
+}
+
+id<MTLDevice> MetalDeviceResources::device() const { return shared_->device; }
+id<MTLCommandQueue> MetalDeviceResources::queue() const { return shared_->queue; }
+id<MTLSamplerState> MetalDeviceResources::linearSampler() const { return shared_->linearSampler; }
+id<MTLSamplerState> MetalDeviceResources::repeatSampler() const { return shared_->repeatSampler; }
+id<MTLBuffer> MetalDeviceResources::quadBuffer() const { return shared_->quadBuffer; }
+
 id<MTLRenderPipelineState> MetalDeviceResources::rectPSO(BlendMode mode, std::uint32_t sampleCount) {
   sampleCount = normalizedSampleCount(sampleCount);
-  return cachedPSO(rectPSOCache_, pipelineKey(mode, sampleCount),
+  return cachedPSO(shared_->psoMutex, shared_->rectPSOCache, pipelineKey(pixelFormat_, mode, sampleCount),
                    "MetalDeviceResources: rect pipeline creation failed", [&] {
-                     return makePipeline(device_, lib_, @"rect_sdf_vert", @"rect_sdf_frag",
+                     return makePipeline(shared_->device, shared_->lib, @"rect_sdf_vert", @"rect_sdf_frag",
                                          pixelFormat_, mode, sampleCount);
                    });
 }
 
 id<MTLRenderPipelineState> MetalDeviceResources::linePSO(BlendMode mode, std::uint32_t sampleCount) {
   sampleCount = normalizedSampleCount(sampleCount);
-  return cachedPSO(linePSOCache_, pipelineKey(mode, sampleCount),
+  return cachedPSO(shared_->psoMutex, shared_->linePSOCache, pipelineKey(pixelFormat_, mode, sampleCount),
                    "MetalDeviceResources: line pipeline creation failed", [&] {
-                     return makePipeline(device_, lib_, @"line_sdf_vert", @"line_sdf_frag",
+                     return makePipeline(shared_->device, shared_->lib, @"line_sdf_vert", @"line_sdf_frag",
                                          pixelFormat_, mode, sampleCount);
                    });
 }
 
 id<MTLRenderPipelineState> MetalDeviceResources::pathPSO(BlendMode mode, std::uint32_t sampleCount) {
   sampleCount = normalizedSampleCount(sampleCount);
-  return cachedPSO(pathPSOCache_, pipelineKey(mode, sampleCount),
+  return cachedPSO(shared_->psoMutex, shared_->pathPSOCache, pipelineKey(pixelFormat_, mode, sampleCount),
                    "MetalDeviceResources: path pipeline creation failed", [&] {
-                     return makePathPipeline(device_, lib_, pixelFormat_, mode, sampleCount);
+                     return makePathPipeline(shared_->device, shared_->lib, pixelFormat_, mode, sampleCount);
                    });
 }
 
 id<MTLRenderPipelineState> MetalDeviceResources::glyphPSO(BlendMode mode, std::uint32_t sampleCount) {
   sampleCount = normalizedSampleCount(sampleCount);
-  return cachedPSO(glyphPSOCache_, pipelineKey(mode, sampleCount, 0x47595049u),
+  return cachedPSO(shared_->psoMutex, shared_->glyphPSOCache,
+                   pipelineKey(pixelFormat_, mode, sampleCount, 0x47595049u),
                    "MetalDeviceResources: glyph pipeline creation failed", [&] {
-                     return makePipeline(device_, lib_, @"glyph_vert", @"glyph_frag",
+                     return makePipeline(shared_->device, shared_->lib, @"glyph_vert", @"glyph_frag",
                                          pixelFormat_, mode, sampleCount);
                    });
 }
 
 id<MTLRenderPipelineState> MetalDeviceResources::imagePSO(BlendMode mode, std::uint32_t sampleCount) {
   sampleCount = normalizedSampleCount(sampleCount);
-  return cachedPSO(imagePSOCache_, pipelineKey(mode, sampleCount, 0x494d4749u),
+  return cachedPSO(shared_->psoMutex, shared_->imagePSOCache,
+                   pipelineKey(pixelFormat_, mode, sampleCount, 0x494d4749u),
                    "MetalDeviceResources: image pipeline creation failed", [&] {
-                     return makePipeline(device_, lib_, @"image_sdf_vert", @"image_sdf_frag",
+                     return makePipeline(shared_->device, shared_->lib, @"image_sdf_vert", @"image_sdf_frag",
                                          pixelFormat_, mode, sampleCount);
                    });
 }
 
-void MetalDeviceResources::initCommonResources() {
-  queue_ = [device_ newCommandQueue];
-  lib_ = lambdaui::detail::lambdauiLoadShaderLibrary(device_);
-
-  static const vector_float2 kQuadStrip[kQuadStripCount] = {
-      {-1.f, -1.f},
-      {1.f, -1.f},
-      {-1.f, 1.f},
-      {1.f, 1.f},
-  };
-  quadBuffer_ = [device_ newBufferWithBytes:kQuadStrip length:sizeof(kQuadStrip) options:MTLResourceStorageModeShared];
-
-  auto makeSampler = [&](MTLSamplerAddressMode addressMode) {
-    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
-    sd.minFilter = MTLSamplerMinMagFilterLinear;
-    sd.magFilter = MTLSamplerMinMagFilterLinear;
-    sd.sAddressMode = addressMode;
-    sd.tAddressMode = addressMode;
-    return [device_ newSamplerStateWithDescriptor:sd];
-  };
-  linearSampler_ = makeSampler(MTLSamplerAddressModeClampToEdge);
-  repeatSampler_ = makeSampler(MTLSamplerAddressModeRepeat);
-}
-
 MetalDeviceResources::MetalDeviceResources(CAMetalLayer* layer) : layer_(layer) {
-  device_ = layer_.device ? layer_.device : MTLCreateSystemDefaultDevice();
-  layer_.device = device_;
+  id<MTLDevice> dev = layer_.device ? layer_.device : MTLCreateSystemDefaultDevice();
+  layer_.device = dev;
   layer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
   layer_.framebufferOnly = YES;
   pixelFormat_ = layer_.pixelFormat;
-  initCommonResources();
+  shared_ = acquireSharedContext(dev);
 }
 
 MetalDeviceResources::MetalDeviceResources(id<MTLDevice> device, MTLPixelFormat pixelFormat)
     : pixelFormat_(pixelFormat == MTLPixelFormatInvalid ? MTLPixelFormatBGRA8Unorm : pixelFormat),
-      device_(device ? device : MTLCreateSystemDefaultDevice()) {
-  initCommonResources();
-}
+      shared_(acquireSharedContext(device ? device : MTLCreateSystemDefaultDevice())) {}
 
 MetalDeviceResources::~MetalDeviceResources() = default;
 
@@ -340,12 +382,12 @@ void MetalDeviceResources::MetalRingArena::ensureCapacity(id<MTLDevice> device,
 std::uint32_t MetalDeviceResources::uploadRectOps(std::vector<MetalRectOp>& ops,
                                                   std::vector<MetalOpRef> const& opOrder) {
   return uploadInstanceOps<MetalRectOp, MetalRectInstance, MetalRingArena, MetalOpRef::Rect>(
-      device_, currentFrameIndex_, ops, opOrder, instanceArena_);
+      shared_->device, currentFrameIndex_, ops, opOrder, instanceArena_);
 }
 
 void MetalDeviceResources::uploadPathVertices(const std::vector<PathVertex>& pathVerts) {
   const std::size_t pathVertBytes = pathVerts.size() * sizeof(PathVertex);
-  pathVertexArena_.ensureCapacity(device_, currentFrameIndex_, pathVertBytes);
+  pathVertexArena_.ensureCapacity(shared_->device, currentFrameIndex_, pathVertBytes);
   if (pathVertBytes == 0) {
     return;
   }
@@ -360,7 +402,7 @@ std::uint32_t MetalDeviceResources::uploadGlyphInstances(MetalFrameRecorder& rec
     }
   }
   const std::size_t bytes = static_cast<std::size_t>(uploadInstances) * sizeof(MetalGlyphInstance);
-  glyphInstanceArena_.ensureCapacity(device_, currentFrameIndex_, bytes);
+  glyphInstanceArena_.ensureCapacity(shared_->device, currentFrameIndex_, bytes);
   if (bytes == 0) {
     return 0;
   }
@@ -412,13 +454,13 @@ std::uint32_t MetalDeviceResources::uploadGlyphInstances(MetalFrameRecorder& rec
 std::uint32_t MetalDeviceResources::uploadImageOps(std::vector<MetalImageOp>& ops,
                                                    std::vector<MetalOpRef> const& opOrder) {
   return uploadInstanceOps<MetalImageOp, MetalImageInstance, MetalRingArena, MetalOpRef::Image>(
-      device_, currentFrameIndex_, ops, opOrder, imageInstanceArena_);
+      shared_->device, currentFrameIndex_, ops, opOrder, imageInstanceArena_);
 }
 
 void MetalDeviceResources::reserveDrawStateBuffers(std::uint32_t uniformCount, std::uint32_t roundedClipCount) {
-  drawUniformArena_.ensureCapacity(device_, currentFrameIndex_,
+  drawUniformArena_.ensureCapacity(shared_->device, currentFrameIndex_,
                                    static_cast<std::size_t>(uniformCount) * sizeof(MetalDrawUniforms));
-  roundedClipArena_.ensureCapacity(device_, currentFrameIndex_,
+  roundedClipArena_.ensureCapacity(shared_->device, currentFrameIndex_,
                                    static_cast<std::size_t>(roundedClipCount) * sizeof(MetalRoundedClipStack));
 }
 

@@ -3,6 +3,7 @@
 #include "Graphics/CoreTextSystem.hpp"
 #include "Graphics/Metal/GlyphAtlas.hpp"
 #include "Graphics/Metal/MetalCanvas.hpp"
+#include "Graphics/Metal/MetalDeviceResources.hpp"
 #include "Graphics/Metal/MetalFrameRecorder.hpp"
 
 #include <Lambda/Graphics/Image.hpp>
@@ -1013,6 +1014,26 @@ TEST_CASE("MetalCanvas preserves painter order across overlapping interleaved re
       }
     }
     CHECK(nonRedPixelsUnderOverlay == 0);
+  }
+#endif
+}
+
+TEST_CASE("MetalDeviceResources shares command queue, samplers, quad buffer, and PSOs per device") {
+#if !defined(__APPLE__)
+  SUCCEED();
+#else
+  @autoreleasepool {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    REQUIRE(device);
+    MetalDeviceResources primary{device, MTLPixelFormatBGRA8Unorm};
+    MetalDeviceResources popover{device, MTLPixelFormatBGRA8Unorm};
+    CHECK(primary.queue() == popover.queue());
+    CHECK(primary.quadBuffer() == popover.quadBuffer());
+    CHECK(primary.linearSampler() == popover.linearSampler());
+    CHECK(primary.repeatSampler() == popover.repeatSampler());
+    CHECK(primary.rectPSO(BlendMode::Normal, 1) == popover.rectPSO(BlendMode::Normal, 1));
+    CHECK(primary.glyphPSO(BlendMode::Normal, 1) == popover.glyphPSO(BlendMode::Normal, 1));
+    CHECK(primary.pathPSO(BlendMode::Normal, 4) == popover.pathPSO(BlendMode::Normal, 4));
   }
 #endif
 }

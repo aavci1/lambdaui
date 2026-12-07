@@ -54,11 +54,7 @@ private:
 
   bool pressureHighForHeadroom() const;
   id<MTLTexture> createTexture(std::uint32_t width, std::uint32_t height) const;
-  bool encodeClearTexture(id<MTLBlitCommandEncoder> blit,
-                          id<MTLTexture> texture,
-                          std::uint32_t width,
-                          std::uint32_t height) const;
-  bool clearTexture(id<MTLTexture> texture, std::uint32_t width, std::uint32_t height) const;
+  bool encodeClearTexture(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> texture) const;
   void encodePendingUploads(id<MTLBlitCommandEncoder> blit, id<MTLTexture> targetTexture);
   void queueUpload(std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height,
                    std::vector<std::uint8_t> const& r8);
@@ -74,6 +70,7 @@ private:
   AtlasEntry transientEmptyEntry_{};
 
   std::uint64_t generation_ = 1;
+  bool needsInitialClear_ = true;
   bool pendingGrow_ = false;
   std::function<bool()> beforeGrow_{};
 };

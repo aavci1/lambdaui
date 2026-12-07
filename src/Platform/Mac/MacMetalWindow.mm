@@ -805,6 +805,7 @@ bool MacPopoverSurface::show(LambdaMetalView* parentView, Rect anchor) {
   if (!layer) {
     return false;
   }
+  layer.maximumDrawableCount = 2;
   canvas_ = createMetalCanvas(owner_->lambdaWindow(), (__bridge void*)layer, owner_->handle(),
                               Application::instance().textSystem(), [this] {
                                 render();
