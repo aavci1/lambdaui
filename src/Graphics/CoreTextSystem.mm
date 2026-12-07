@@ -1338,7 +1338,9 @@ struct CoreTextSystem::Impl {
     std::shared_ptr<TextLayout const> layout;
 
     // --- Incremental split/assembly state ---
-    /// Copy of the previous UTF-8 string, used by tryIncrementalSplit to locate the diff region.
+    /// Layout options that produced `layout`.
+    TextLayoutOptions prevOptions{};
+    /// Copy of the previous UTF-8 string, used by exact-repeat and tryIncrementalSplit.
     std::string prevUtf8;
     /// Copy of the previous run list (for attribute-change detection outside the dirty region).
     std::vector<AttributedRun> prevRuns;
@@ -3038,17 +3040,6 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(std::string_view utf8, 
   debug::perf::recordTextLayoutCall();
   std::uint32_t const wq = quantizeWidth(maxWidth);
 
-  // --- Tier 0: pointer-identity exact-repeat (same backing buffer, same width) ---
-  if (d->lastLayout_.layout && wq == d->lastLayout_.contentWidthQ1 &&
-      utf8.data() == d->lastLayout_.utf8Ptr &&
-      utf8.size() == d->lastLayout_.utf8Size) {
-    if (!options.suppressCacheStats) {
-      ++d->memoStats_.hits;
-    }
-    debug::perf::recordTextLayoutCacheHit();
-    return d->lastLayout_.layout;
-  }
-
   if (utf8.empty()) {
     AttributedString as;
     as.utf8 = "";
@@ -3104,15 +3095,25 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
   debug::perf::recordTextLayoutCall();
   std::uint32_t const wq = quantizeWidth(maxWidth);
 
-  // --- Tier 0: pointer-identity exact-repeat (same string object, same width) ---
-  if (d->lastLayout_.layout && wq == d->lastLayout_.contentWidthQ1) {
-    bool const samePtr = (text.utf8.data() == d->lastLayout_.utf8Ptr &&
-                          text.utf8.size() == d->lastLayout_.utf8Size);
-    if (samePtr) {
-      if (!options.suppressCacheStats) ++d->memoStats_.hits;
-      debug::perf::recordTextLayoutCacheHit();
-      return d->lastLayout_.layout;
-    }
+  auto sameLayoutOptions = [](TextLayoutOptions const& a, TextLayoutOptions const& b) {
+    return a.horizontalAlignment == b.horizontalAlignment &&
+           a.verticalAlignment == b.verticalAlignment &&
+           a.wrapping == b.wrapping &&
+           a.lineHeight == b.lineHeight &&
+           a.lineHeightMultiple == b.lineHeightMultiple &&
+           a.maxLines == b.maxLines &&
+           a.firstBaselineOffset == b.firstBaselineOffset;
+  };
+
+  // --- Tier 0: verified exact-repeat memo ---
+  if (d->lastLayout_.layout && wq == d->lastLayout_.contentWidthQ1 &&
+      sameLayoutOptions(options, d->lastLayout_.prevOptions) &&
+      text.utf8.size() == d->lastLayout_.prevUtf8.size() &&
+      text.runs == d->lastLayout_.prevRuns &&
+      text.utf8 == d->lastLayout_.prevUtf8) {
+    if (!options.suppressCacheStats) ++d->memoStats_.hits;
+    debug::perf::recordTextLayoutCacheHit();
+    return d->lastLayout_.layout;
   }
 
   validateRuns(text);
@@ -3132,6 +3133,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
     }
     d->lastLayout_.utf8Ptr  = text.utf8.data();
     d->lastLayout_.utf8Size = text.utf8.size();
+    d->lastLayout_.prevOptions = options;
     d->lastLayout_.prevUtf8 = text.utf8;
     d->lastLayout_.prevRuns.assign(text.runs.begin(), text.runs.end());
     if (result) {

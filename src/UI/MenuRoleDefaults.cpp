@@ -10,11 +10,11 @@ std::string standardRoleActionName(MenuRole role) {
   case MenuRole::AppQuit: return "app.quit";
   case MenuRole::EditUndo: return "undo";
   case MenuRole::EditRedo: return "redo";
-  case MenuRole::EditCut: return "cut";
-  case MenuRole::EditCopy: return "copy";
-  case MenuRole::EditPaste: return "paste";
+  case MenuRole::EditCut: return "edit.cut";
+  case MenuRole::EditCopy: return "edit.copy";
+  case MenuRole::EditPaste: return "edit.paste";
   case MenuRole::EditDelete: return "delete";
-  case MenuRole::EditSelectAll: return "select-all";
+  case MenuRole::EditSelectAll: return "edit.selectAll";
   default: return {};
   }
 }

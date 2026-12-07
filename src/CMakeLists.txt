@@ -51,6 +51,7 @@ set(LAMBDA_LAYOUT_SOURCES
 )
 
 set(LAMBDA_UI_SOURCES
+  UI/Application.cpp
   UI/EventQueue.cpp
   UI/MenuRoleDefaults.cpp
   UI/Window.cpp
@@ -149,7 +150,6 @@ if(LAMBDAUI_PLATFORM_MACOS)
   add_custom_target(lambdaui_shaders DEPENDS ${LAMBDAUI_METALLIB_EMBED_H})
   add_dependencies(lambdaui lambdaui_shaders)
   target_sources(lambdaui PRIVATE
-    UI/Application.mm
     Graphics/CoreTextSystem.mm
     Graphics/Metal/MetalFrameRecorder.mm
     Graphics/Metal/GlyphAtlas.mm
@@ -200,7 +200,6 @@ elseif(LAMBDAUI_PLATFORM_LINUX_WAYLAND)
     "${LAMBDA_PRIMARY_SELECTION_XML}|primary-selection-unstable-v1"
     "${LAMBDA_XDG_ACTIVATION_XML}|xdg-activation-v1")
   target_sources(lambdaui PRIVATE
-    UI/Application.cpp
     Graphics/Linux/FreeTypeTextSystem.cpp
     Graphics/Vulkan/VulkanAllocator.cpp
     Graphics/Vulkan/VulkanContext.cpp

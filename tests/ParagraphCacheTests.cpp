@@ -284,6 +284,44 @@ TEST_CASE("CoreText tolerates invalid UTF-8 in plain strings") {
     CHECK(layout->measuredSize.width >= 0.f);
 }
 
+TEST_CASE("CoreText plain and attributed layout do not alias same-pointer calls with different styles or content") {
+    Font f {};
+    f.family = ".AppleSystemUIFont";
+    f.size = 14.f;
+
+    std::string buf = "Hello world";
+    TextLayoutOptions opt {};
+
+    CoreTextSystem sys;
+    AttributedString as = AttributedString::plain(buf, f, Colors::red);
+    auto const firstAttr = sys.layout(as, 200.f, opt);
+    REQUIRE(firstAttr != nullptr);
+    REQUIRE(!firstAttr->runs.empty());
+    CHECK(firstAttr->runs[0].run.color.r == doctest::Approx(Colors::red.r).epsilon(0.02));
+    CHECK(firstAttr->runs[0].run.color.g == doctest::Approx(Colors::red.g).epsilon(0.02));
+    CHECK(firstAttr->runs[0].run.color.b == doctest::Approx(Colors::red.b).epsilon(0.02));
+
+    // Same pointer and size, different color on plain overload
+    auto const plainBlue = sys.layout(std::string_view{as.utf8}, f, Colors::blue, 200.f, opt);
+    REQUIRE(plainBlue != nullptr);
+    REQUIRE(!plainBlue->runs.empty());
+    CHECK(plainBlue.get() != firstAttr.get());
+    CHECK(plainBlue->runs[0].run.color.r == doctest::Approx(Colors::blue.r).epsilon(0.02));
+    CHECK(plainBlue->runs[0].run.color.g == doctest::Approx(Colors::blue.g).epsilon(0.02));
+    CHECK(plainBlue->runs[0].run.color.b == doctest::Approx(Colors::blue.b).epsilon(0.02));
+
+    // Same AttributedString object mutated in place with same length
+    as.utf8[0] = 'J';
+    as.runs[0].color = Colors::green;
+    auto const secondAttr = sys.layout(as, 200.f, opt);
+    REQUIRE(secondAttr != nullptr);
+    REQUIRE(!secondAttr->runs.empty());
+    CHECK(secondAttr.get() != firstAttr.get());
+    CHECK(secondAttr->runs[0].run.color.r == doctest::Approx(Colors::green.r).epsilon(0.02));
+    CHECK(secondAttr->runs[0].run.color.g == doctest::Approx(Colors::green.g).epsilon(0.02));
+    CHECK(secondAttr->runs[0].run.color.b == doctest::Approx(Colors::green.b).epsilon(0.02));
+}
+
 #else
 
 TEST_CASE("Paragraph cache tests skipped on non-Apple builds") { CHECK(true); }

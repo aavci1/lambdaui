@@ -540,19 +540,6 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
           interaction->keyboardFocusSignals.push_back(*signals->keyboardFocus);
         }
       }
-      detail::InteractionSignalBundle const* signals = signalChain.back();
-      if (signals->hover) {
-        interaction->hoverSignal = *signals->hover;
-      }
-      if (signals->press) {
-        interaction->pressSignal = *signals->press;
-      }
-      if (signals->focus) {
-        interaction->focusSignal = *signals->focus;
-      }
-      if (signals->keyboardFocus) {
-        interaction->keyboardFocusSignal = *signals->keyboardFocus;
-      }
     }
     rawWrapper->setInteraction(std::move(interaction));
   }

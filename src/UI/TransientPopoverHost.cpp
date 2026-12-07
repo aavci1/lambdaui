@@ -78,10 +78,10 @@ struct TargetSnapshot {
   Reactive::SmallFn<void(std::string const&)> onTextInput;
   Reactive::SmallFn<void(MouseButton)> onTap;
   Reactive::SmallFn<void(MouseButton, Modifiers)> onTapWithModifiers;
-  Reactive::Signal<bool> hoverSignal = Reactive::Signal<bool>::empty();
-  Reactive::Signal<bool> pressSignal = Reactive::Signal<bool>::empty();
-  Reactive::Signal<bool> focusSignal = Reactive::Signal<bool>::empty();
-  Reactive::Signal<bool> keyboardFocusSignal = Reactive::Signal<bool>::empty();
+  std::vector<Reactive::Signal<bool>> hoverSignals;
+  std::vector<Reactive::Signal<bool>> pressSignals;
+  std::vector<Reactive::Signal<bool>> focusSignals;
+  std::vector<Reactive::Signal<bool>> keyboardFocusSignals;
 };
 
 struct HitTarget {
@@ -119,10 +119,10 @@ TargetSnapshot snapshot(scenegraph::SceneNode const* node, InteractionData const
     target.onTextInput = interaction->onTextInput;
     target.onTap = interaction->onTap;
     target.onTapWithModifiers = interaction->onTapWithModifiers;
-    target.hoverSignal = interaction->hoverSignal;
-    target.pressSignal = interaction->pressSignal;
-    target.focusSignal = interaction->focusSignal;
-    target.keyboardFocusSignal = interaction->keyboardFocusSignal;
+    target.hoverSignals = interaction->hoverSignals;
+    target.pressSignals = interaction->pressSignals;
+    target.focusSignals = interaction->focusSignals;
+    target.keyboardFocusSignals = interaction->keyboardFocusSignals;
   }
   return target;
 }
@@ -162,17 +162,23 @@ void writeSignal(Reactive::Signal<bool> const& signal, bool active) {
   }
 }
 
+void writeSignals(std::vector<Reactive::Signal<bool>> const& signals, bool active) {
+  for (auto const& signal : signals) {
+    writeSignal(signal, active);
+  }
+}
+
 void setHoverActive(TargetSnapshot const& target, bool active) {
-  writeSignal(target.hoverSignal, active);
+  writeSignals(target.hoverSignals, active);
 }
 
 void setPressActive(TargetSnapshot const& target, bool active) {
-  writeSignal(target.pressSignal, active);
+  writeSignals(target.pressSignals, active);
 }
 
 void setFocusActive(TargetSnapshot const& target, bool active, bool keyboard = false) {
-  writeSignal(target.focusSignal, active);
-  writeSignal(target.keyboardFocusSignal, active && keyboard);
+  writeSignals(target.focusSignals, active);
+  writeSignals(target.keyboardFocusSignals, active && keyboard);
 }
 
 void setFocus(InputState& input, std::optional<HitTarget> hit, bool notify = true, bool keyboard = false) {

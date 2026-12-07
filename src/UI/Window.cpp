@@ -415,9 +415,6 @@ WindowBackground const& Window::background() const { return d->background_; }
 void Window::setTheme(Theme theme) {
   Color const backgroundColor = theme.windowBackgroundColor;
   d->themeSignal_.set(std::move(theme));
-  d->windowEnvironmentBinding_ = EnvironmentBinding{}
-                                     .withSignal<ThemeKey>(d->themeSignal_)
-                                     .withSignal<WindowChromeMetricsKey>(d->chromeMetricsSignal_);
   if (!d->hasCustomBackground_) {
     d->background_ = WindowBackground::solid(backgroundColor);
     if (d->platform_) {

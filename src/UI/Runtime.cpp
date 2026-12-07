@@ -46,7 +46,6 @@ struct TargetIdentity {
 struct HoverChainEntry {
   TargetIdentity id;
   Reactive::SmallFn<void()> onPointerExit;
-  Reactive::Signal<bool> hoverSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> hoverSignals;
 };
 
@@ -57,7 +56,6 @@ struct PressTarget {
   Reactive::SmallFn<void(Point)> onPointerMove;
   Reactive::SmallFn<void(MouseButton)> onTap;
   Reactive::SmallFn<void(MouseButton, Modifiers)> onTapWithModifiers;
-  Reactive::Signal<bool> pressSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> pressSignals;
 };
 
@@ -68,8 +66,6 @@ struct FocusTarget {
   Reactive::SmallFn<void(KeyCode, Modifiers)> onKeyDown;
   Reactive::SmallFn<void(KeyCode, Modifiers)> onKeyUp;
   Reactive::SmallFn<void(std::string const&)> onTextInput;
-  Reactive::Signal<bool> focusSignal = Reactive::Signal<bool>::empty();
-  Reactive::Signal<bool> keyboardFocusSignal = Reactive::Signal<bool>::empty();
   std::vector<Reactive::Signal<bool>> focusSignals;
   std::vector<Reactive::Signal<bool>> keyboardFocusSignals;
 };
@@ -442,7 +438,6 @@ HoverChainEntry makeHoverChainEntry(TargetIdentity const& id) {
   if (id.interaction) {
     recordInteractionPayloadMaterialization();
     entry.onPointerExit = id.interaction->onPointerExit;
-    entry.hoverSignal = id.interaction->hoverSignal;
     entry.hoverSignals = id.interaction->hoverSignals;
   }
   return entry;
@@ -458,7 +453,6 @@ PressTarget makePressTarget(HitTarget const& hit) {
     target.onPointerMove = hit.interaction->onPointerMove;
     target.onTap = hit.interaction->onTap;
     target.onTapWithModifiers = hit.interaction->onTapWithModifiers;
-    target.pressSignal = hit.interaction->pressSignal;
     target.pressSignals = hit.interaction->pressSignals;
   }
   return target;
@@ -474,8 +468,6 @@ FocusTarget makeFocusTarget(HitTarget const& hit) {
     target.onKeyDown = hit.interaction->onKeyDown;
     target.onKeyUp = hit.interaction->onKeyUp;
     target.onTextInput = hit.interaction->onTextInput;
-    target.focusSignal = hit.interaction->focusSignal;
-    target.keyboardFocusSignal = hit.interaction->keyboardFocusSignal;
     target.focusSignals = hit.interaction->focusSignals;
     target.keyboardFocusSignals = hit.interaction->keyboardFocusSignals;
   }
@@ -620,19 +612,15 @@ void writeSignals(std::vector<Reactive::Signal<bool>> const& signals, bool activ
 }
 
 void setHoverActive(HoverChainEntry const& target, bool active) {
-  writeSignal(target.hoverSignal, active);
   writeSignals(target.hoverSignals, active);
 }
 
 void setPressActive(PressTarget const& target, bool active) {
-  writeSignal(target.pressSignal, active);
   writeSignals(target.pressSignals, active);
 }
 
 void setFocusActive(FocusTarget const& target, bool active,
                     FocusInputKind kind = FocusInputKind::Pointer) {
-  writeSignal(target.focusSignal, active);
-  writeSignal(target.keyboardFocusSignal, active && kind == FocusInputKind::Keyboard);
   writeSignals(target.focusSignals, active);
   writeSignals(target.keyboardFocusSignals, active && kind == FocusInputKind::Keyboard);
 }

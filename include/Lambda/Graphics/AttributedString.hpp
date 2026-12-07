@@ -21,6 +21,8 @@ struct AttributedRun {
     Font font {};
     Color color = Colors::black;
     std::optional<Color> backgroundColor{};
+
+    bool operator==(AttributedRun const&) const = default;
 };
 
 struct AttributedString {

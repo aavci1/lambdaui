@@ -95,6 +95,13 @@ struct ElementModifiers {
   }
 
   bool needsModifierPass() const {
+    if (padding.isReactive() || fill.isReactive() || stroke.isReactive() ||
+        shadow.isReactive() || cornerRadius.isReactive() || opacity.isReactive() ||
+        transform.isReactive() || positionX.isReactive() || positionY.isReactive() ||
+        clip || hasInteraction() || hasSizeWidth || hasSizeHeight || rasterize ||
+        overlay != nullptr) {
+      return true;
+    }
     auto const p = padding.evaluate();
     auto const f = fill.evaluate();
     auto const s = stroke.evaluate();
@@ -105,11 +112,8 @@ struct ElementModifiers {
     auto const px = positionX.evaluate();
     auto const py = positionY.evaluate();
     return !p.isZero() || !f.isNone() || !s.isNone() || !sh.isNone() ||
-           !cr.isZero() || op < 1.f - 1e-6f || transform.isReactive() ||
-           tx != Mat3::identity() ||
-           clip || std::fabs(px) > 1e-6f || std::fabs(py) > 1e-6f ||
-           hasInteraction() || hasSizeWidth || hasSizeHeight || rasterize ||
-           overlay != nullptr;
+           !cr.isZero() || op < 1.f - 1e-6f || tx != Mat3::identity() ||
+           std::fabs(px) > 1e-6f || std::fabs(py) > 1e-6f;
   }
 
   ElementModifiers() = default;

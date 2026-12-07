@@ -166,3 +166,33 @@ TEST_CASE("Reactive Computed preserves dependencies when read order changes") {
   CHECK(sum.get() == 60);
   CHECK(runs == 5);
 }
+
+TEST_CASE("Cyclic Computed throws instead of overflowing stack") {
+  Signal<bool> enable(false);
+  Computed<int> cycle;
+  cycle = Computed<int>([&] {
+    if (!enable.get()) {
+      return 0;
+    }
+    return cycle.get() + 1;
+  });
+  CHECK(cycle.get() == 0);
+  enable.set(true);
+  CHECK_THROWS_AS((void)cycle.get(), std::logic_error);
+}
+
+TEST_CASE("Throwing Computed clears running flag and recovers on next read") {
+  Signal<bool> shouldThrow(false);
+  Computed<int> value([&] {
+    if (shouldThrow.get()) {
+      throw std::runtime_error("boom");
+    }
+    return 42;
+  });
+
+  CHECK(value.get() == 42);
+  shouldThrow.set(true);
+  CHECK_THROWS_AS((void)value.get(), std::runtime_error);
+  shouldThrow.set(false);
+  CHECK(value.get() == 42);
+}

@@ -14,7 +14,6 @@
 #include "UI/MenuRoleDefaults.hpp"
 #include "Detail/ResizeTrace.hpp"
 #include <Lambda/Debug/PerfCounters.hpp>
-#include "Graphics/Linux/FreeTypeTextSystem.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -113,6 +112,7 @@ std::filesystem::path windowStatePath(std::string const& userDataDir) {
   return std::filesystem::path(userDataDir) / "window-state.json";
 }
 
+#if !defined(LAMBDAUI_PLATFORM_MACOS)
 std::string appNameFromArgv(int argc, char** argv) {
   if (argc <= 0 || !argv || !argv[0] || !*argv[0]) {
     return "lambda";
@@ -121,6 +121,7 @@ std::string appNameFromArgv(int argc, char** argv) {
   std::string name = path.stem().string();
   return name.empty() ? "lambda" : name;
 }
+#endif
 
 Shortcut ctrlShortcut(KeyCode key, Modifiers extra = Modifiers::None) {
   return Shortcut{key, Modifiers::Ctrl | extra};
@@ -244,6 +245,7 @@ struct Application::Impl {
   std::unordered_map<unsigned int, unsigned int> modalParentByChild_;
 
   std::unique_ptr<TextSystem> textSystem_;
+  std::uint64_t textFrameIndex_ = 0;
   std::unique_ptr<Clipboard> clipboard_;
   std::unique_ptr<platform::Application> platformApp_;
   std::thread::id mainThreadId_;
@@ -339,8 +341,13 @@ Application::Application(int argc, char** argv) {
   d->mainThreadId_ = std::this_thread::get_id();
   d->platformApp_ = platform::createApplication();
   d->platformApp_->initialize();
+#if !defined(LAMBDAUI_PLATFORM_MACOS)
   d->platformApp_->setApplicationName(appNameFromArgv(argc, argv));
-  d->textSystem_ = std::make_unique<FreeTypeTextSystem>([this] { return name(); });
+#else
+  (void)argc;
+  (void)argv;
+#endif
+  d->textSystem_ = d->platformApp_->createTextSystem();
   d->clipboard_ = d->platformApp_->createClipboard();
   if (!d->clipboard_) {
     d->clipboard_ = std::make_unique<MemoryClipboard>();
@@ -726,6 +733,9 @@ void Application::presentRequestedWindows(bool requireFrameReady, bool keepFrame
         auto const renderStart = traceResize ? std::chrono::steady_clock::now()
                                              : std::chrono::steady_clock::time_point{};
         Canvas& canvas = w->canvas();
+        if (d->textSystem_) {
+          d->textSystem_->onFrameBegin(++d->textFrameIndex_);
+        }
         auto phaseStart = renderStart;
         canvas.beginFrame();
         std::int64_t beginElapsed = 0;
@@ -743,6 +753,14 @@ void Application::presentRequestedWindows(bool requireFrameReady, bool keepFrame
           phaseStart = std::chrono::steady_clock::now();
         }
         canvas.present();
+        if (d->textSystem_) {
+          d->textSystem_->onFrameEnd();
+        }
+        if (hasFrameReady && state.frameBudgetPending) {
+          debug::perf::recordDuration(debug::perf::TimedMetric::DisplayLinkToPresent,
+                                      std::chrono::steady_clock::now() - state.frameBudgetStartedAt);
+          state.frameBudgetPending = false;
+        }
         if (traceResize) {
           presentElapsed = std::chrono::duration_cast<std::chrono::microseconds>(
               std::chrono::steady_clock::now() - phaseStart).count();
@@ -865,73 +883,70 @@ int Application::exec() {
     }
   };
 
+  d->platformApp_->onExecBegin();
   while (!d->quit_) {
-    d->dispatchPollSources();
-    using namespace std::chrono;
-    auto const now = steady_clock::now();
-    for (auto& t : d->timers_) {
-      if (now >= t.next) {
-        d->eventQueue_.post(TimerEvent{duration_cast<nanoseconds>(now.time_since_epoch()).count(),
-                                       t.id, t.windowHandle});
-        t.next = now + t.interval;
-      }
-    }
-
-    d->eventQueue_.dispatch();
-    if (d->quit_) {
-      break;
-    }
-
-    closePendingWindows();
-    if (d->quit_) {
-      break;
-    }
-
-    for (auto& w : d->windows_) {
-      if (w) {
-        eventPump(*w).processEvents();
-      }
-    }
-    d->eventQueue_.dispatch();
-    closePendingWindows();
-    if (d->quit_) {
-      break;
-    }
-
-    processFrameCallbacks();
-    presentRequestedWindows(true, AnimationClock::instance().needsFramePump());
-
-    int timeoutMs = d->nextTimerTimeoutMs();
-    if (!d->windows_.empty()) {
-      bool waited = false;
-      d->waitedEventFds_.clear();
-      for (auto const& window : d->windows_) {
-        if (!window) {
-          continue;
+    d->platformApp_->runLoopIteration([&] {
+      d->dispatchPollSources();
+      using namespace std::chrono;
+      auto const now = steady_clock::now();
+      for (auto& t : d->timers_) {
+        if (now >= t.next) {
+          d->eventQueue_.post(TimerEvent{duration_cast<nanoseconds>(now.time_since_epoch()).count(),
+                                         t.id, t.windowHandle});
+          t.next = now + t.interval;
         }
-        int const eventFd = eventPump(*window).eventFd();
-        if (eventFd >= 0) {
-          if (std::find(d->waitedEventFds_.begin(), d->waitedEventFds_.end(), eventFd) !=
-              d->waitedEventFds_.end()) {
+      }
+
+      d->eventQueue_.dispatch();
+      if (d->quit_) {
+        return;
+      }
+
+      closePendingWindows();
+      if (d->quit_) {
+        return;
+      }
+
+      for (auto& w : d->windows_) {
+        if (w) {
+          eventPump(*w).processEvents();
+        }
+      }
+      d->eventQueue_.dispatch();
+      closePendingWindows();
+      if (d->quit_) {
+        return;
+      }
+
+      processFrameCallbacks();
+      presentRequestedWindows(true, AnimationClock::instance().needsFramePump());
+
+      int const timeoutMs = d->nextTimerTimeoutMs();
+      if (!d->windows_.empty()) {
+        bool waited = false;
+        d->waitedEventFds_.clear();
+        for (auto const& window : d->windows_) {
+          if (!window) {
             continue;
           }
-          d->waitedEventFds_.push_back(eventFd);
+          int const eventFd = eventPump(*window).eventFd();
+          if (eventFd >= 0) {
+            if (std::find(d->waitedEventFds_.begin(), d->waitedEventFds_.end(), eventFd) !=
+                d->waitedEventFds_.end()) {
+              continue;
+            }
+            d->waitedEventFds_.push_back(eventFd);
+          }
+          eventPump(*window).waitForEvents(waited ? 0 : timeoutMs);
+          waited = true;
         }
-        eventPump(*window).waitForEvents(waited ? 0 : timeoutMs);
-        waited = true;
-      }
-      if (!waited) {
-        if (timeoutMs > 0) {
-          std::this_thread::sleep_for(milliseconds(timeoutMs));
-        } else if (timeoutMs < 0) {
-          std::this_thread::sleep_for(milliseconds(10));
+        if (!waited) {
+          d->platformApp_->waitWhenNoWindows(timeoutMs);
         }
+      } else {
+        d->platformApp_->waitWhenNoWindows(timeoutMs);
       }
-    } else if (timeoutMs > 0) {
-      std::this_thread::sleep_for(milliseconds(timeoutMs));
-    } else if (timeoutMs < 0) {
-      std::this_thread::sleep_for(milliseconds(10));
-    }
+    });
   }
   return 0;
 }

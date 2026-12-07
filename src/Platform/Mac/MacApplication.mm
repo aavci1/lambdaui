@@ -1,4 +1,7 @@
 #include "UI/Platform/Application.hpp"
+#include "UI/MenuRoleDefaults.hpp"
+#include "Graphics/CoreTextSystem.hpp"
+#include "Platform/Mac/MacClipboard.hpp"
 
 #include <Lambda/UI/KeyCodes.hpp>
 
@@ -10,6 +13,7 @@
 #include <vector>
 
 #import <Cocoa/Cocoa.h>
+#import <CoreText/CoreText.h>
 
 namespace lambdaui {
 class MacApplication;
@@ -38,33 +42,18 @@ std::string appNameFromBundle() {
 }
 
 std::string roleActionName(MenuRole role) {
+  if (std::string standard = detail::standardRoleActionName(role); !standard.empty()) {
+    return standard;
+  }
   switch (role) {
   case MenuRole::AppAbout:
     return "app.about";
-  case MenuRole::AppPreferences:
-    return "settings";
   case MenuRole::AppHide:
     return "app.hide";
   case MenuRole::AppHideOthers:
     return "app.hide-others";
   case MenuRole::AppShowAll:
     return "app.show-all";
-  case MenuRole::AppQuit:
-    return "app.quit";
-  case MenuRole::EditUndo:
-    return "undo";
-  case MenuRole::EditRedo:
-    return "redo";
-  case MenuRole::EditCut:
-    return "cut";
-  case MenuRole::EditCopy:
-    return "copy";
-  case MenuRole::EditPaste:
-    return "paste";
-  case MenuRole::EditDelete:
-    return "delete";
-  case MenuRole::EditSelectAll:
-    return "select-all";
   case MenuRole::WindowMinimize:
     return "window.minimize";
   case MenuRole::WindowZoom:
@@ -129,27 +118,15 @@ std::string roleLabel(MenuRole role, std::string const& appName) {
 }
 
 Shortcut roleShortcut(MenuRole role) {
+  if (Shortcut standard = detail::standardRoleShortcut(role);
+      standard.key != 0 || standard.modifiers != Modifiers::None) {
+    return standard;
+  }
   switch (role) {
-  case MenuRole::AppPreferences:
-    return Shortcut{keys::Comma, Modifiers::Meta};
   case MenuRole::AppHide:
     return Shortcut{keys::H, Modifiers::Meta};
   case MenuRole::AppHideOthers:
     return Shortcut{keys::H, Modifiers::Meta | Modifiers::Alt};
-  case MenuRole::AppQuit:
-    return shortcuts::Quit;
-  case MenuRole::EditUndo:
-    return shortcuts::Undo;
-  case MenuRole::EditRedo:
-    return shortcuts::Redo;
-  case MenuRole::EditCut:
-    return shortcuts::Cut;
-  case MenuRole::EditCopy:
-    return shortcuts::Copy;
-  case MenuRole::EditPaste:
-    return shortcuts::Paste;
-  case MenuRole::EditSelectAll:
-    return shortcuts::SelectAll;
   case MenuRole::WindowMinimize:
     return Shortcut{keys::M, Modifiers::Meta};
   case MenuRole::WindowFullscreen:
@@ -252,6 +229,41 @@ public:
     delegate_ = [[LambdaAppDelegate alloc] init];
     delegate_.owner = this;
     [NSApp setDelegate:delegate_];
+
+    NSBundle* const bundle = [NSBundle mainBundle];
+    NSString* fontPath = [bundle pathForResource:@"MaterialSymbolsRounded" ofType:@"ttf" inDirectory:@"fonts"];
+    if (!fontPath) {
+      NSString* const bp = [bundle bundlePath];
+      fontPath = [bp stringByAppendingPathComponent:@"fonts/MaterialSymbolsRounded.ttf"];
+    }
+    if (fontPath && [[NSFileManager defaultManager] fileExistsAtPath:fontPath]) {
+      NSURL* const url = [NSURL fileURLWithPath:fontPath];
+      CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, nullptr);
+    }
+  }
+
+  std::unique_ptr<TextSystem> createTextSystem() override {
+    return std::make_unique<CoreTextSystem>();
+  }
+
+  std::unique_ptr<Clipboard> createClipboard() override {
+    return std::make_unique<MacClipboard>();
+  }
+
+  void onExecBegin() override {
+    [NSApp activate];
+  }
+
+  void runLoopIteration(std::function<void()> const& step) override {
+    @autoreleasepool {
+      step();
+    }
+  }
+
+  void waitWhenNoWindows(int timeoutMs) override {
+    int const clampedMs = timeoutMs < 0 ? 16 : timeoutMs;
+    NSDate* until = [NSDate dateWithTimeIntervalSinceNow:clampedMs / 1000.0];
+    [NSRunLoop.currentRunLoop runUntilDate:until];
   }
 
   void setApplicationName(std::string name) override {

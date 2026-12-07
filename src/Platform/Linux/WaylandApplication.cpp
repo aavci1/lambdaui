@@ -1,6 +1,7 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 
+#include "Graphics/Linux/FreeTypeTextSystem.hpp"
 #include "Graphics/Vulkan/VulkanCheck.hpp"
 #include "Platform/Linux/GpuSurfaceProvider.hpp"
 #include "UI/Platform/Application.hpp"
@@ -87,6 +88,10 @@ public:
 
   std::string cacheDir() const override {
     return appDir(envOr("XDG_CACHE_HOME", envOr("HOME", ".") + "/.cache"), applicationName());
+  }
+
+  std::unique_ptr<TextSystem> createTextSystem() override {
+    return std::make_unique<FreeTypeTextSystem>([this] { return applicationName(); });
   }
 
   std::unique_ptr<Clipboard> createClipboard() override {

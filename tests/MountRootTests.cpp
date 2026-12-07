@@ -501,24 +501,28 @@ TEST_CASE("interaction hooks attach reactive signals to mounted interaction data
   REQUIRE(interaction != nullptr);
   CHECK(solidColor(rect) == lambdaui::Colors::black);
 
-  interaction->hoverSignal.set(true);
+  REQUIRE(!interaction->hoverSignals.empty());
+  interaction->hoverSignals.back().set(true);
   CHECK(solidColor(rect) == lambdaui::Colors::red);
-  interaction->hoverSignal.set(false);
+  interaction->hoverSignals.back().set(false);
   CHECK(solidColor(rect) == lambdaui::Colors::black);
 
-  interaction->pressSignal.set(true);
+  REQUIRE(!interaction->pressSignals.empty());
+  interaction->pressSignals.back().set(true);
   CHECK(solidColor(rect) == lambdaui::Colors::green);
-  interaction->pressSignal.set(false);
+  interaction->pressSignals.back().set(false);
   CHECK(solidColor(rect) == lambdaui::Colors::black);
 
-  interaction->focusSignal.set(true);
+  REQUIRE(!interaction->focusSignals.empty());
+  interaction->focusSignals.back().set(true);
   CHECK(solidColor(rect) == lambdaui::Colors::blue);
-  interaction->focusSignal.set(false);
+  interaction->focusSignals.back().set(false);
   CHECK(solidColor(rect) == lambdaui::Colors::black);
 
-  interaction->keyboardFocusSignal.set(true);
+  REQUIRE(!interaction->keyboardFocusSignals.empty());
+  interaction->keyboardFocusSignals.back().set(true);
   CHECK(solidColor(rect) == lambdaui::Colors::yellow);
-  interaction->keyboardFocusSignal.set(false);
+  interaction->keyboardFocusSignals.back().set(false);
   CHECK(solidColor(rect) == lambdaui::Colors::black);
 }
 
@@ -1544,4 +1548,35 @@ TEST_CASE("container mounting composes slot origin with explicit child position"
   REQUIRE(group.children().size() == 2);
   CHECK(group.children()[0]->position() == lambdaui::Point{0.f, 0.f});
   CHECK(group.children()[1]->position() == lambdaui::Point{22.f, 4.f});
+}
+
+TEST_CASE("reactive modifiers starting at default zero/none still mount reactive bindings") {
+  lambdaui::Reactive::Signal<bool> active{false};
+
+  struct Root {
+    lambdaui::Reactive::Signal<bool> active;
+    lambdaui::Element body() const {
+      return lambdaui::Rectangle{}
+          .fill([a = active] {
+            return a() ? lambdaui::FillStyle::solid(lambdaui::Colors::red) : lambdaui::FillStyle::none();
+          });
+    }
+  };
+
+  FakeTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(std::in_place, Root{active}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{80.f, 40.f},
+  };
+
+  root.mount(sceneGraph);
+  REQUIRE(sceneGraph.root().kind() == lambdaui::scenegraph::SceneNodeKind::Rect);
+  auto const& rect = static_cast<lambdaui::scenegraph::RectNode const&>(sceneGraph.root());
+  CHECK(rect.fill().isNone());
+
+  active.set(true);
+  CHECK(solidColor(rect) == lambdaui::Colors::red);
 }

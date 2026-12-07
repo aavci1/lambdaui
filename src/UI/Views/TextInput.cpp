@@ -388,8 +388,8 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
   }
   interaction->cursor = disabled ? Cursor::Inherit : Cursor::IBeam;
   interaction->focusable_ = !disabled;
-  interaction->focusSignal = Signal<bool>{false};
-  Signal<bool> focusState = interaction->focusSignal;
+  Signal<bool> focusState{false};
+  interaction->focusSignals.push_back(focusState);
   Animated<float> caretOpacity{1.f};
   bool const hasControlledSelection = selection.has_value();
 

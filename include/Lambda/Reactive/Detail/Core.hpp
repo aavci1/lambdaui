@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -529,9 +530,22 @@ inline void Computation::beginTrackingRun() {
   if (runVersion == 0) {
     ++runVersion;
   }
+  depth = 0;
   sourceReuseCursor = sourcesTail;
   setFlag(flags, Running);
 }
+
+struct TrackingRunGuard {
+  Computation* comp;
+  explicit TrackingRunGuard(Computation* c) noexcept : comp(c) {
+    comp->beginTrackingRun();
+  }
+  ~TrackingRunGuard() {
+    comp->sweepStaleSources();
+  }
+  TrackingRunGuard(TrackingRunGuard const&) = delete;
+  TrackingRunGuard& operator=(TrackingRunGuard const&) = delete;
+};
 
 inline void Computation::sweepStaleSources() {
   auto* link = sources;
@@ -823,13 +837,15 @@ struct ComputedState final : detail::Computation {
 
   bool recompute() {
     assert(!disposed() && "recomputing a disposed Computed");
-    beginTrackingRun();
+    if (detail::hasFlag(flags, detail::Running)) {
+      throw std::logic_error("Cyclic Computed dependency detected");
+    }
     auto next = [&] {
+      detail::TrackingRunGuard tracking(this);
       detail::ComputedRecomputeContext computedContext;
       detail::ObserverContext context(this);
       return fn();
     }();
-    sweepStaleSources();
     bool changed = !value.has_value();
     if (!changed) {
       if constexpr (detail::EqualityComparable<T>) {
@@ -909,14 +925,13 @@ struct EffectState final : detail::Computation, std::enable_shared_from_this<Eff
       return;
     }
     [[maybe_unused]] detail::profile::ScopedTimer timer{detail::profile::Bucket::EffectRun};
-    beginTrackingRun();
     detail::clearFlag(flags, detail::Pending);
     detail::clearFlag(flags, detail::Dirty);
     {
+      detail::TrackingRunGuard tracking(this);
       detail::ObserverContext context(this);
       fn();
     }
-    sweepStaleSources();
   }
 
   bool updateIfNeeded() override {
