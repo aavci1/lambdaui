@@ -2,6 +2,7 @@
 #include <Lambda/UI/Views/VStack.hpp>
 #include <Lambda/UI/Views/ZStack.hpp>
 
+#include <Lambda/Detail/SmallVector.hpp>
 #include <Lambda/Graphics/TextSystem.hpp>
 #include <Lambda/SceneGraph/SceneNode.hpp>
 #include <Lambda/UI/Detail/MountPosition.hpp>
@@ -19,12 +20,16 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
 namespace lambdaui {
 
 namespace {
+
+template <typename T>
+using StackBuf = detail::SmallVector<T, 16>;
 
 bool positiveFinite(float value) noexcept {
   return std::isfinite(value) && value > 0.f;
@@ -190,9 +195,9 @@ bool collapsedMountedChild(MountedLayoutChild const& child, Size size) noexcept 
   return isCollapsedChild(size, child.flexGrow, child.flexBasis, child.minMainSize);
 }
 
-std::vector<std::size_t> activeStackIndices(std::vector<Element> const& children,
-                                            std::vector<Size> const& sizes) {
-  std::vector<std::size_t> indices;
+StackBuf<std::size_t> activeStackIndices(std::vector<Element> const& children,
+                                         std::span<Size const> sizes) {
+  StackBuf<std::size_t> indices;
   indices.reserve(children.size());
   for (std::size_t i = 0; i < children.size(); ++i) {
     if (!collapsedStackChild(children[i], sizes[i])) {
@@ -202,9 +207,9 @@ std::vector<std::size_t> activeStackIndices(std::vector<Element> const& children
   return indices;
 }
 
-std::vector<std::size_t> activeMountedIndices(std::vector<MountedLayoutChild> const& children,
-                                              std::vector<Size> const& sizes) {
-  std::vector<std::size_t> indices;
+StackBuf<std::size_t> activeMountedIndices(std::vector<MountedLayoutChild> const& children,
+                                           std::span<Size const> sizes) {
+  StackBuf<std::size_t> indices;
   indices.reserve(children.size());
   for (std::size_t i = 0; i < children.size(); ++i) {
     if (!collapsedMountedChild(children[i], sizes[i])) {
@@ -214,9 +219,9 @@ std::vector<std::size_t> activeMountedIndices(std::vector<MountedLayoutChild> co
   return indices;
 }
 
-std::vector<Size> sizesForIndices(std::vector<Size> const& sizes,
-                                  std::vector<std::size_t> const& indices) {
-  std::vector<Size> active;
+StackBuf<Size> sizesForIndices(std::span<Size const> sizes,
+                               std::span<std::size_t const> indices) {
+  StackBuf<Size> active;
   active.reserve(indices.size());
   for (std::size_t const index : indices) {
     active.push_back(sizes[index]);
@@ -224,11 +229,11 @@ std::vector<Size> sizesForIndices(std::vector<Size> const& sizes,
   return active;
 }
 
-std::vector<layout::StackMainAxisChild> stackChildrenForAxis(std::vector<Element> const& children,
-                                                             std::vector<Size> const& sizes,
-                                                             std::vector<std::size_t> const& indices,
-                                                             layout::StackAxis axis) {
-  std::vector<layout::StackMainAxisChild> stackChildren;
+StackBuf<layout::StackMainAxisChild> stackChildrenForAxis(std::vector<Element> const& children,
+                                                          std::span<Size const> sizes,
+                                                          std::span<std::size_t const> indices,
+                                                          layout::StackAxis axis) {
+  StackBuf<layout::StackMainAxisChild> stackChildren;
   stackChildren.reserve(indices.size());
   for (std::size_t const i : indices) {
     float const naturalMainSize = axis == layout::StackAxis::Vertical ? sizes[i].height : sizes[i].width;
@@ -243,12 +248,12 @@ std::vector<layout::StackMainAxisChild> stackChildrenForAxis(std::vector<Element
   return stackChildren;
 }
 
-std::vector<layout::StackMainAxisChild>
+StackBuf<layout::StackMainAxisChild>
 stackMountedChildrenForAxis(std::vector<MountedLayoutChild> const& children,
-                            std::vector<Size> const& sizes,
-                            std::vector<std::size_t> const& indices,
+                            std::span<Size const> sizes,
+                            std::span<std::size_t const> indices,
                             layout::StackAxis axis) {
-  std::vector<layout::StackMainAxisChild> stackChildren;
+  StackBuf<layout::StackMainAxisChild> stackChildren;
   stackChildren.reserve(indices.size());
   for (std::size_t const i : indices) {
     float const naturalMainSize = axis == layout::StackAxis::Vertical ? sizes[i].height : sizes[i].width;
@@ -265,28 +270,44 @@ stackMountedChildrenForAxis(std::vector<MountedLayoutChild> const& children,
 
 struct StackGeometry {
   layout::StackLayoutResult stackLayout;
-  std::vector<std::optional<layout::StackSlot>> slotsByChild;
+  /// Index into `stackLayout.slots`, or -1 if collapsed. Empty when all children are active (1:1 mapping).
+  StackBuf<std::int32_t> slotIndexByChild;
+
+  layout::StackSlot const* slotForChild(std::size_t childIndex) const noexcept {
+    if (slotIndexByChild.empty()) {
+      return childIndex < stackLayout.slots.size() ? &stackLayout.slots[childIndex] : nullptr;
+    }
+    std::int32_t const idx = slotIndexByChild[childIndex];
+    return idx >= 0 ? &stackLayout.slots[static_cast<std::size_t>(idx)] : nullptr;
+  }
 };
 
 StackGeometry completeStackGeometry(std::size_t childCount,
-                                    std::vector<std::size_t> const& activeIndices,
-                                    std::vector<Size> const& activeSizes,
+                                    std::span<std::size_t const> activeIndices,
+                                    std::span<Size const> activeSizes,
                                     layout::StackMainAxisLayout const& mainLayout,
                                     layout::StackAxis axis,
                                     Alignment alignment,
                                     float assignedCrossSize,
                                     bool crossSizeConstrained) {
   layout::StackLayoutResult stackLayout =
-      layout::layoutStack(axis, alignment, activeSizes, mainLayout.mainSizes,
+      layout::layoutStack(axis, alignment, activeSizes,
+                          std::span<float const>{mainLayout.mainSizes.data(), mainLayout.mainSizes.size()},
                           mainLayout.itemSpacing, mainLayout.containerMainSize,
                           mainLayout.startOffset, assignedCrossSize, crossSizeConstrained);
-  std::vector<std::optional<layout::StackSlot>> slotsByChild(childCount);
-  for (std::size_t layoutIndex = 0; layoutIndex < activeIndices.size(); ++layoutIndex) {
-    slotsByChild[activeIndices[layoutIndex]] = stackLayout.slots[layoutIndex];
+  StackBuf<std::int32_t> slotIndexByChild;
+  if (activeIndices.size() != childCount) {
+    slotIndexByChild.reserve(childCount);
+    for (std::size_t i = 0; i < childCount; ++i) {
+      slotIndexByChild.push_back(-1);
+    }
+    for (std::size_t layoutIndex = 0; layoutIndex < activeIndices.size(); ++layoutIndex) {
+      slotIndexByChild[activeIndices[layoutIndex]] = static_cast<std::int32_t>(layoutIndex);
+    }
   }
   return StackGeometry{
       .stackLayout = std::move(stackLayout),
-      .slotsByChild = std::move(slotsByChild),
+      .slotIndexByChild = std::move(slotIndexByChild),
   };
 }
 
@@ -310,7 +331,7 @@ Point advanceStackOrigin(layout::StackAxis axis, Point origin, Size size, float 
 
 void applyMountedStackGeometry(scenegraph::SceneNode& group,
                                std::vector<MountedLayoutChild>& mountedChildren,
-                               std::vector<Size> const& sizes,
+                               std::span<Size const> sizes,
                                StackGeometry const& geometry,
                                scenegraph::LayoutFlow flow,
                                layout::StackAxis axis,
@@ -318,8 +339,8 @@ void applyMountedStackGeometry(scenegraph::SceneNode& group,
   Point nextCollapsedOrigin{};
   for (std::size_t childIndex = 0; childIndex < mountedChildren.size(); ++childIndex) {
     MountedLayoutChild& child = mountedChildren[childIndex];
-    std::optional<layout::StackSlot> const& slot = geometry.slotsByChild[childIndex];
-    bool const active = slot.has_value();
+    layout::StackSlot const* slot = geometry.slotForChild(childIndex);
+    bool const active = slot != nullptr;
     if (active && child.node) {
       Point const layoutOrigin = stackActiveOrigin(axis, slot->origin, nextCollapsedOrigin);
       relayoutToFixedSizeIfNeeded(*child.node, slot->assignedSize);
@@ -343,7 +364,7 @@ void applyMountedStackGeometry(scenegraph::SceneNode& group,
 
 void mountStackChildren(scenegraph::SceneNode& group,
                         std::vector<Element> const& children,
-                        std::vector<Size> const& sizes,
+                        std::span<Size const> sizes,
                         StackGeometry const& geometry,
                         MountContext& ctx,
                         LayoutConstraints const& childConstraints,
@@ -361,8 +382,8 @@ void mountStackChildren(scenegraph::SceneNode& group,
   Point nextCollapsedOrigin{};
   for (std::size_t childIndex = 0; childIndex < children.size(); ++childIndex) {
     Element const& child = children[childIndex];
-    std::optional<layout::StackSlot> const& slot = geometry.slotsByChild[childIndex];
-    bool const active = slot.has_value();
+    layout::StackSlot const* slot = geometry.slotForChild(childIndex);
+    bool const active = slot != nullptr;
     if (!active && collapsedStackChild(child, sizes[childIndex]) && !child.mountsWhenCollapsed()) {
       continue;
     }
@@ -435,15 +456,22 @@ void layoutMountedVStack(scenegraph::SceneNode& group,
   childConstraints.maxHeight = std::numeric_limits<float>::infinity();
   layout::clampLayoutMinToMax(childConstraints);
 
-  std::vector<Size> sizes;
+  StackBuf<Size> sizes;
   sizes.reserve(mountedChildren.size());
   for (MountedLayoutChild& child : mountedChildren) {
     sizes.push_back(measureMountedChildIntrinsic(child, childConstraints));
   }
 
-  std::vector<std::size_t> const activeIndices = activeMountedIndices(mountedChildren, sizes);
-  std::vector<Size> const activeSizes = sizesForIndices(sizes, activeIndices);
-  std::vector<layout::StackMainAxisChild> stackChildren =
+  StackBuf<std::size_t> const activeIndices = activeMountedIndices(mountedChildren, sizes);
+  StackBuf<Size> activeSizesBuf;
+  std::span<Size const> activeSizes;
+  if (activeIndices.size() == sizes.size()) {
+    activeSizes = {sizes.data(), sizes.size()};
+  } else {
+    activeSizesBuf = sizesForIndices(sizes, activeIndices);
+    activeSizes = {activeSizesBuf.data(), activeSizesBuf.size()};
+  }
+  StackBuf<layout::StackMainAxisChild> stackChildren =
       stackMountedChildrenForAxis(mountedChildren, sizes, activeIndices, layout::StackAxis::Vertical);
   layout::StackMainAxisLayout const mainLayout =
       layout::layoutStackMainAxis(stackChildren, spacing, nextAssignedHeight,
@@ -482,20 +510,20 @@ void layoutMountedHStack(scenegraph::SceneNode& group,
                                                   : std::numeric_limits<float>::infinity();
   layout::clampLayoutMinToMax(initialConstraints);
 
-  std::vector<Size> initialSizes;
+  StackBuf<Size> initialSizes;
   initialSizes.reserve(mountedChildren.size());
   for (MountedLayoutChild& child : mountedChildren) {
     initialSizes.push_back(measureMountedChildIntrinsic(child, initialConstraints));
   }
-  std::vector<std::size_t> const activeIndices = activeMountedIndices(mountedChildren, initialSizes);
-  std::vector<layout::StackMainAxisChild> stackChildren =
+  StackBuf<std::size_t> const activeIndices = activeMountedIndices(mountedChildren, initialSizes);
+  StackBuf<layout::StackMainAxisChild> stackChildren =
       stackMountedChildrenForAxis(mountedChildren, initialSizes, activeIndices,
                                   layout::StackAxis::Horizontal);
   layout::StackMainAxisLayout const mainLayout =
       layout::layoutStackMainAxis(stackChildren, spacing, nextAssignedWidth,
                                   widthConstrained, justifyContent);
 
-  std::vector<Size> rowSizes;
+  StackBuf<Size> rowSizes;
   rowSizes.reserve(activeIndices.size());
   float rowInnerHeight = 0.f;
   for (std::size_t layoutIndex = 0; layoutIndex < activeIndices.size(); ++layoutIndex) {
@@ -554,7 +582,7 @@ void layoutMountedZStack(scenegraph::SceneNode& group,
   childMeasure.maxHeight = assignedHeight > 0.f ? assignedHeight : std::numeric_limits<float>::infinity();
   layout::clampLayoutMinToMax(childMeasure);
 
-  std::vector<Size> sizes;
+  StackBuf<Size> sizes;
   sizes.reserve(mountedChildren.size());
   for (MountedLayoutChild& child : mountedChildren) {
     sizes.push_back(measureMountedChildIntrinsic(child, childMeasure));
@@ -612,21 +640,29 @@ Size VStack::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
 
   LayoutHints childHints{};
   childHints.vStackCrossAlign = alignment;
-  std::vector<Size> sizes;
+  StackBuf<Size> sizes;
   sizes.reserve(children.size());
   for (Element const& child : children) {
     sizes.push_back(measureChild(child, ctx, childConstraints, childHints, textSystem,
                                  widthAssigned, false));
   }
-  std::vector<std::size_t> const activeIndices = activeStackIndices(children, sizes);
-  std::vector<Size> const activeSizes = sizesForIndices(sizes, activeIndices);
-  std::vector<layout::StackMainAxisChild> stackChildren =
+  StackBuf<std::size_t> const activeIndices = activeStackIndices(children, sizes);
+  StackBuf<Size> activeSizesBuf;
+  std::span<Size const> activeSizes;
+  if (activeIndices.size() == sizes.size()) {
+    activeSizes = {sizes.data(), sizes.size()};
+  } else {
+    activeSizesBuf = sizesForIndices(sizes, activeIndices);
+    activeSizes = {activeSizesBuf.data(), activeSizesBuf.size()};
+  }
+  StackBuf<layout::StackMainAxisChild> stackChildren =
       stackChildrenForAxis(children, sizes, activeIndices, layout::StackAxis::Vertical);
   layout::StackMainAxisLayout const mainLayout =
       layout::layoutStackMainAxis(stackChildren, spacing, assignedHeight, heightConstrained,
                                   justifyContent);
   layout::StackLayoutResult layoutResult =
-      layout::layoutStack(layout::StackAxis::Vertical, alignment, activeSizes, mainLayout.mainSizes,
+      layout::layoutStack(layout::StackAxis::Vertical, alignment, activeSizes,
+                          std::span<float const>{mainLayout.mainSizes.data(), mainLayout.mainSizes.size()},
                           mainLayout.itemSpacing, mainLayout.containerMainSize,
                           mainLayout.startOffset, assignedWidth, widthAssigned);
   layoutResult.containerSize.width = std::max(layoutResult.containerSize.width, constraints.minWidth);
@@ -659,15 +695,22 @@ std::unique_ptr<scenegraph::SceneNode> VStack::mount(MountContext& ctx) const {
 
   LayoutHints childHints{};
   childHints.vStackCrossAlign = alignment;
-  std::vector<Size> sizes;
+  StackBuf<Size> sizes;
   sizes.reserve(children.size());
   for (Element const& child : children) {
     sizes.push_back(measureChild(child, ctx.measureContext(), childConstraints, childHints,
                                  ctx.textSystem(), widthAssigned, false));
   }
-  std::vector<std::size_t> const activeIndices = activeStackIndices(children, sizes);
-  std::vector<Size> const activeSizes = sizesForIndices(sizes, activeIndices);
-  std::vector<layout::StackMainAxisChild> stackChildren =
+  StackBuf<std::size_t> const activeIndices = activeStackIndices(children, sizes);
+  StackBuf<Size> activeSizesBuf;
+  std::span<Size const> activeSizes;
+  if (activeIndices.size() == sizes.size()) {
+    activeSizes = {sizes.data(), sizes.size()};
+  } else {
+    activeSizesBuf = sizesForIndices(sizes, activeIndices);
+    activeSizes = {activeSizesBuf.data(), activeSizesBuf.size()};
+  }
+  StackBuf<layout::StackMainAxisChild> stackChildren =
       stackChildrenForAxis(children, sizes, activeIndices, layout::StackAxis::Vertical);
   layout::StackMainAxisLayout const mainLayout =
       layout::layoutStackMainAxis(stackChildren, spacing, assignedHeight,
@@ -720,15 +763,15 @@ Size HStack::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
                                                 : std::numeric_limits<float>::infinity();
   layout::clampLayoutMinToMax(childConstraints);
 
-  std::vector<Size> initialSizes;
+  StackBuf<Size> initialSizes;
   initialSizes.reserve(children.size());
   for (Element const& child : children) {
     initialSizes.push_back(measureChild(child, ctx, childConstraints, LayoutHints{}, textSystem,
                                         false, stretchCrossAxis));
   }
 
-  std::vector<std::size_t> const activeIndices = activeStackIndices(children, initialSizes);
-  std::vector<layout::StackMainAxisChild> stackChildren =
+  StackBuf<std::size_t> const activeIndices = activeStackIndices(children, initialSizes);
+  StackBuf<layout::StackMainAxisChild> stackChildren =
       stackChildrenForAxis(children, initialSizes, activeIndices, layout::StackAxis::Horizontal);
   layout::StackMainAxisLayout const mainLayout =
       layout::layoutStackMainAxis(stackChildren, spacing, assignedWidth, widthConstrained,
@@ -736,7 +779,7 @@ Size HStack::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
 
   LayoutHints rowHints{};
   rowHints.hStackCrossAlign = alignment;
-  std::vector<Size> rowSizes;
+  StackBuf<Size> rowSizes;
   rowSizes.reserve(activeIndices.size());
   float rowInnerHeight = 0.f;
 
@@ -784,7 +827,8 @@ Size HStack::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
 
   float const rowCrossSize = heightConstrained ? assignedHeight : rowInnerHeight;
   layout::StackLayoutResult layoutResult =
-      layout::layoutStack(layout::StackAxis::Horizontal, alignment, rowSizes, mainLayout.mainSizes,
+      layout::layoutStack(layout::StackAxis::Horizontal, alignment, rowSizes,
+                          std::span<float const>{mainLayout.mainSizes.data(), mainLayout.mainSizes.size()},
                           mainLayout.itemSpacing, mainLayout.containerMainSize,
                           mainLayout.startOffset, rowCrossSize, heightConstrained);
   layoutResult.containerSize.width = std::max(layoutResult.containerSize.width, constraints.minWidth);
@@ -821,14 +865,14 @@ std::unique_ptr<scenegraph::SceneNode> HStack::mount(MountContext& ctx) const {
                                                   : std::numeric_limits<float>::infinity();
   layout::clampLayoutMinToMax(initialConstraints);
 
-  std::vector<Size> initialSizes;
+  StackBuf<Size> initialSizes;
   initialSizes.reserve(children.size());
   for (Element const& child : children) {
     initialSizes.push_back(measureChild(child, ctx.measureContext(), initialConstraints,
                                         LayoutHints{}, ctx.textSystem(), false, stretchCrossAxis));
   }
-  std::vector<std::size_t> const activeIndices = activeStackIndices(children, initialSizes);
-  std::vector<layout::StackMainAxisChild> stackChildren =
+  StackBuf<std::size_t> const activeIndices = activeStackIndices(children, initialSizes);
+  StackBuf<layout::StackMainAxisChild> stackChildren =
       stackChildrenForAxis(children, initialSizes, activeIndices, layout::StackAxis::Horizontal);
   layout::StackMainAxisLayout const mainLayout =
       layout::layoutStackMainAxis(stackChildren, spacing, assignedWidth,
@@ -836,7 +880,7 @@ std::unique_ptr<scenegraph::SceneNode> HStack::mount(MountContext& ctx) const {
 
   LayoutHints rowHints{};
   rowHints.hStackCrossAlign = alignment;
-  std::vector<Size> rowSizes;
+  StackBuf<Size> rowSizes;
   rowSizes.reserve(activeIndices.size());
   float rowInnerHeight = 0.f;
   bool needsSecondMeasure = false;
@@ -959,7 +1003,7 @@ std::unique_ptr<scenegraph::SceneNode> ZStack::mount(MountContext& ctx) const {
   bool const stretchW = assignedWidth > 0.f && horizontalAlignment == Alignment::Stretch;
   bool const stretchH = assignedHeight > 0.f && verticalAlignment == Alignment::Stretch;
 
-  std::vector<Size> sizes;
+  StackBuf<Size> sizes;
   sizes.reserve(children.size());
   for (Element const& child : children) {
     Size const size = measureChild(child, ctx.measureContext(), childMeasure, childHints,

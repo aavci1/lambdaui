@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Lambda/Core/Geometry.hpp>
+#include <Lambda/Detail/SmallVector.hpp>
 #include <Lambda/Layout/Alignment.hpp>
 
 #include <optional>
 #include <span>
-#include <vector>
 
 namespace lambdaui::layout {
 
@@ -23,7 +23,7 @@ struct StackMainAxisChild {
 };
 
 struct StackMainAxisLayout {
-  std::vector<float> mainSizes{};
+  detail::SmallVector<float, 16> mainSizes{};
   float containerMainSize = 0.f;
   float usedMainSize = 0.f;
   float startOffset = 0.f;
@@ -38,7 +38,7 @@ struct StackSlot {
 
 struct StackLayoutResult {
   Size containerSize{};
-  std::vector<StackSlot> slots{};
+  detail::SmallVector<StackSlot, 16> slots{};
 };
 
 StackMainAxisLayout layoutStackMainAxis(std::span<StackMainAxisChild const> children, float spacing,

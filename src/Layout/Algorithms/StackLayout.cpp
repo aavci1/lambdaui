@@ -52,7 +52,7 @@ StackMainAxisLayout layoutStackMainAxis(std::span<StackMainAxisChild const> chil
         }
       }
     } else if (extra < -kFlexEpsilon) {
-      std::vector<float> const shrinkBaseSizes = result.mainSizes;
+      detail::SmallVector<float, 16> const shrinkBaseSizes = result.mainSizes;
       for (;;) {
         float allocatedSum = 0.f;
         for (float size : result.mainSizes) {
