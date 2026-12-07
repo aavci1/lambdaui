@@ -1148,7 +1148,7 @@ public:
 
   std::unique_ptr<Canvas> createCanvas(::lambdaui::Window&) override {
     nativeSurface_ = WaylandNativeSurface{display_, surface_};
-    auto* provider = Application::instance().platformApp().gpuSurfaceProvider();
+    auto* provider = dynamic_cast<platform::GpuSurfaceProvider*>(&Application::instance().platformApp());
     if (!provider) {
       throw std::runtime_error("Wayland platform application does not provide Vulkan surfaces");
     }
@@ -1835,7 +1835,7 @@ private:
       return false;
     }
     try {
-      auto* provider = Application::instance().platformApp().gpuSurfaceProvider();
+      auto* provider = dynamic_cast<platform::GpuSurfaceProvider*>(&Application::instance().platformApp());
       if (!provider) {
         throw std::runtime_error("Wayland platform application does not provide Vulkan surfaces");
       }

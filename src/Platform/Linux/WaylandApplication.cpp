@@ -98,10 +98,6 @@ public:
     return createWaylandClipboard();
   }
 
-  platform::GpuSurfaceProvider* gpuSurfaceProvider() override {
-    return this;
-  }
-
   std::span<char const* const> requiredInstanceExtensions() const override {
     static constexpr char const* exts[] = {
         VK_KHR_SURFACE_EXTENSION_NAME,

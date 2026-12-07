@@ -8,7 +8,6 @@
 #include <Lambda/UI/Cursor.hpp>
 #include <Lambda/UI/EventQueue.hpp>
 #include <Lambda/UI/Events.hpp>
-#include <Lambda/UI/Application.hpp>
 #include <Lambda/UI/MenuItem.hpp>
 #include <Lambda/UI/Window.hpp>
 #include <Lambda/UI/Views/Popover.hpp>
@@ -68,6 +67,7 @@ bool liveResizeDispatchFilter(Event const& event) {
 
 @interface LambdaMetalView : NSView <NSTextInputClient>
 @property(nonatomic, assign) lambdaui::MacMetalWindow* lambdaPlatform;
+@property(nonatomic, assign) lambdaui::MacPopoverSurface* popoverSurface;
 - (CAMetalLayer*)lambdaMetalLayer;
 - (void)updateDrawableSize;
 - (BOOL)lambdaWantsTextInput;
@@ -81,12 +81,6 @@ bool liveResizeDispatchFilter(Event const& event) {
   std::vector<std::string> actionNames;
 }
 - (void)lambdaPopupMenuAction:(id)sender;
-@end
-
-@interface LambdaPopoverView : NSView <NSTextInputClient>
-@property(nonatomic, assign) lambdaui::MacPopoverSurface* surface;
-- (CAMetalLayer*)lambdaMetalLayer;
-- (void)updateDrawableSize;
 @end
 
 @interface LambdaPopoverDelegate : NSObject <NSPopoverDelegate>
@@ -229,27 +223,14 @@ void postTextInput(LambdaMetalView* view, std::string text);
   for (NSTrackingArea* area in self.trackingAreas) {
     [self removeTrackingArea:area];
   }
+  NSTrackingAreaOptions const activeOpt =
+      self.popoverSurface ? NSTrackingActiveAlways : NSTrackingActiveInKeyWindow;
   NSTrackingAreaOptions opts =
-      NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveInKeyWindow |
+      NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | activeOpt |
       NSTrackingInVisibleRect | NSTrackingEnabledDuringMouseDrag;
   NSTrackingArea* ta =
       [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
   [self addTrackingArea:ta];
-}
-
-- (void)setFrameSize:(NSSize)newSize {
-  [super setFrameSize:newSize];
-}
-
-- (void)keyDown:(NSEvent*)event {
-  lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::KeyDown, event);
-  if ([self lambdaWantsTextInput]) {
-    [self interpretKeyEvents:@[event]];
-  }
-}
-
-- (void)keyUp:(NSEvent*)event {
-  lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::KeyUp, event);
 }
 
 - (void)doCommandBySelector:(SEL)selector {
@@ -308,6 +289,9 @@ void postTextInput(LambdaMetalView* view, std::string text);
 }
 
 - (BOOL)lambdaWantsTextInput {
+  if (self.popoverSurface) {
+    return YES;
+  }
   lambdaui::MacMetalWindow* platform = self.lambdaPlatform;
   lambdaui::Window* window = lambdaui::lambdaWindowForPlatform(platform);
   return window && window->wantsTextInput();
@@ -529,6 +513,18 @@ private:
     MacPopoverSurface& surface;
   };
 
+  template <typename Fn>
+  void dispatchEvent(Fn&& fn) {
+    if (!host_) {
+      return;
+    }
+    EventScope scope(*this);
+    fn();
+    if (!closeAfterEvent_) {
+      render();
+    }
+  }
+
   Point pointForEvent(NSEvent* event) const;
   NSRectEdge preferredEdge() const;
 
@@ -538,7 +534,7 @@ private:
   LambdaMetalView* parentView_ = nil;
   NSPopover* nativePopover_ = nil;
   NSViewController* controller_ = nil;
-  LambdaPopoverView* view_ = nil;
+  LambdaMetalView* view_ = nil;
   LambdaPopoverDelegate* delegate_ = nil;
   std::unique_ptr<Canvas> canvas_;
   std::unique_ptr<TransientPopoverHost> host_;
@@ -703,6 +699,10 @@ void postInputFromView(LambdaMetalView* view, InputEvent::Kind kind, NSEvent* e,
 }
 
 void postTextInput(LambdaMetalView* view, std::string text) {
+  if (view.popoverSurface) {
+    view.popoverSurface->handleTextInput(std::move(text));
+    return;
+  }
   MacMetalWindow* p = view.lambdaPlatform;
   if (!p || !p->lambdaWindow()) {
     return;
@@ -761,7 +761,7 @@ MacPopoverSurface::MacPopoverSurface(MacMetalWindow* owner, PopoverSurfaceId id,
 MacPopoverSurface::~MacPopoverSurface() {
   close();
   if (view_) {
-    view_.surface = nullptr;
+    view_.popoverSurface = nullptr;
   }
   if (delegate_) {
     delegate_.platform = nullptr;
@@ -789,10 +789,10 @@ bool MacPopoverSurface::show(LambdaMetalView* parentView, Rect anchor) {
   controller_ = [[NSViewController alloc] init];
   controller_.preferredContentSize = NSMakeSize(static_cast<CGFloat>(size_.width),
                                                 static_cast<CGFloat>(size_.height));
-  view_ = [[LambdaPopoverView alloc] initWithFrame:NSMakeRect(0, 0,
+  view_ = [[LambdaMetalView alloc] initWithFrame:NSMakeRect(0, 0,
                                                             static_cast<CGFloat>(size_.width),
                                                             static_cast<CGFloat>(size_.height))];
-  view_.surface = this;
+  view_.popoverSurface = this;
   controller_.view = view_;
   nativePopover_.contentViewController = controller_;
 
@@ -878,81 +878,50 @@ Point MacPopoverSurface::pointForEvent(NSEvent* event) const {
 }
 
 void MacPopoverSurface::handlePointerDown(NSEvent* event) {
-  if (!host_) {
-    return;
-  }
-  EventScope scope(*this);
-  host_->pointerDown(pointForEvent(event), detail::buttonFromNSEvent(event));
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] { host_->pointerDown(pointForEvent(event), detail::buttonFromNSEvent(event)); });
 }
 
 void MacPopoverSurface::handlePointerUp(NSEvent* event) {
-  if (!host_) {
-    return;
-  }
-  EventScope scope(*this);
-  host_->pointerUp(pointForEvent(event), detail::buttonFromNSEvent(event));
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] { host_->pointerUp(pointForEvent(event), detail::buttonFromNSEvent(event)); });
 }
 
 void MacPopoverSurface::handlePointerMove(NSEvent* event) {
-  if (!host_) {
-    return;
-  }
-  EventScope scope(*this);
-  host_->pointerMove(pointForEvent(event));
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] { host_->pointerMove(pointForEvent(event)); });
 }
 
 void MacPopoverSurface::handleScroll(NSEvent* event) {
-  if (!host_ || !event) {
+  if (!event) {
     return;
   }
-  EventScope scope(*this);
-  host_->scroll(pointForEvent(event), Vec2{static_cast<float>(event.scrollingDeltaX),
-                                           static_cast<float>(event.scrollingDeltaY)});
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] {
+    host_->scroll(pointForEvent(event), Vec2{static_cast<float>(event.scrollingDeltaX),
+                                             static_cast<float>(event.scrollingDeltaY)});
+  });
 }
 
 void MacPopoverSurface::handleKeyDown(NSEvent* event) {
-  if (!host_ || !event) {
+  if (!event) {
     return;
   }
-  EventScope scope(*this);
-  host_->keyDown(static_cast<KeyCode>(event.keyCode), detail::modifiersFromNSEvent(event));
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] {
+    host_->keyDown(static_cast<KeyCode>(event.keyCode), detail::modifiersFromNSEvent(event));
+  });
 }
 
 void MacPopoverSurface::handleKeyUp(NSEvent* event) {
-  if (!host_ || !event) {
+  if (!event) {
     return;
   }
-  EventScope scope(*this);
-  host_->keyUp(static_cast<KeyCode>(event.keyCode), detail::modifiersFromNSEvent(event));
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] {
+    host_->keyUp(static_cast<KeyCode>(event.keyCode), detail::modifiersFromNSEvent(event));
+  });
 }
 
 void MacPopoverSurface::handleTextInput(std::string text) {
-  if (!host_ || text.empty()) {
+  if (text.empty()) {
     return;
   }
-  EventScope scope(*this);
-  host_->textInput(text);
-  if (!closeAfterEvent_) {
-    render();
-  }
+  dispatchEvent([&] { host_->textInput(text); });
 }
 
 NSRectEdge MacPopoverSurface::preferredEdge() const {
@@ -970,227 +939,6 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
 }
 
 } // namespace lambdaui
-
-@implementation LambdaPopoverView
-
-- (CALayer*)makeBackingLayer {
-  CAMetalLayer* metalLayer = [CAMetalLayer layer];
-  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-  if (device) {
-    metalLayer.device = device;
-  }
-  metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-  metalLayer.framebufferOnly = YES;
-  metalLayer.opaque = NO;
-  metalLayer.backgroundColor = [[NSColor clearColor] CGColor];
-  metalLayer.contentsScale = [NSScreen mainScreen].backingScaleFactor;
-  metalLayer.maximumDrawableCount = 3;
-  metalLayer.allowsNextDrawableTimeout = YES;
-  if (@available(macOS 10.13, *)) {
-    metalLayer.displaySyncEnabled = YES;
-  }
-  metalLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-  metalLayer.needsDisplayOnBoundsChange = YES;
-  return metalLayer;
-}
-
-- (instancetype)initWithFrame:(NSRect)frameRect {
-  self = [super initWithFrame:frameRect];
-  if (self) {
-    self.wantsLayer = YES;
-    self.layer.opaque = NO;
-    self.layer.backgroundColor = [[NSColor clearColor] CGColor];
-    self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
-    [self updateDrawableSize];
-  }
-  return self;
-}
-
-- (CAMetalLayer*)lambdaMetalLayer {
-  CALayer* layer = self.layer;
-  if ([layer isKindOfClass:[CAMetalLayer class]]) {
-    return static_cast<CAMetalLayer*>(layer);
-  }
-  return nil;
-}
-
-- (CGFloat)lambdaBackingScale {
-  NSWindow* w = self.window;
-  return w ? w.backingScaleFactor : [NSScreen mainScreen].backingScaleFactor;
-}
-
-- (void)layout {
-  [super layout];
-  [self updateDrawableSize];
-}
-
-- (void)viewDidMoveToWindow {
-  [super viewDidMoveToWindow];
-  CAMetalLayer* metalLayer = [self lambdaMetalLayer];
-  if (metalLayer && self.window) {
-    metalLayer.contentsScale = self.window.backingScaleFactor;
-  }
-  [self updateDrawableSize];
-  [self updateTrackingAreas];
-}
-
-- (void)viewDidChangeBackingProperties {
-  [super viewDidChangeBackingProperties];
-  CAMetalLayer* metalLayer = [self lambdaMetalLayer];
-  if (metalLayer && self.window) {
-    metalLayer.contentsScale = self.window.backingScaleFactor;
-  }
-  [self updateDrawableSize];
-}
-
-- (void)updateDrawableSize {
-  CAMetalLayer* metalLayer = [self lambdaMetalLayer];
-  if (!metalLayer) {
-    return;
-  }
-  CGFloat const scale = [self lambdaBackingScale];
-  CGSize const bounds = self.bounds.size;
-  metalLayer.drawableSize = CGSizeMake((std::max)(bounds.width * scale, static_cast<CGFloat>(1.0)),
-                                       (std::max)(bounds.height * scale, static_cast<CGFloat>(1.0)));
-}
-
-- (BOOL)acceptsFirstResponder {
-  return YES;
-}
-
-- (BOOL)isOpaque {
-  return NO;
-}
-
-- (BOOL)isFlipped {
-  return YES;
-}
-
-- (void)updateTrackingAreas {
-  [super updateTrackingAreas];
-  for (NSTrackingArea* area in self.trackingAreas) {
-    [self removeTrackingArea:area];
-  }
-  NSTrackingAreaOptions opts =
-      NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways |
-      NSTrackingInVisibleRect | NSTrackingEnabledDuringMouseDrag;
-  NSTrackingArea* ta = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
-  [self addTrackingArea:ta];
-}
-
-- (void)setFrameSize:(NSSize)newSize {
-  [super setFrameSize:newSize];
-}
-
-- (void)mouseDown:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerDown(event);
-}
-
-- (void)mouseUp:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerUp(event);
-}
-
-- (void)mouseMoved:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerMove(event);
-}
-
-- (void)mouseDragged:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerMove(event);
-}
-
-- (void)rightMouseDown:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerDown(event);
-}
-
-- (void)rightMouseUp:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerUp(event);
-}
-
-- (void)otherMouseDown:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerDown(event);
-}
-
-- (void)otherMouseUp:(NSEvent*)event {
-  if (self.surface) self.surface->handlePointerUp(event);
-}
-
-- (void)scrollWheel:(NSEvent*)event {
-  if (self.surface) self.surface->handleScroll(event);
-}
-
-- (void)keyDown:(NSEvent*)event {
-  if (self.surface) self.surface->handleKeyDown(event);
-  [self interpretKeyEvents:@[event]];
-}
-
-- (void)keyUp:(NSEvent*)event {
-  if (self.surface) self.surface->handleKeyUp(event);
-}
-
-- (void)doCommandBySelector:(SEL)selector {
-  (void)selector;
-}
-
-- (BOOL)hasMarkedText {
-  return NO;
-}
-
-- (NSRange)markedRange {
-  return NSMakeRange(NSNotFound, 0);
-}
-
-- (NSRange)selectedRange {
-  return NSMakeRange(NSNotFound, 0);
-}
-
-- (void)setMarkedText:(id)string
-        selectedRange:(NSRange)selectedRange
-     replacementRange:(NSRange)replacementRange {
-  (void)string;
-  (void)selectedRange;
-  (void)replacementRange;
-}
-
-- (void)unmarkText {
-}
-
-- (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText {
-  return @[];
-}
-
-- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range
-                                                actualRange:(NSRangePointer)actualRange {
-  (void)range;
-  (void)actualRange;
-  return nil;
-}
-
-- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
-  (void)replacementRange;
-  NSString* s = nil;
-  if ([string isKindOfClass:[NSAttributedString class]]) {
-    s = [(NSAttributedString*)string string];
-  } else if ([string isKindOfClass:[NSString class]]) {
-    s = (NSString*)string;
-  }
-  if (self.surface) {
-    self.surface->handleTextInput(s ? std::string([s UTF8String]) : std::string{});
-  }
-}
-
-- (NSUInteger)characterIndexForPoint:(NSPoint)point {
-  (void)point;
-  return NSNotFound;
-}
-
-- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
-  (void)range;
-  (void)actualRange;
-  NSWindow* w = self.window;
-  return w ? [w convertRectToScreen:w.frame] : NSZeroRect;
-}
-
-@end
 
 @implementation LambdaPopoverDelegate
 
@@ -1302,47 +1050,75 @@ NSRectEdge MacPopoverSurface::preferredEdge() const {
 @implementation LambdaMetalView (LambdaInput)
 
 - (void)mouseDown:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerDown(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerDown, event);
 }
 
 - (void)mouseUp:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerUp(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerUp, event);
 }
 
 - (void)mouseMoved:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerMove(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerMove, event);
 }
 
 - (void)mouseEntered:(NSEvent*)event {
+  if (self.popoverSurface) { return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerEnter, event);
 }
 
 - (void)mouseExited:(NSEvent*)event {
+  if (self.popoverSurface) { return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerLeave, event);
 }
 
 - (void)mouseDragged:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerMove(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerMove, event);
 }
 
 - (void)rightMouseDown:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerDown(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerDown, event);
 }
 
 - (void)rightMouseUp:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerUp(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerUp, event);
 }
 
 - (void)otherMouseDown:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerDown(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerDown, event);
 }
 
 - (void)otherMouseUp:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handlePointerUp(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::PointerUp, event);
 }
 
 - (void)scrollWheel:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handleScroll(event); return; }
   lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::Scroll, event);
+}
+
+- (void)keyDown:(NSEvent*)event {
+  if (self.popoverSurface) {
+    self.popoverSurface->handleKeyDown(event);
+    [self interpretKeyEvents:@[event]];
+    return;
+  }
+  lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::KeyDown, event);
+  if ([self lambdaWantsTextInput]) {
+    [self interpretKeyEvents:@[event]];
+  }
+}
+
+- (void)keyUp:(NSEvent*)event {
+  if (self.popoverSurface) { self.popoverSurface->handleKeyUp(event); return; }
+  lambdaui::detail::postInputFromView(self, lambdaui::InputEvent::Kind::KeyUp, event);
 }
 
 @end

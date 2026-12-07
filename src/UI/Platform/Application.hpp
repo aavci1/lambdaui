@@ -17,8 +17,6 @@
 
 namespace lambdaui::platform {
 
-class GpuSurfaceProvider;
-
 using MenuActionDispatcher = Reactive::SmallFn<bool(std::string const&)>;
 
 class Application {
@@ -37,7 +35,6 @@ public:
   virtual std::string cacheDir() const = 0;
   virtual std::unique_ptr<TextSystem> createTextSystem() = 0;
   virtual std::unique_ptr<Clipboard> createClipboard() { return nullptr; }
-  virtual GpuSurfaceProvider* gpuSurfaceProvider() { return nullptr; }
   virtual void onExecBegin() {}
   virtual void runLoopIteration(std::function<void()> const& step) { step(); }
   virtual void waitWhenNoWindows(int timeoutMs) {
