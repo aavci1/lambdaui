@@ -12,7 +12,7 @@ namespace lambdaui {
 /// Opaque handle returned by subscription-style APIs such as AnimationClock.
 struct ObserverHandle {
   std::uint64_t id = 0;
-  bool isValid() const;
+  constexpr bool isValid() const noexcept { return id != 0; }
 };
 
 } // namespace lambdaui

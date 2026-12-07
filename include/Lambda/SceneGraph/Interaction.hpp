@@ -17,7 +17,6 @@ public:
 
   [[nodiscard]] virtual ComponentKey const& stableTargetKey() const noexcept = 0;
   [[nodiscard]] virtual bool focusable() const = 0;
-  [[nodiscard]] virtual bool isEmpty() const noexcept = 0;
 };
 
 struct InteractionHitResult {

@@ -2864,15 +2864,6 @@ void setSyncPresentForCanvas(Canvas* canvas, bool sync) {
   }
 }
 
-void waitForCanvasLastPresentComplete(Canvas* canvas) {
-  if (!canvas) {
-    return;
-  }
-  if (auto* mc = dynamic_cast<MetalCanvas*>(canvas)) {
-    mc->waitForLastPresentComplete();
-  }
-}
-
 std::shared_ptr<Image> rasterizeToImage(Canvas& canvas, Size logicalSize,
                                         RasterizeDrawCallback draw, float dpiScale) {
   if (!draw || logicalSize.width <= 0.f || logicalSize.height <= 0.f) {

@@ -112,28 +112,6 @@ void drawVulkanRectRange(VkCommandBuffer commandBuffer,
   vkCmdDraw(commandBuffer, 6, count, 0, first);
 }
 
-void drawVulkanCalloutRange(VkCommandBuffer commandBuffer,
-                            VulkanCommandState& state,
-                            VulkanDrawCommandContext const& context,
-                            std::uint32_t first,
-                            std::uint32_t count,
-                            float translationX,
-                            float translationY,
-                            BlendMode blendMode) {
-  if (count == 0 || !context.resources || !context.geometry) {
-    return;
-  }
-  SharedVulkanCore::Resources const& res = *context.resources;
-  FrameGeometryResources const& geometry = *context.geometry;
-  if (!geometry.calloutDescriptorSet) {
-    return;
-  }
-  bindPipeline(commandBuffer, state, pipelineForBlend(res.calloutPipelines, blendMode), res.calloutPipelineLayout);
-  bindDescriptorSet(commandBuffer, state, res.calloutPipelineLayout, 0, geometry.calloutDescriptorSet);
-  pushDrawConstants(commandBuffer, state, context, res.calloutPipelineLayout, translationX, translationY);
-  vkCmdDraw(commandBuffer, 6, count, 0, first);
-}
-
 void drawVulkanPathRange(VkCommandBuffer commandBuffer,
                          VulkanCommandState& state,
                          VulkanDrawCommandContext const& context,

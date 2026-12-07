@@ -2,7 +2,6 @@
 
 #include <Lambda/Reactive/Profile.hpp>
 #include <Lambda/Reactive/SmallFn.hpp>
-#include <Lambda/Reactive/Transition.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -28,13 +27,10 @@ struct EffectState;
 namespace detail {
 
 enum Flag : std::uint16_t {
-  Mutable = 1u << 0u,
-  Watching = 1u << 1u,
-  Recursed = 1u << 2u,
-  Dirty = 1u << 3u,
-  Pending = 1u << 4u,
-  Disposed = 1u << 5u,
-  Running = 1u << 6u,
+  Dirty = 1u << 0u,
+  Pending = 1u << 1u,
+  Disposed = 1u << 2u,
+  Running = 1u << 3u,
 };
 
 inline bool hasFlag(std::uint16_t flags, Flag flag) {
@@ -683,9 +679,7 @@ decltype(auto) untrack(Fn&& fn) {
 template <typename T>
 struct SignalState final : detail::Observable {
   explicit SignalState(T initial)
-      : value(std::move(initial)) {
-    detail::setFlag(flags, detail::Mutable);
-  }
+      : value(std::move(initial)) {}
 
   void set(T next) {
     assert(!disposed() && "writing to a disposed Signal");
@@ -919,7 +913,6 @@ struct EffectState final : detail::Computation, std::enable_shared_from_this<Eff
     detail::clearFlag(flags, detail::Pending);
     detail::clearFlag(flags, detail::Dirty);
     {
-      ::lambdaui::detail::TransitionScopeSuspension transitionScope;
       detail::ObserverContext context(this);
       fn();
     }

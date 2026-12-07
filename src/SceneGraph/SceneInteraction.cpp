@@ -66,18 +66,6 @@ std::optional<InteractionHitResult> hitTestInteraction(
     return std::nullopt;
 }
 
-std::vector<ComponentKey> collectFocusableKeys(SceneGraph const& graph) {
-    ++gInteractionTraversalCountForTesting;
-    std::vector<ComponentKey> out{};
-    walkSceneGraph(graph.root(), [&](SceneNode const& node) {
-        if (Interaction const* interaction = node.interaction();
-            interaction && interaction->focusable() && !interaction->stableTargetKey().empty()) {
-            out.push_back(interaction->stableTargetKey());
-        }
-    });
-    return out;
-}
-
 std::vector<FocusableInteractionTarget> collectFocusableTargets(SceneGraph const& graph) {
     ++gInteractionTraversalCountForTesting;
     std::vector<FocusableInteractionTarget> out{};

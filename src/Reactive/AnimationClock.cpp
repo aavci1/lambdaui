@@ -68,14 +68,7 @@ void AnimationClock::notifyFrame(std::int64_t deadlineNanos) {
 void AnimationClock::shutdown() {
   assertOwnerThread();
   stopFramePump();
-  double const now = AnimationClock::nowSeconds();
-  for (auto& animation : ownedActive_) {
-    if (animation) {
-      animation->cancelFromClock(now);
-    }
-  }
   active_.clear();
-  ownedActive_.clear();
   subscribers_.clear();
   nextSubscriberId_ = 1;
   requestFrame_ = {};
@@ -89,7 +82,7 @@ void AnimationClock::shutdown() {
 }
 
 bool AnimationClock::needsFramePump() const {
-  return !active_.empty() || !ownedActive_.empty() || !subscribers_.empty();
+  return !active_.empty() || !subscribers_.empty();
 }
 
 void AnimationClock::registerAnimation(AnimationBase* animation) {
@@ -106,35 +99,12 @@ void AnimationClock::registerAnimation(AnimationBase* animation) {
   }
 }
 
-void AnimationClock::registerAnimation(std::shared_ptr<AnimationBase> animation) {
-  assertOwnerThread();
-  if (!animation) {
-    return;
-  }
-  auto const alreadyRegistered = std::find_if(
-      ownedActive_.begin(),
-      ownedActive_.end(),
-      [&](std::shared_ptr<AnimationBase> const& active) {
-        return active.get() == animation.get();
-      });
-  if (alreadyRegistered != ownedActive_.end()) {
-    return;
-  }
-  ownedActive_.push_back(std::move(animation));
-  if (!running_) {
-    startFramePump();
-  }
-}
-
 void AnimationClock::unregisterAnimation(AnimationBase* animation) {
   assertOwnerThread();
   if (!animation) {
     return;
   }
   std::erase(active_, animation);
-  std::erase_if(ownedActive_, [&](std::shared_ptr<AnimationBase> const& active) {
-    return active.get() == animation;
-  });
   if (!needsFramePump()) {
     stopFramePump();
   }
@@ -192,19 +162,6 @@ void AnimationClock::onTick(std::int64_t deadlineNanos) {
     }
   }
   snapshotBuffer.clear();
-
-  static thread_local std::vector<std::shared_ptr<AnimationBase>> ownedSnapshotBuffer;
-  ownedSnapshotBuffer.assign(ownedActive_.begin(), ownedActive_.end());
-  for (std::shared_ptr<AnimationBase> const& animation : ownedSnapshotBuffer) {
-    if (!animation) {
-      continue;
-    }
-    requestRedraw = requestRedraw || animation->requestsRedraw();
-    if (!animation->tick(now)) {
-      unregisterAnimation(animation.get());
-    }
-  }
-  ownedSnapshotBuffer.clear();
 
   dispatchingSubscribers_ = true;
   std::size_t const subscriberCount = subscribers_.size();

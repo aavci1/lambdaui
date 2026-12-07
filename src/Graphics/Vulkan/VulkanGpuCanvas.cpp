@@ -401,9 +401,6 @@ SharedVulkanCore *acquireSharedVulkanCore(VkSurfaceKHR surface) {
       vkEnumerateDeviceExtensionProperties(d, nullptr, &extensionCount, nullptr);
       std::vector<VkExtensionProperties> availableExtensions(extensionCount);
       vkEnumerateDeviceExtensionProperties(d, nullptr, &extensionCount, availableExtensions.data());
-      if (needsPresent && extensionAvailable(availableExtensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
-        appendUniqueExtension(deviceExtensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
-      }
       char const *swapchainMaintenanceExtension = nullptr;
       bool swapchainMaintenanceFeature = false;
       if (needsPresent) {
@@ -494,8 +491,6 @@ SharedVulkanCore *acquireSharedVulkanCore(VkSurfaceKHR surface) {
           gVulkanCore.driverName = driverProps.driverName;
           gVulkanCore.driverInfo = driverProps.driverInfo;
           vkCheck(vkCreateDevice(gVulkanCore.physical, &info, nullptr, &gVulkanCore.device), "vkCreateDevice");
-          gVulkanCore.googleDisplayTiming =
-              containsExtension(deviceExtensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
           gVulkanCore.swapchainMaintenance1 =
               swapchainMaintenanceFeature && swapchainMaintenanceExtension != nullptr &&
               containsExtension(deviceExtensions, swapchainMaintenanceExtension);
@@ -599,15 +594,12 @@ void destroySharedVulkanResources(SharedVulkanCore &core) {
   };
   destroyPipelines(res.pathPipelines);
   destroyPipelines(res.rectPipelines);
-  destroyPipelines(res.calloutPipelines);
   destroyPipelines(res.imagePipelines);
   destroyPipelines(res.imageUnpremultiplyPipelines);
   if (res.pathPipelineLayout)
     vkDestroyPipelineLayout(device, res.pathPipelineLayout, nullptr);
   if (res.rectPipelineLayout)
     vkDestroyPipelineLayout(device, res.rectPipelineLayout, nullptr);
-  if (res.calloutPipelineLayout)
-    vkDestroyPipelineLayout(device, res.calloutPipelineLayout, nullptr);
   if (res.imagePipelineLayout)
     vkDestroyPipelineLayout(device, res.imagePipelineLayout, nullptr);
   if (res.sampler)
@@ -749,10 +741,6 @@ public:
     allocator_ = shared->allocator;
     queue_ = shared->queue;
     queueFamily_ = shared->queueFamily;
-    if (shared->googleDisplayTiming) {
-      getPastPresentationTiming_ = reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(
-          vkGetDeviceProcAddr(device_, "vkGetPastPresentationTimingGOOGLE"));
-    }
     createCommandObjects();
     chooseSurfaceFormat();
     ensureSharedResources();
@@ -787,18 +775,8 @@ public:
     registerCanvas();
   }
 
-  bool supportsDisplayTiming() const noexcept {
-    return getPastPresentationTiming_ != nullptr && swapchain_ != VK_NULL_HANDLE;
-  }
-
   bool usesMailboxPresentMode() const noexcept {
     return swapchain_ != VK_NULL_HANDLE && presentMode_ == VK_PRESENT_MODE_MAILBOX_KHR;
-  }
-
-  bool setImagePremultipliedAlpha(bool enabled) {
-    bool const previous = imagePremultipliedAlpha_;
-    imagePremultipliedAlpha_ = enabled;
-    return previous;
   }
 
   bool setTransparentSurface(bool enabled) {
@@ -811,18 +789,6 @@ public:
       swapchainDirty_ = true;
     }
     return changed;
-  }
-
-  bool setRenderTargetSpec(VulkanRenderTargetSpec const& spec) {
-    if (!targetMode_ || !spec.image || !spec.view || spec.width == 0 || spec.height == 0) {
-      return false;
-    }
-    targetSpec_ = spec;
-    framebufferWidth_ = static_cast<int>(spec.width);
-    framebufferHeight_ = static_cast<int>(spec.height);
-    swapExtent_ = VkExtent2D{spec.width, spec.height};
-    renderTargetFrameCacheValid_ = false;
-    return true;
   }
 
   void markExternalRenderTargetSubmitted() {
@@ -854,39 +820,6 @@ public:
     capturedFrameHeight_ = 0;
     capturedFrameAvailable_ = false;
     return true;
-  }
-
-  std::uint32_t lastPresentId() const noexcept {
-    return lastSubmittedPresentId_;
-  }
-
-  std::vector<VulkanPastPresentationTiming> pollPastPresentationTimings() {
-    if (!supportsDisplayTiming()) {
-      return {};
-    }
-    std::uint32_t count = 0;
-    VkResult result = getPastPresentationTiming_(device_, swapchain_, &count, nullptr);
-    if (result != VK_SUCCESS || count == 0) {
-      return {};
-    }
-    std::vector<VkPastPresentationTimingGOOGLE> timings(count);
-    result = getPastPresentationTiming_(device_, swapchain_, &count, timings.data());
-    if (result != VK_SUCCESS) {
-      return {};
-    }
-    timings.resize(count);
-    std::vector<VulkanPastPresentationTiming> out;
-    out.reserve(timings.size());
-    for (auto const& timing : timings) {
-      out.push_back(VulkanPastPresentationTiming{
-          .presentId = timing.presentID,
-          .desiredPresentTime = timing.desiredPresentTime,
-          .actualPresentTime = timing.actualPresentTime,
-          .earliestPresentTime = timing.earliestPresentTime,
-          .presentMargin = timing.presentMargin,
-      });
-    }
-    return out;
   }
 
   bool recordedOpsGlyphAtlasCurrent(VulkanFrameRecorder const& recorded) const {
@@ -1174,7 +1107,6 @@ public:
     hasCaptureSavedState_ = false;
     captureSavedStack_.clear();
     rects_.clear();
-    callouts_.clear();
     quads_.clear();
     ops_.clear();
     pathVerts_.clear();
@@ -1428,13 +1360,6 @@ public:
       presentFenceInfo.swapchainCount = 1;
       presentFenceInfo.pFences = &presentFence;
     }
-    VkPresentTimeGOOGLE presentTime{.presentID = nextPresentId_, .desiredPresentTime = 0};
-    auto presentTimes = vkStructure<VkPresentTimesInfoGOOGLE>(VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE);
-    if (getPastPresentationTiming_) {
-      presentTimes.swapchainCount = 1;
-      presentTimes.pTimes = &presentTime;
-      presentInfo.pNext = &presentTimes;
-    }
     if (presentFence) {
       presentFenceInfo.pNext = presentInfo.pNext;
       presentInfo.pNext = &presentFenceInfo;
@@ -1454,12 +1379,6 @@ public:
       swapchainDirty_ = true;
     } else {
       vkCheck(presented, "vkQueuePresentKHR");
-    }
-    if (getPastPresentationTiming_ && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR)) {
-      lastSubmittedPresentId_ = presentTime.presentID;
-      ++nextPresentId_;
-    } else {
-      lastSubmittedPresentId_ = 0;
     }
     currentFrame_ = (currentFrame_ + 1u) % kMaxFramesInFlight;
     debug::perf::recordPresentedFrame();
@@ -1986,7 +1905,7 @@ public:
     } catch (std::bad_weak_ptr const&) {
       op.sourceImageRef.reset();
     }
-    op.premultipliedAlpha = imagePremultipliedAlpha_ || image.premultipliedAlpha();
+    op.premultipliedAlpha = image.premultipliedAlpha();
     appendSignedDrawOp(target, op);
     debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Image);
   }
@@ -2007,63 +1926,6 @@ public:
         drawImage(image, src, tile, corners, opacity);
       }
     }
-  }
-
-  bool drawCalloutMaterial(Rect const &bounds,
-                           Rect const &card,
-                           CornerRadius const &corners,
-                           Color baseColor,
-                           Color tintColor,
-                           Color borderColor,
-                           float borderWidth,
-                           VulkanCalloutPlacement placement,
-                           float arrowWidth,
-                           float) {
-    if (captureTarget_ || bounds.width <= 0.f || bounds.height <= 0.f || card.width <= 0.f || card.height <= 0.f)
-      return false;
-    Rect const transformed = transformedBounds(bounds);
-    if (!state_.clip.intersects(transformed))
-      return true;
-
-    Point p00 = state_.transform.apply({bounds.x, bounds.y});
-    Point p10 = state_.transform.apply({bounds.x + bounds.width, bounds.y});
-    Point p01 = state_.transform.apply({bounds.x, bounds.y + bounds.height});
-    CalloutInstance inst{};
-    inst.rect[0] = 0.f;
-    inst.rect[1] = 0.f;
-    inst.rect[2] = bounds.width;
-    inst.rect[3] = bounds.height;
-    inst.axisX[0] = p00.x;
-    inst.axisX[1] = p00.y;
-    inst.axisX[2] = p10.x - p00.x;
-    inst.axisX[3] = p10.y - p00.y;
-    inst.axisY[0] = p01.x - p00.x;
-    inst.axisY[1] = p01.y - p00.y;
-    inst.card[0] = card.x - bounds.x;
-    inst.card[1] = card.y - bounds.y;
-    inst.card[2] = card.width;
-    inst.card[3] = card.height;
-    CornerRadius cr = clampRadii(corners, card.width, card.height);
-    inst.radii[0] = cr.topLeft;
-    inst.radii[1] = cr.topRight;
-    inst.radii[2] = cr.bottomRight;
-    inst.radii[3] = cr.bottomLeft;
-    putColor(inst.base, baseColor, state_.opacity);
-    putColor(inst.tint, tintColor, state_.opacity);
-    putColor(inst.stroke, borderColor, state_.opacity);
-    inst.params[0] = std::max(0.f, borderWidth);
-    inst.params[1] = static_cast<float>(placement);
-    inst.params[2] = std::max(0.f, arrowWidth);
-    applyCurrentRoundedClip(inst);
-
-    std::uint32_t const first = static_cast<std::uint32_t>(callouts_.size());
-    callouts_.push_back(inst);
-    DrawOp op = makeDrawOp(DrawOp::Kind::Callout, nullptr, first, 1);
-    std::uint64_t signature = 14695981039346656037ULL;
-    hashValue(signature, inst);
-    op.geometrySignature = nonZeroSignature(signature);
-    appendDrawOp(ops_, op);
-    return true;
   }
 
   void *gpuDevice() const override { return device_; }
@@ -2661,8 +2523,6 @@ private:
         case DrawOp::Kind::Rect:
           op.externalStorageDescriptor = recorded.preparedRectDescriptor;
           break;
-        case DrawOp::Kind::Callout:
-          break;
         case DrawOp::Kind::Path:
           op.externalVertexBuffer = recorded.preparedPathVertexBuffer;
           break;
@@ -2718,8 +2578,6 @@ private:
       switch (op.kind) {
       case DrawOp::Kind::Rect:
         op.first += rectBase;
-        break;
-      case DrawOp::Kind::Callout:
         break;
       case DrawOp::Kind::Path:
         op.first += pathBase;
@@ -3128,11 +2986,6 @@ private:
                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     upload(geometry.rectBuffer, rects_.data(), rects_.size() * sizeof(RectInstance));
     ensureStorageDescriptor(geometry.rectDescriptorSet, resources().rectDescriptorLayout, geometry.rectBuffer);
-    ensureBuffer(geometry.calloutBuffer,
-                 std::max<VkDeviceSize>(sizeof(CalloutInstance), callouts_.size() * sizeof(CalloutInstance)),
-                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    upload(geometry.calloutBuffer, callouts_.data(), callouts_.size() * sizeof(CalloutInstance));
-    ensureStorageDescriptor(geometry.calloutDescriptorSet, resources().rectDescriptorLayout, geometry.calloutBuffer);
     ensureBuffer(geometry.quadBuffer,
                  std::max<VkDeviceSize>(sizeof(QuadInstance), quads_.size() * sizeof(QuadInstance)),
                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -3230,11 +3083,9 @@ private:
 
   void destroyFrameGeometryResources(FrameGeometryResources& geometry) {
     destroyStorageDescriptor(geometry.rectDescriptorSet);
-    destroyStorageDescriptor(geometry.calloutDescriptorSet);
     destroyStorageDescriptor(geometry.quadDescriptorSet);
     destroyBuffer(geometry.pathBuffer);
     destroyBuffer(geometry.rectBuffer);
-    destroyBuffer(geometry.calloutBuffer);
     destroyBuffer(geometry.quadBuffer);
   }
 
@@ -3301,11 +3152,6 @@ private:
     case DrawOp::Kind::Rect:
       for (std::uint32_t index = op.first; index < end && index < rects.size(); ++index) {
         hashValue(h, rects[index]);
-      }
-      break;
-    case DrawOp::Kind::Callout:
-      for (std::uint32_t index = op.first; index < end && index < callouts_.size(); ++index) {
-        hashValue(h, callouts_[index]);
       }
       break;
     case DrawOp::Kind::Path:
@@ -3454,10 +3300,6 @@ private:
         drawVulkanRectRange(commandBuffer, commandState, drawContext, op.first, op.count,
                             op.externalStorageDescriptor, op.externalTranslationX,
                             op.externalTranslationY, op.blendMode);
-        break;
-      case DrawOp::Kind::Callout:
-        drawVulkanCalloutRange(commandBuffer, commandState, drawContext, op.first, op.count,
-                               op.externalTranslationX, op.externalTranslationY, op.blendMode);
         break;
       case DrawOp::Kind::Path:
         drawVulkanPathRange(commandBuffer, commandState, drawContext, op.first, op.count,
@@ -4196,7 +4038,6 @@ private:
   std::vector<DrawState> captureSavedStack_;
   bool hasCaptureSavedState_ = false;
   std::vector<RectInstance> rects_;
-  std::vector<CalloutInstance> callouts_;
   std::vector<QuadInstance> quads_;
   std::vector<DrawOp> ops_;
   std::vector<VulkanPathVertex> pathVerts_;
@@ -4209,9 +4050,6 @@ private:
   VmaAllocator allocator_ = VK_NULL_HANDLE;
   VkQueue queue_ = VK_NULL_HANDLE;
   SharedVulkanCore *shared_ = nullptr;
-  PFN_vkGetPastPresentationTimingGOOGLE getPastPresentationTiming_ = nullptr;
-  std::uint32_t nextPresentId_ = 1;
-  std::uint32_t lastSubmittedPresentId_ = 0;
   std::uint32_t queueFamily_ = 0;
   VkCommandPool commandPool_ = VK_NULL_HANDLE;
   std::array<VkCommandBuffer, kMaxFramesInFlight> commandBuffers_{};
@@ -4256,7 +4094,6 @@ private:
   bool swapchainDirty_ = true;
   bool presentFenceRuntimeDisabled_ = false;
   bool transparentSurface_ = false;
-  bool imagePremultipliedAlpha_ = false;
   std::unordered_map<VulkanImage const *, std::unique_ptr<Texture>> imageTextures_;
   std::vector<PendingTextureDestroy> pendingTextureDestroys_;
   std::vector<PendingTextureTransition> pendingTextureTransitions_;
@@ -4421,11 +4258,6 @@ std::unique_ptr<Canvas> createVulkanRenderTargetCanvas(VulkanRenderTargetSpec co
   return std::make_unique<VulkanCanvas>(spec, textSystem);
 }
 
-bool setVulkanRenderTargetSpecForCanvas(Canvas* canvas, VulkanRenderTargetSpec const& spec) {
-  auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
-  return vulkan && vulkan->setRenderTargetSpec(spec);
-}
-
 bool markVulkanRenderTargetCanvasSubmitted(Canvas* canvas) {
   auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
   if (!vulkan) {
@@ -4444,11 +4276,6 @@ void setVulkanCanvasResizeBoundsHint(Canvas* canvas, int logicalWidth, int logic
   }
 }
 
-bool setVulkanCanvasImagePremultipliedAlpha(Canvas* canvas, bool enabled) {
-  auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
-  return vulkan ? vulkan->setImagePremultipliedAlpha(enabled) : false;
-}
-
 bool setVulkanCanvasTransparentSurface(Canvas* canvas, bool enabled) {
   auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
   return vulkan ? vulkan->setTransparentSurface(enabled) : false;
@@ -4461,48 +4288,9 @@ bool markVulkanImageContentsChanged(Image* image) {
   return true;
 }
 
-bool drawVulkanCalloutMaterial(Canvas* canvas,
-                               Rect const& bounds,
-                               Rect const& card,
-                               CornerRadius const& corners,
-                               Color baseColor,
-                               Color tintColor,
-                               Color borderColor,
-                               float borderWidth,
-                               VulkanCalloutPlacement placement,
-                               float arrowWidth,
-                               float arrowHeight) {
-  auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
-  return vulkan && vulkan->drawCalloutMaterial(bounds,
-                                               card,
-                                               corners,
-                                               baseColor,
-                                               tintColor,
-                                               borderColor,
-                                               borderWidth,
-                                               placement,
-                                               arrowWidth,
-                                               arrowHeight);
-}
-
-bool vulkanCanvasSupportsDisplayTiming(Canvas* canvas) {
-  auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
-  return vulkan && vulkan->supportsDisplayTiming();
-}
-
 bool vulkanCanvasUsesMailboxPresentMode(Canvas* canvas) {
   auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
   return vulkan && vulkan->usesMailboxPresentMode();
-}
-
-std::uint32_t lastVulkanCanvasPresentId(Canvas* canvas) {
-  auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
-  return vulkan ? vulkan->lastPresentId() : 0u;
-}
-
-std::vector<VulkanPastPresentationTiming> pollVulkanCanvasPastPresentationTimings(Canvas* canvas) {
-  auto* vulkan = dynamic_cast<VulkanCanvas*>(canvas);
-  return vulkan ? vulkan->pollPastPresentationTimings() : std::vector<VulkanPastPresentationTiming>{};
 }
 
 std::shared_ptr<Image> Image::fromExternalVulkan(VkImage image, VkImageView view, VkFormat format,

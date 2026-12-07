@@ -61,25 +61,10 @@ struct QuadInstance {
   float clipEntries[kVulkanRoundedClipEntryCount][4]{};
 };
 
-struct CalloutInstance {
-  float rect[4]{};
-  float axisX[4]{};
-  float axisY[4]{};
-  float card[4]{};
-  float radii[4]{};
-  float base[4]{};
-  float tint[4]{};
-  float stroke[4]{};
-  float params[4]{};
-  float clipHeader[4]{};
-  float clipEntries[kVulkanRoundedClipEntryCount][4]{};
-};
-
 struct DrawOp {
   enum class Kind : std::uint8_t { Rect,
                                    Path,
-                                   Image,
-                                   Callout };
+                                   Image };
   Kind kind = Kind::Rect;
   Texture *texture = nullptr;
   std::shared_ptr<Image const> sourceImageRef;

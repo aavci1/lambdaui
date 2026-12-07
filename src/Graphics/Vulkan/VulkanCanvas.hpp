@@ -20,21 +20,6 @@ struct VulkanCanvasOptions {
   bool transparentSurface = false;
 };
 
-enum class VulkanCalloutPlacement : std::uint8_t {
-  Below,
-  Above,
-  End,
-  Start,
-};
-
-struct VulkanPastPresentationTiming {
-  std::uint32_t presentId = 0;
-  std::uint64_t desiredPresentTime = 0;
-  std::uint64_t actualPresentTime = 0;
-  std::uint64_t earliestPresentTime = 0;
-  std::uint64_t presentMargin = 0;
-};
-
 void configureVulkanCanvasRuntime(std::span<char const* const> requiredInstanceExtensions,
                                   std::filesystem::path cacheDir);
 VkInstance ensureSharedVulkanInstance();
@@ -44,26 +29,10 @@ std::unique_ptr<Canvas> createVulkanCanvas(VkSurfaceKHR surface,
                                            VulkanCanvasOptions options = {});
 std::unique_ptr<Canvas> createVulkanRenderTargetCanvas(VulkanRenderTargetSpec const& spec,
                                                        TextSystem& textSystem);
-bool setVulkanRenderTargetSpecForCanvas(Canvas* canvas, VulkanRenderTargetSpec const& spec);
 bool markVulkanRenderTargetCanvasSubmitted(Canvas* canvas);
 void setVulkanCanvasResizeBoundsHint(Canvas* canvas, int logicalWidth, int logicalHeight);
-bool setVulkanCanvasImagePremultipliedAlpha(Canvas* canvas, bool enabled);
 bool setVulkanCanvasTransparentSurface(Canvas* canvas, bool enabled);
 bool markVulkanImageContentsChanged(Image* image);
-bool drawVulkanCalloutMaterial(Canvas* canvas,
-                               Rect const& bounds,
-                               Rect const& card,
-                               CornerRadius const& corners,
-                               Color baseColor,
-                               Color tintColor,
-                               Color borderColor,
-                               float borderWidth,
-                               VulkanCalloutPlacement placement,
-                               float arrowWidth,
-                               float arrowHeight);
-bool vulkanCanvasSupportsDisplayTiming(Canvas* canvas);
 bool vulkanCanvasUsesMailboxPresentMode(Canvas* canvas);
-std::uint32_t lastVulkanCanvasPresentId(Canvas* canvas);
-std::vector<VulkanPastPresentationTiming> pollVulkanCanvasPastPresentationTimings(Canvas* canvas);
 
 } // namespace lambdaui

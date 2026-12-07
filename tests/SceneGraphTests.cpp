@@ -290,7 +290,6 @@ class CountingInteraction final : public Interaction {
     }
 
     bool focusable() const override { return false; }
-    bool isEmpty() const noexcept override { return false; }
 
   private:
     ComponentKey key_;
@@ -1072,9 +1071,11 @@ TEST_CASE("Scenegraph interaction lookup collects focusable keys") {
 
     SceneGraph graph {std::move(root)};
 
-    std::vector<ComponentKey> const focusable = collectFocusableKeys(graph);
+    std::vector<FocusableInteractionTarget> const focusable = collectFocusableTargets(graph);
     REQUIRE(focusable.size() == 1);
-    CHECK(focusable[0] == ComponentKey {LocalId::fromString("panel"), LocalId::fromString("button")});
+    REQUIRE(focusable[0].interaction != nullptr);
+    CHECK(focusable[0].interaction->stableTargetKey() ==
+          ComponentKey {LocalId::fromString("panel"), LocalId::fromString("button")});
 }
 
 TEST_CASE("Scenegraph interaction lookup stops after the first matching key") {
@@ -1101,99 +1102,6 @@ TEST_CASE("Scenegraph interaction lookup stops after the first matching key") {
     CHECK(interaction->stableTargetKey() == targetKey);
     CHECK(targetProbes == 2);
     CHECK(decoyProbes == 0);
-}
-
-TEST_CASE("SceneGraph stores geometry keyed by component key") {
-    SceneGraph graph;
-    ComponentKey const keyA {LocalId::fromString("a")};
-    ComponentKey const keyB {LocalId::fromString("a"), LocalId::fromString("b")};
-
-    graph.beginGeometryBuild();
-    graph.recordGeometry(keyA, Rect {10.f, 20.f, 30.f, 40.f});
-    graph.recordGeometry(keyB, Rect {12.f, 24.f, 16.f, 8.f});
-    graph.finishGeometryBuild();
-
-    REQUIRE(graph.rectForKey(keyA).has_value());
-    CHECK(*graph.rectForKey(keyA) == Rect {10.f, 20.f, 30.f, 40.f});
-    REQUIRE(graph.rectForLeafKeyPrefix(keyB).has_value());
-    CHECK(*graph.rectForLeafKeyPrefix(keyB) == Rect {12.f, 24.f, 16.f, 8.f});
-    CHECK(*graph.rectForTapAnchor(keyB) == Rect {12.f, 24.f, 16.f, 8.f});
-
-    graph.beginGeometryBuild();
-    graph.recordGeometry(keyA, Rect {14.f, 18.f, 20.f, 10.f});
-    graph.finishGeometryBuild();
-
-    REQUIRE(graph.rectForKey(keyB).has_value());
-    CHECK(*graph.rectForKey(keyB) == Rect {12.f, 24.f, 16.f, 8.f});
-}
-
-TEST_CASE("SceneGraph retains subtree geometry with translated origin") {
-    auto root = std::make_unique<SceneNode>(Rect {0.f, 0.f, 120.f, 80.f});
-    auto child = std::make_unique<RectNode>(Rect {0.f, 0.f, 20.f, 10.f}, FillStyle::solid(Colors::red));
-    SceneNode* rootNode = root.get();
-    SceneNode* childNode = child.get();
-    root->appendChild(std::move(child));
-
-    SceneGraph graph {std::move(root)};
-    ComponentKey const keyA {LocalId::fromString("a")};
-    ComponentKey const keyB {LocalId::fromString("a"), LocalId::fromString("b")};
-    ComponentKey const missing {LocalId::fromString("missing")};
-
-    graph.beginGeometryBuild();
-    graph.recordGeometry(keyA, Rect {10.f, 20.f, 30.f, 40.f});
-    graph.recordGeometry(keyB, Rect {12.f, 24.f, 16.f, 8.f});
-    graph.recordNode(keyA, rootNode);
-    graph.recordNode(keyB, childNode);
-    graph.finishGeometryBuild();
-
-    graph.beginGeometryBuild();
-    CHECK_FALSE(graph.retainSubtreeGeometry(missing, Point {0.f, 0.f}));
-    CHECK(graph.retainSubtreeGeometry(keyA, Point {30.f, 45.f}));
-    graph.finishGeometryBuild();
-
-    CHECK(*graph.rectForKey(keyA) == Rect {30.f, 45.f, 30.f, 40.f});
-    CHECK(*graph.rectForKey(keyB) == Rect {32.f, 49.f, 16.f, 8.f});
-    CHECK(graph.nodeForKey(keyA) == rootNode);
-    CHECK(graph.nodeForKey(keyB) == childNode);
-}
-
-TEST_CASE("SceneGraph replaceNodeForKey updates node mappings for repeated replacements") {
-    auto root = std::make_unique<SceneNode>(Rect {0.f, 0.f, 120.f, 80.f});
-    auto container = std::make_unique<SceneNode>(Rect {0.f, 0.f, 120.f, 80.f});
-    auto leaf = std::make_unique<RectNode>(Rect {10.f, 12.f, 40.f, 20.f}, FillStyle::solid(Colors::red));
-    SceneNode* originalLeaf = leaf.get();
-    SceneNode* containerNode = container.get();
-    root->appendChild(std::move(container));
-    containerNode->appendChild(std::move(leaf));
-
-    SceneGraph graph {std::move(root)};
-    ComponentKey const key {LocalId::fromString("ambient")};
-    ComponentKey const alias {LocalId::fromString("ambient"), LocalId::fromString("body")};
-
-    graph.beginGeometryBuild();
-    graph.recordNode(key, originalLeaf);
-    graph.recordNode(alias, originalLeaf);
-    graph.finishGeometryBuild();
-
-    auto placeholder = std::make_unique<SceneNode>(Rect {0.f, 0.f, 40.f, 20.f});
-    SceneNode* placeholderNode = placeholder.get();
-    std::unique_ptr<SceneNode> removed = graph.replaceNodeForKey(key, std::move(placeholder));
-    REQUIRE(removed.get() == originalLeaf);
-    CHECK(graph.nodeForKey(key) == placeholderNode);
-    CHECK(graph.nodeForKey(alias) == placeholderNode);
-    REQUIRE(containerNode->children().size() == 1);
-    CHECK(containerNode->children().front().get() == placeholderNode);
-
-    auto replacement = std::make_unique<RectNode>(Rect {10.f, 12.f, 40.f, 20.f}, FillStyle::solid(Colors::blue));
-    SceneNode* replacementNode = replacement.get();
-    std::unique_ptr<SceneNode> removedPlaceholder =
-        graph.replaceNodeForKey(key, std::move(replacement));
-    REQUIRE(removedPlaceholder.get() == placeholderNode);
-    CHECK(graph.nodeForKey(key) == replacementNode);
-    CHECK(graph.nodeForKey(alias) == replacementNode);
-    REQUIRE(containerNode->children().size() == 1);
-    CHECK(containerNode->children().front().get() == replacementNode);
-    CHECK(&graph.root() != replacementNode);
 }
 
 TEST_CASE("SceneRenderer reuses prepared ops for position-only changes and rebuilds on content changes") {

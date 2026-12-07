@@ -104,9 +104,6 @@ std::optional<Rect> trackedAnchorRect(Window& window, OverlayConfig const& confi
     if (node) {
       return windowRectForNode(*node);
     }
-    if (std::optional<Rect> rect = window.sceneGraph().rectForLeafKeyPrefix(*config.anchorTrackLeafKey)) {
-      return rect;
-    }
   }
   return std::nullopt;
 }

@@ -196,9 +196,6 @@ std::optional<Rect> Window::Impl::trackedPopoverAnchor(Window& window,
     if (node) {
       return windowRectForNode(*node);
     }
-    if (std::optional<Rect> rect = window.sceneGraph().rectForLeafKeyPrefix(*entry.anchorTrackLeafKey)) {
-      return rect;
-    }
   }
   return std::nullopt;
 }

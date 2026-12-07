@@ -46,40 +46,4 @@ Transition Transition::delayed(float seconds) const {
   return t;
 }
 
-namespace {
-
-thread_local std::vector<Transition> gTransitionStack;
-
-} // namespace
-
-WithTransition::WithTransition(Transition t) {
-  gTransitionStack.push_back(t);
-}
-
-WithTransition::~WithTransition() {
-  if (!gTransitionStack.empty()) {
-    gTransitionStack.pop_back();
-  }
-}
-
-Transition WithTransition::current() {
-  if (gTransitionStack.empty()) {
-    return Transition::instant();
-  }
-  return gTransitionStack.back();
-}
-
-namespace detail {
-
-TransitionScopeSuspension::TransitionScopeSuspension()
-    : saved_(std::move(gTransitionStack)) {
-  gTransitionStack.clear();
-}
-
-TransitionScopeSuspension::~TransitionScopeSuspension() {
-  gTransitionStack = std::move(saved_);
-}
-
-} // namespace detail
-
 } // namespace lambdaui

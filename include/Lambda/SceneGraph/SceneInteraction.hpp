@@ -30,7 +30,6 @@ std::optional<InteractionHitResult> hitTestInteraction(
     SceneGraph const& graph, Point rootPoint,
     Reactive::SmallFn<bool(Interaction const&)> const& acceptTarget);
 
-std::vector<ComponentKey> collectFocusableKeys(SceneGraph const& graph);
 std::vector<FocusableInteractionTarget> collectFocusableTargets(SceneGraph const& graph);
 
 namespace detail {

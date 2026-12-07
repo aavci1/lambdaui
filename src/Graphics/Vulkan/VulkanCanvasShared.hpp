@@ -67,10 +67,8 @@ struct Buffer {
 
 struct FrameGeometryResources {
   VkDescriptorSet rectDescriptorSet = VK_NULL_HANDLE;
-  VkDescriptorSet calloutDescriptorSet = VK_NULL_HANDLE;
   VkDescriptorSet quadDescriptorSet = VK_NULL_HANDLE;
   Buffer rectBuffer;
-  Buffer calloutBuffer;
   Buffer quadBuffer;
   Buffer pathBuffer;
 };
@@ -92,11 +90,9 @@ struct SharedVulkanCore {
     VkDescriptorSetLayout textureDescriptorLayout = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     VkPipelineLayout rectPipelineLayout = VK_NULL_HANDLE;
-    VkPipelineLayout calloutPipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout imagePipelineLayout = VK_NULL_HANDLE;
     VkPipelineLayout pathPipelineLayout = VK_NULL_HANDLE;
     std::array<VkPipeline, kVulkanBlendModePipelineCount> rectPipelines{};
-    std::array<VkPipeline, kVulkanBlendModePipelineCount> calloutPipelines{};
     std::array<VkPipeline, kVulkanBlendModePipelineCount> imagePipelines{};
     std::array<VkPipeline, kVulkanBlendModePipelineCount> imageUnpremultiplyPipelines{};
     std::array<VkPipeline, kVulkanBlendModePipelineCount> pathPipelines{};
@@ -114,7 +110,6 @@ struct SharedVulkanCore {
   } resources;
 
   std::uint32_t refs = 0;
-  bool googleDisplayTiming = false;
   bool swapchainMaintenance1 = false;
   std::string swapchainMaintenance1Extension;
   VkDriverId driverId = VK_DRIVER_ID_MAX_ENUM;

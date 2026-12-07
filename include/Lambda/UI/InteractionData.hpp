@@ -55,20 +55,6 @@ struct InteractionData : public scenegraph::Interaction {
   [[nodiscard]] bool focusable() const override {
     return focusable_.evaluate();
   }
-
-  [[nodiscard]] bool isEmpty() const noexcept override {
-    return !onPointerEnter && !onPointerExit && !onFocus && !onBlur && !onPointerDown &&
-           !onPointerUp && !onPointerMove &&
-           !onScroll && !onKeyDown && !onKeyUp && !onTextInput && !onTap &&
-           !onTapWithModifiers &&
-           hoverSignal.disposed() && pressSignal.disposed() &&
-           focusSignal.disposed() && keyboardFocusSignal.disposed() &&
-           hoverSignals.empty() && pressSignals.empty() &&
-           focusSignals.empty() && keyboardFocusSignals.empty() &&
-           !focusable_.isReactive() && !focusable_.evaluate() &&
-           !cursor.isReactive() && cursor.evaluate() == Cursor::Inherit &&
-           !windowDragRegion && windowResizeEdge == WindowResizeEdge::None;
-  }
 };
 
 inline InteractionData const* interactionData(scenegraph::SceneNode const& node) noexcept {

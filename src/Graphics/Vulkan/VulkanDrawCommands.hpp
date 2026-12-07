@@ -36,15 +36,6 @@ void drawVulkanRectRange(VkCommandBuffer commandBuffer,
                          float translationY = 0.f,
                          BlendMode blendMode = BlendMode::Normal);
 
-void drawVulkanCalloutRange(VkCommandBuffer commandBuffer,
-                            VulkanCommandState& state,
-                            VulkanDrawCommandContext const& context,
-                            std::uint32_t first,
-                            std::uint32_t count,
-                            float translationX = 0.f,
-                            float translationY = 0.f,
-                            BlendMode blendMode = BlendMode::Normal);
-
 void drawVulkanPathRange(VkCommandBuffer commandBuffer,
                          VulkanCommandState& state,
                          VulkanDrawCommandContext const& context,

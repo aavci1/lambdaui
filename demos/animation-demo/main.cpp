@@ -128,8 +128,6 @@ struct PlaybackLab : ViewModifiers<PlaybackLab> {
                                     .autoreverse = true,
                                 });
         };
-        auto pause = [progress] { progress.pause(); };
-        auto resume = [progress] { progress.resume(); };
         auto stop = [progress] { progress.stop(); };
         auto reset = [progress] {
             progress.stop();
@@ -144,7 +142,7 @@ struct PlaybackLab : ViewModifiers<PlaybackLab> {
 
         return makeSectionCard(
             theme(), "Playback Controls",
-            "Drive one handle with play, pause, resume, stop, finite repeats, infinite repeats, and delayed starts.",
+            "Drive one handle with play, stop, finite repeats, infinite repeats, and delayed starts.",
             VStack {
                 .spacing = theme().space3,
                 .alignment = Alignment::Stretch,
@@ -185,9 +183,7 @@ struct PlaybackLab : ViewModifiers<PlaybackLab> {
                     buttonRow(
                         theme(),
                         std::vector<Element> {
-                            Button {.label = "Pause", .variant = ButtonVariant::Ghost, .disabled = !progress.isRunning() || progress.isPaused(), .onTap = pause},
-                            Button {.label = "Resume", .variant = ButtonVariant::Ghost, .disabled = !progress.isPaused(), .onTap = resume},
-                            Button {.label = "Stop", .variant = ButtonVariant::Ghost, .disabled = !progress.isRunning() && !progress.isPaused(), .onTap = stop},
+                            Button {.label = "Stop", .variant = ButtonVariant::Ghost, .onTap = stop},
                             Button {.label = "Reset", .variant = ButtonVariant::Ghost, .onTap = reset},
                         }
                     )
@@ -210,29 +206,29 @@ struct MorphLab : ViewModifiers<MorphLab> {
         auto fill = useAnimated<Color>(Color::accent());
 
         auto calmPreset = [travel, width, height, radius, lift, rotation, fill, theme] {
-            WithTransition transition {Transition::ease(std::max(0.01f, theme().durationSlow))};
-            travel = 0.f;
-            width = 132.f;
-            height = 52.f;
-            radius = theme().radiusLarge;
-            lift = 0.f;
-            rotation = 0.f;
-            fill = Color::accent();
+            Transition const t = Transition::ease(std::max(0.01f, theme().durationSlow));
+            travel.set(0.f, t);
+            width.set(132.f, t);
+            height.set(52.f, t);
+            radius.set(theme().radiusLarge, t);
+            lift.set(0.f, t);
+            rotation.set(0.f, t);
+            fill.set(Color::accent(), t);
         };
         auto springPreset = [travel, width, height, radius, lift, rotation, fill, theme] {
-            WithTransition transition {Transition::spring(420.f, 24.f, 0.70f)};
-            travel = 1.f;
-            width = 194.f;
-            height = 74.f;
-            radius = 30.f;
-            lift = -10.f;
-            rotation = 0.42f;
-            fill = Color::warning();
+            Transition const t = Transition::spring(420.f, 24.f, 0.70f);
+            travel.set(1.f, t);
+            width.set(194.f, t);
+            height.set(74.f, t);
+            radius.set(30.f, t);
+            lift.set(-10.f, t);
+            rotation.set(0.42f, t);
+            fill.set(Color::warning(), t);
         };
 
         return makeSectionCard(
-            theme(), "WithTransition Scope",
-            "A single WithTransition scope lets several useAnimated handles share one easing or spring without repeating the transition at each call site.",
+            theme(), "Synchronized Transitions",
+            "A single Transition value lets several useAnimated handles share one easing or spring curve.",
             VStack {
                 .spacing = theme().space3,
                 .alignment = Alignment::Stretch,

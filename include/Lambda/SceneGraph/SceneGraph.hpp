@@ -4,13 +4,7 @@
 ///
 /// Pure scene-graph container. Owns a single root node.
 
-#include <Lambda/Core/Identity.hpp>
-#include <Lambda/Core/Geometry.hpp>
-
 #include <memory>
-#include <optional>
-#include <utility>
-#include <vector>
 
 namespace lambdaui::scenegraph {
 
@@ -32,25 +26,10 @@ class SceneGraph {
 
     void setRoot(std::unique_ptr<SceneNode> root);
     std::unique_ptr<SceneNode> releaseRoot();
-    void beginGeometryBuild();
-    void finishGeometryBuild();
-    void clearGeometry();
     void invalidateRenderCaches();
-    void recordGeometry(ComponentKey const& key, Rect rect);
-    void recordNode(ComponentKey const& key, SceneNode* node);
-    bool retainSubtreeGeometry(ComponentKey const& key, Point newOrigin);
-    std::unique_ptr<SceneNode> replaceNodeForKey(ComponentKey const& key, std::unique_ptr<SceneNode> node);
-    void replaceSubtreeData(ComponentKey const& key, SceneGraph const& patch);
-
-    [[nodiscard]] std::optional<Rect> rectForKey(ComponentKey const& key) const;
-    [[nodiscard]] SceneNode* nodeForKey(ComponentKey const& key) const noexcept;
-    [[nodiscard]] std::optional<Rect> rectForLeafKeyPrefix(ComponentKey const& key) const;
-    [[nodiscard]] std::optional<Rect> rectForTapAnchor(ComponentKey const& key) const;
-    [[nodiscard]] std::vector<std::pair<ComponentKey, Rect>> snapshotGeometry() const;
 
   private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::unique_ptr<SceneNode> root_;
 };
 
 } // namespace lambdaui::scenegraph

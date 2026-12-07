@@ -52,7 +52,6 @@ public:
 
   bool needsFramePump() const;
   void registerAnimation(AnimationBase* animation);
-  void registerAnimation(std::shared_ptr<AnimationBase> animation);
   void unregisterAnimation(AnimationBase* animation);
 
   /// Subscribe to the shared animation tick. Return a redraw action when output actually changes.
@@ -61,7 +60,6 @@ public:
 
 #if defined(LAMBDAUI_TESTING)
   void testTick(double nowSeconds) { onTick(static_cast<std::int64_t>(nowSeconds * 1e9)); }
-  std::size_t testOwnedAnimationCount() const { return ownedActive_.size(); }
 #endif
 
 private:
@@ -79,7 +77,6 @@ private:
   };
 
   std::vector<AnimationBase*> active_;
-  std::vector<std::shared_ptr<AnimationBase>> ownedActive_;
   std::vector<Subscriber> subscribers_;
   std::uint64_t nextSubscriberId_ = 1;
   Reactive::SmallFn<void()> requestFrame_;

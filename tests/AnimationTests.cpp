@@ -329,30 +329,6 @@ TEST_CASE("Animation timeline core preserves legacy sampled values") {
     value.stop();
   };
 
-  auto checkClip = [&](Transition transition,
-                       double duration,
-                       double delay,
-                       std::initializer_list<double> offsets) {
-    Transition legacyTransition = transition;
-    auto clip = addAnimation<float>(AnimationParams<float>{
-        .from = from,
-        .to = to,
-        .duration = duration,
-        .delay = delay,
-        .startedAt = startedAt,
-        .transition = std::move(transition),
-    });
-
-    for (double const offset : offsets) {
-      double const now = startedAt + offset;
-      CHECK(clip.testValueAt(now) ==
-            doctest::Approx(
-                legacyClipValue(from, to, legacyTransition, duration, delay, startedAt, now)));
-    }
-
-    AnimationClock::instance().shutdown();
-  };
-
   checkAnimated(AnimationOptions{
       .transition = Transition::linear(1.f).delayed(0.25f),
       .repeat = 3,
@@ -371,75 +347,7 @@ TEST_CASE("Animation timeline core preserves legacy sampled values") {
       .autoreverse = true,
   }, {0.0, 0.1, 0.25, 0.7, 0.95, 1.3, 1.9});
 
-  checkClip(Transition::linear(1.f).delayed(0.25f), 1.0, 0.25,
-            {0.0, 0.25, 0.5, 1.0, 1.25});
-  checkClip(Transition::ease(0.8f), 0.8, 0.0,
-            {0.0, 0.2, 0.4, 0.8});
-  checkClip(Transition::spring(300.f, 20.f, 0.6f).delayed(0.1f), 0.6, 0.1,
-            {0.0, 0.1, 0.25, 0.5, 0.7});
-
   AnimationClock::instance().shutdown();
-}
-
-TEST_CASE("Animation clip samples from the timeline on read") {
-  auto clip = addAnimation<float>(AnimationParams<float>{
-      .from = 0.f,
-      .to = 10.f,
-      .duration = 2.0,
-      .delay = 0.5,
-      .startedAt = 100.0,
-      .transition = Transition::linear(1.f),
-  });
-
-  CHECK(clip.testValueAt(100.25) == doctest::Approx(0.f));
-  CHECK(clip.testValueAt(101.50) == doctest::Approx(5.f));
-  CHECK(clip.testValueAt(102.50) == doctest::Approx(10.f));
-  CHECK_FALSE(clip.testTick(102.50));
-}
-
-TEST_CASE("Animation clip completes exactly once on natural finish") {
-  int completionCount = 0;
-  auto clip = addAnimation<float>(AnimationParams<float>{
-      .from = 0.f,
-      .to = 1.f,
-      .duration = 1.0,
-      .startedAt = 10.0,
-      .transition = Transition::linear(1.f),
-      .onComplete = [&] {
-        ++completionCount;
-      },
-  });
-
-  CHECK(clip.testTick(10.50));
-  CHECK(completionCount == 0);
-
-  CHECK_FALSE(clip.testTick(11.00));
-  CHECK(completionCount == 1);
-
-  CHECK_FALSE(clip.testTick(12.00));
-  CHECK(completionCount == 1);
-}
-
-TEST_CASE("Animation clip continues to completion after handle is dropped") {
-  int completionCount = 0;
-  {
-    auto clip = addAnimation<float>(AnimationParams<float>{
-        .from = 0.f,
-        .to = 1.f,
-        .duration = 1.0,
-        .startedAt = 20.0,
-        .transition = Transition::linear(1.f),
-        .onComplete = [&] {
-          ++completionCount;
-        },
-    });
-    (void)clip;
-  }
-
-  CHECK(AnimationClock::instance().testOwnedAnimationCount() == 1u);
-  AnimationClock::instance().testTick(21.0);
-  CHECK(completionCount == 1);
-  CHECK(AnimationClock::instance().testOwnedAnimationCount() == 0u);
 }
 
 TEST_CASE("AnimationClock delegates frame pump and redraw to installed driver") {
@@ -454,30 +362,22 @@ TEST_CASE("AnimationClock delegates frame pump and redraw to installed driver") 
     ++redrawRequests;
   });
 
-  auto clip = addAnimation<float>(AnimationParams<float>{
-      .from = 0.f,
-      .to = 1.f,
-      .duration = 1.0,
-      .startedAt = 30.0,
-      .transition = Transition::linear(1.f),
+  Animated<float> first{0.f};
+  Animated<float> second{1.f};
+  Animated<float> third{2.f};
+  first.set(1.f, Transition::linear(1.f));
+  first.testSetStartTime(30.0);
+  second.set(2.f, Transition::linear(1.f));
+  second.testSetStartTime(30.0);
+  third.set(3.f, Transition::linear(1.f));
+  third.testSetStartTime(30.0);
+
+  int ticks = 0;
+  ObserverHandle const sub = clock.subscribe([&](AnimationTick const&) {
+    ++ticks;
+    return ticks >= 2 ? FrameAction::StopAndRedraw : FrameAction::ContinueAndRedraw;
   });
-  auto secondClip = addAnimation<float>(AnimationParams<float>{
-      .from = 1.f,
-      .to = 2.f,
-      .duration = 1.0,
-      .startedAt = 30.0,
-      .transition = Transition::linear(1.f),
-  });
-  auto thirdClip = addAnimation<float>(AnimationParams<float>{
-      .from = 2.f,
-      .to = 3.f,
-      .duration = 1.0,
-      .startedAt = 30.0,
-      .transition = Transition::linear(1.f),
-  });
-  (void)clip;
-  (void)secondClip;
-  (void)thirdClip;
+  (void)sub;
 
   CHECK(frameRequests == 1);
   clock.setFrameDriver([&] {
@@ -543,37 +443,6 @@ TEST_CASE("Animated real animation still starts the frame pump") {
 
   value.stop();
   clock.shutdown();
-}
-
-TEST_CASE("Animation clip cancel freezes the sampled value without completion") {
-  int completionCount = 0;
-  double const now = AnimationClock::nowSeconds();
-  auto clip = addAnimation<float>(AnimationParams<float>{
-      .from = 0.f,
-      .to = 10.f,
-      .duration = 2.0,
-      .startedAt = now - 1.0,
-      .transition = Transition::linear(1.f),
-      .onComplete = [&] {
-        ++completionCount;
-      },
-  });
-
-  clip.cancel();
-
-  CHECK(clip.isFinished());
-  CHECK(clip.value() == doctest::Approx(5.f).epsilon(0.02));
-  CHECK(completionCount == 0);
-}
-
-TEST_CASE("Timeline animations reject invalid timing") {
-  CHECK_THROWS_AS(
-      (void)addAnimation<float>(AnimationParams<float>{
-          .from = 0.f,
-          .to = 1.f,
-          .duration = -1.0,
-      }),
-      std::invalid_argument);
 }
 
 TEST_CASE("Animated copies share playback state") {

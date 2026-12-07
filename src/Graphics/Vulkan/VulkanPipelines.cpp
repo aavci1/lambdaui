@@ -2,8 +2,6 @@
 
 #include "Graphics/Vulkan/VulkanCanvasTypes.hpp"
 #include "Graphics/Vulkan/VulkanCheck.hpp"
-#include "Graphics/Vulkan/generated/callout_frag_spv.hpp"
-#include "Graphics/Vulkan/generated/callout_vert_spv.hpp"
 #include "Graphics/Vulkan/generated/image_frag_spv.hpp"
 #include "Graphics/Vulkan/generated/image_unpremultiply_frag_spv.hpp"
 #include "Graphics/Vulkan/generated/image_vert_spv.hpp"
@@ -273,7 +271,6 @@ void VulkanPipelines::createSampler(VkDevice device, SharedVulkanCore::Resources
 
 void VulkanPipelines::createPipelines(VkDevice device, SharedVulkanCore::Resources& resources) const {
   resources.rectPipelineLayout = createPipelineLayout(device, {resources.rectDescriptorLayout}, true);
-  resources.calloutPipelineLayout = createPipelineLayout(device, {resources.rectDescriptorLayout}, true);
   resources.imagePipelineLayout =
       createPipelineLayout(device, {resources.quadDescriptorLayout, resources.textureDescriptorLayout}, true);
   resources.pathPipelineLayout = createPipelineLayout(device, {}, true);
@@ -291,15 +288,6 @@ void VulkanPipelines::createPipelines(VkDevice device, SharedVulkanCore::Resourc
                                                 lambda_rect_frag_spv_len,
                                                 {},
                                                 mode);
-    resources.calloutPipelines[i] = createPipeline(device,
-                                                   resources,
-                                                   resources.calloutPipelineLayout,
-                                                   lambda_callout_vert_spv,
-                                                   lambda_callout_vert_spv_len,
-                                                   lambda_callout_frag_spv,
-                                                   lambda_callout_frag_spv_len,
-                                                   {},
-                                                   mode);
     resources.imagePipelines[i] = createPipeline(device,
                                                  resources,
                                                  resources.imagePipelineLayout,
