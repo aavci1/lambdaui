@@ -43,7 +43,8 @@ Element Checkbox::body() const {
     Reactive::Signal<bool> pressed = usePress();
     Reactive::Bindable<bool> const indeterminateBinding = indeterminate;
     Reactive::Bindable<bool> const disabledBinding = disabled;
-    bool const isDisabled = disabledBinding.evaluate();
+    bool const reactiveDisabled = disabledBinding.isReactive();
+    bool const staticallyDisabled = !reactiveDisabled && disabledBinding.value();
 
     Color const iconTransparent = Color {checkColor.r, checkColor.g, checkColor.b, 0.f};
 
@@ -102,7 +103,7 @@ Element Checkbox::body() const {
         return indeterminateBinding.evaluate() ? IconName::HorizontalRule : IconName::Check;
     }};
 
-    return ZStack {
+    Element root = ZStack {
         .horizontalAlignment = Alignment::Center,
         .verticalAlignment = Alignment::Center,
         .children = lambdaui::children(
@@ -125,11 +126,25 @@ Element Checkbox::body() const {
         .scale([scaleAnim] {
             return scaleAnim();
         })
-        .transformOrigin(0.5f, 0.5f)
-        .cursor(disabledBinding.evaluate() ? Cursor::Inherit : Cursor::Hand)
-        .focusable(!isDisabled)
-        .onKeyDown(isDisabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {} : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
-        .onTap(isDisabled ? Reactive::SmallFn<void()> {} : Reactive::SmallFn<void()> {handleToggle});
+        .transformOrigin(0.5f, 0.5f);
+
+    if (reactiveDisabled) {
+        return std::move(root)
+            .cursor([disabledBinding] {
+                return disabledBinding.evaluate() ? Cursor::Inherit : Cursor::Hand;
+            })
+            .focusable([disabledBinding] {
+                return !disabledBinding.evaluate();
+            })
+            .onKeyDown(Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
+            .onTap(Reactive::SmallFn<void()> {handleToggle});
+    }
+
+    return std::move(root)
+        .cursor(staticallyDisabled ? Cursor::Inherit : Cursor::Hand)
+        .focusable(!staticallyDisabled)
+        .onKeyDown(staticallyDisabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {} : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey})
+        .onTap(staticallyDisabled ? Reactive::SmallFn<void()> {} : Reactive::SmallFn<void()> {handleToggle});
 }
 
 } // namespace lambdaui

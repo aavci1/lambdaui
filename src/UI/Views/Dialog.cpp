@@ -2,6 +2,7 @@
 
 #include <Lambda/UI/Hooks.hpp>
 #include <Lambda/UI/IconName.hpp>
+#include <Lambda/UI/KeyCodes.hpp>
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/Views/HStack.hpp>
 #include <Lambda/UI/Views/Icon.hpp>
@@ -82,6 +83,12 @@ struct DialogCloseButton : ViewModifiers<DialogCloseButton> {
       }
     };
 
+    auto handleKey = [handleTap](KeyCode key, Modifiers) {
+      if (key == keys::Return || key == keys::Space) {
+        handleTap();
+      }
+    };
+
     return ZStack{
         .horizontalAlignment = Alignment::Center,
         .verticalAlignment = Alignment::Center,
@@ -103,6 +110,7 @@ struct DialogCloseButton : ViewModifiers<DialogCloseButton> {
          .transformOrigin(0.5f, 0.5f)
          .cursor(Cursor::Hand)
          .focusable(true)
+         .onKeyDown(Reactive::SmallFn<void(KeyCode, Modifiers)>{handleKey})
          .onTap(Reactive::SmallFn<void()>{handleTap});
   }
 };

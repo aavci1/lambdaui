@@ -57,6 +57,7 @@ struct SegmentedControlItem : ViewModifiers<SegmentedControlItem> {
     ResolvedStyle style {};
     Theme theme {};
     Reactive::SmallFn<void()> onTap;
+    Reactive::SmallFn<void(KeyCode, Modifiers)> onArrowKey;
 
     Element body() const {
         bool const isDisabled = disabled || option.disabled;
@@ -116,9 +117,11 @@ struct SegmentedControlItem : ViewModifiers<SegmentedControlItem> {
                 onTap();
             }
         };
-        auto handleKey = [handleTap](KeyCode key, Modifiers) {
+        auto handleKey = [handleTap, onArrowKey = onArrowKey](KeyCode key, Modifiers mods) {
             if (key == keys::Return || key == keys::Space) {
                 handleTap();
+            } else if ((key == keys::LeftArrow || key == keys::RightArrow) && onArrowKey) {
+                onArrowKey(key, mods);
             }
         };
 
@@ -153,6 +156,9 @@ Element SegmentedControl::body() const {
     Signal<int> const selection = selectedIndex;
 
     auto commitSelection = [selection, onChange = onChange](int index) {
+        if (selection.peek() == index) {
+            return;
+        }
         selection = index;
         if (onChange) {
             onChange(index);
@@ -195,6 +201,8 @@ Element SegmentedControl::body() const {
             .onTap = [commitSelection, index = static_cast<int>(i)] {
                 commitSelection(index);
             },
+            .onArrowKey = disabled ? Reactive::SmallFn<void(KeyCode, Modifiers)> {}
+                                   : Reactive::SmallFn<void(KeyCode, Modifiers)> {handleKey},
         }.flex(1.f, 1.f, 0.f));
     }
 

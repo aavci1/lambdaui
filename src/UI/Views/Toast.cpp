@@ -21,14 +21,41 @@ namespace lambdaui {
 
 namespace {
 
+struct ToastSlot {
+  ToastPlacement placement = ToastPlacement::TopTrailing;
+  std::size_t index = 0;
+};
+
 struct ToastRegistry {
   std::uint64_t nextToastId = 1;
   std::unordered_map<std::uint64_t, OverlayId> overlays;
-  std::unordered_map<std::uint64_t, ToastPlacement> placements;
+  std::unordered_map<std::uint64_t, ToastSlot> slots;
   std::unordered_map<std::uint64_t, std::uint64_t> timerByToast;
   std::unordered_map<std::uint64_t, std::uint64_t> toastByTimer;
   EventSubscription timerSubscription;
 };
+
+float resolveToastWidth(Toast const& toast) noexcept {
+  return std::max(0.f, std::max(toast.minWidth, toast.maxWidth));
+}
+
+std::size_t allocateToastSlotIndex(ToastRegistry const& registry, ToastPlacement placement) {
+  std::size_t slotIndex = 0;
+  while (true) {
+    bool inUse = false;
+    for (auto const& [id, slot] : registry.slots) {
+      (void)id;
+      if (slot.placement == placement && slot.index == slotIndex) {
+        inUse = true;
+        break;
+      }
+    }
+    if (!inUse) {
+      return slotIndex;
+    }
+    ++slotIndex;
+  }
+}
 
 IconName iconForTone(ToastTone tone) {
   switch (tone) {
@@ -172,7 +199,7 @@ struct ToastCard {
                              .offset = {0.f, theme().shadowOffsetYPopover},
                              .color = theme().shadowColor})
         .cornerRadius(CornerRadius {theme().radiusLarge})
-        .width(std::clamp(toast.maxWidth, toast.minWidth, toast.maxWidth));
+        .width(resolveToastWidth(toast));
   }
 };
 
@@ -180,7 +207,7 @@ OverlayConfig overlayConfigForToast(Toast const& toast, Window& window, std::siz
   Size const size = window.getSize();
   float const margin = 24.f;
   float const stackGap = 92.f;
-  float const width = std::clamp(toast.maxWidth, toast.minWidth, toast.maxWidth);
+  float const width = resolveToastWidth(toast);
   bool const top = toast.placement == ToastPlacement::TopLeading ||
                    toast.placement == ToastPlacement::TopCenter ||
                    toast.placement == ToastPlacement::TopTrailing;
@@ -263,7 +290,7 @@ useToast() {
     }
     OverlayId overlay = it->second;
     registry->overlays.erase(it);
-    registry->placements.erase(toastId);
+    registry->slots.erase(toastId);
     syncVisible();
     window->removeOverlay(overlay);
   };
@@ -279,7 +306,7 @@ useToast() {
     registry->toastByTimer.clear();
     if (!window) {
       registry->overlays.clear();
-      registry->placements.clear();
+      registry->slots.clear();
       syncVisible();
       return;
     }
@@ -290,7 +317,7 @@ useToast() {
       overlays.push_back(overlay);
     }
     registry->overlays.clear();
-    registry->placements.clear();
+    registry->slots.clear();
     syncVisible();
     for (OverlayId overlay : overlays) {
       window->removeOverlay(overlay);
@@ -318,19 +345,13 @@ useToast() {
       return 0;
     }
     toast.id = registry->nextToastId++;
-    std::size_t stackIndex = 0;
-    for (auto const& [id, placement] : registry->placements) {
-      (void)id;
-      if (placement == toast.placement) {
-        ++stackIndex;
-      }
-    }
+    std::size_t const stackIndex = allocateToastSlotIndex(*registry, toast.placement);
     OverlayConfig config = overlayConfigForToast(toast, *window, stackIndex);
     config.onDismiss = [registry, id = toast.id, onDismiss = toast.onDismiss,
                         cancelToastTimer, syncVisible] {
       cancelToastTimer(id);
       registry->overlays.erase(id);
-      registry->placements.erase(id);
+      registry->slots.erase(id);
       syncVisible();
       if (onDismiss) {
         onDismiss();
@@ -341,7 +362,7 @@ useToast() {
         std::move(config)
     );
     registry->overlays[toast.id] = overlay;
-    registry->placements[toast.id] = toast.placement;
+    registry->slots[toast.id] = ToastSlot{.placement = toast.placement, .index = stackIndex};
     if (toast.autoDismissMs > 0 && Application::hasInstance()) {
       std::uint64_t const timerId = Application::instance().scheduleRepeatingTimer(
           std::chrono::milliseconds(toast.autoDismissMs), window->handle());

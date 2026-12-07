@@ -161,6 +161,7 @@ Element makeSortableHeaderCell(Element cell, std::size_t columnIndex, TableColum
             sortAscending = !*sortAscending;
             return;
         }
+        Reactive::detail::BatchGuard batch;
         sortColumn = requested;
         sortAscending = sort.initialAscending;
     };
@@ -180,7 +181,7 @@ Element makeSortableHeaderCell(Element cell, std::size_t columnIndex, TableColum
                 sortIndicator(columnIndex, theme, sortColumn, sortAscending)
             ),
         };
-        cell = Element {std::move(headerCell)};
+        cell = std::move(cell).withComponent(std::move(headerCell));
     }
 
     return std::move(cell)
@@ -210,7 +211,7 @@ Element decorateHeader(Element header, std::vector<TableColumn> const &columns, 
             sortAscending
         );
     }
-    return Element {std::move(row)};
+    return std::move(header).withComponent(std::move(row));
 }
 
 std::string itemRowKey(TableView::Item const &item, std::size_t fallbackIndex) {
@@ -315,7 +316,7 @@ Element TableCell::body() const {
     if (cellContent.is<Text>()) {
         Text text = cellContent.as<Text>();
         text.horizontalAlignment = style.alignment;
-        cellContent = Element {std::move(text)};
+        cellContent = std::move(cellContent).withComponent(std::move(text));
     }
 
     Element aligned = ZStack {
@@ -400,8 +401,6 @@ Element TableRow::body() const {
 Element TableView::body() const {
     auto theme = useEnvironment<ThemeKey>();
     TableView::Style const resolved = resolveTableStyle(style, theme());
-    Signal<int> const sortColumn = useState<int>(-1);
-    Signal<bool> const sortAscending = useState<bool>(true);
     TableLayoutContext layout {};
     layout.columns.reserve(columns.size());
     for (TableColumn const &column : columns) {
@@ -411,39 +410,77 @@ Element TableView::body() const {
         });
     }
 
-    int const activeColumn = activeSort(columns, sortColumn.get()) ? sortColumn.get() : -1;
-    Signal<std::vector<RenderedTableRow>> const renderedRows = useState<std::vector<RenderedTableRow>>(
-        buildRenderedRows(items, rows, columns, activeColumn, sortAscending.get(), showDividers, resolved)
-    );
-    useEffect([renderedRows,
-               items = items,
-               rows = rows,
-               columns = columns,
-               showDividers = showDividers,
-               resolved,
-               sortColumn,
-               sortAscending,
-               initialRun = true]() mutable {
-        int const column = activeSort(columns, sortColumn.get()) ? sortColumn.get() : -1;
-        bool const asc = sortAscending.get();
-        if (initialRun) {
-            initialRun = false;
-            return;
-        }
-        renderedRows = buildRenderedRows(items, rows, columns, column, asc, showDividers, resolved);
-    });
+    bool const hasSortableColumn =
+        !items.empty() && std::any_of(columns.begin(), columns.end(), isSortable);
+    std::optional<Signal<int>> sortColumnOpt;
+    std::optional<Signal<bool>> sortAscendingOpt;
+    Element bodyContent = Rectangle {};
+    if (hasSortableColumn) {
+        Signal<int> const sortColumn = useState<int>(-1);
+        Signal<bool> const sortAscending = useState<bool>(true);
+        sortColumnOpt = sortColumn;
+        sortAscendingOpt = sortAscending;
+        int const activeColumn = activeSort(columns, sortColumn.get()) ? sortColumn.get() : -1;
+        Signal<std::vector<RenderedTableRow>> const renderedRows =
+            useState<std::vector<RenderedTableRow>>(
+                buildRenderedRows(items, rows, columns, activeColumn, sortAscending.get(),
+                                  showDividers, resolved)
+            );
+        useEffect([renderedRows,
+                   items = items,
+                   rows = rows,
+                   columns = columns,
+                   showDividers = showDividers,
+                   resolved,
+                   sortColumn,
+                   sortAscending,
+                   initialRun = true]() mutable {
+            int const column = activeSort(columns, sortColumn.get()) ? sortColumn.get() : -1;
+            bool const asc = sortAscending.get();
+            if (initialRun) {
+                initialRun = false;
+                return;
+            }
+            renderedRows = buildRenderedRows(items, rows, columns, column, asc, showDividers, resolved);
+        });
 
-    Element bodyContent = Element {For<RenderedTableRow>(
-        renderedRows,
-        [](RenderedTableRow const &row) {
-            return row.key;
-        },
-        [](RenderedTableRow const &row) {
-            return row.row;
-        },
-        0.f,
-        Alignment::Stretch
-    )};
+        bodyContent = Element {For<RenderedTableRow>(
+            renderedRows,
+            [](RenderedTableRow const &row) {
+                return row.key;
+            },
+            [](RenderedTableRow const &row) {
+                return row.row;
+            },
+            0.f,
+            Alignment::Stretch
+        )};
+    } else {
+        std::size_t const totalRows = items.size() + rows.size();
+        std::vector<Element> staticRows;
+        staticRows.reserve(showDividers && totalRows > 0 ? totalRows * 2u - 1u : totalRows);
+        std::size_t emitted = 0;
+        auto pushDivider = [&] {
+            if (showDividers && emitted > 0) {
+                staticRows.push_back(divider(resolved.dividerColor, resolved.dividerInsetH));
+            }
+        };
+        for (TableView::Item const &item : items) {
+            pushDivider();
+            staticRows.push_back(item.row);
+            ++emitted;
+        }
+        for (Element const &row : rows) {
+            pushDivider();
+            staticRows.push_back(row);
+            ++emitted;
+        }
+        bodyContent = VStack {
+            .spacing = 0.f,
+            .alignment = Alignment::Stretch,
+            .children = std::move(staticRows),
+        };
+    }
 
     Element bodyElement = scrollBody
                               ? Element {ScrollView {
@@ -457,8 +494,9 @@ Element TableView::body() const {
     childrenList.reserve(header ? 3u : 1u);
     if (header) {
         Element headerRow = *header;
-        if (!items.empty()) {
-            headerRow = decorateHeader(std::move(headerRow), columns, theme(), sortColumn, sortAscending);
+        if (hasSortableColumn) {
+            headerRow = decorateHeader(std::move(headerRow), columns, theme(), *sortColumnOpt,
+                                       *sortAscendingOpt);
         }
         childrenList.push_back(std::move(headerRow));
         if (showDividers && (!items.empty() || !rows.empty())) {

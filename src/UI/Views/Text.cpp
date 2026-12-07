@@ -230,7 +230,18 @@ std::unique_ptr<scenegraph::SceneNode> Text::mount(MountContext& ctx) const {
     Color lastColor;
     Font lastFont;
     Rect lastBox;
+    LayoutConstraints lastConstraints{};
+    LayoutConstraints effectiveConstraints{};
+    bool initialWidthTight = false;
+    bool initialHeightTight = false;
   };
+  LayoutConstraints const initialConstraints = ctx.constraints();
+  bool const initialWidthTight =
+      std::isfinite(initialConstraints.maxWidth) &&
+      sameLayoutScalar(initialConstraints.minWidth, initialConstraints.maxWidth);
+  bool const initialHeightTight =
+      std::isfinite(initialConstraints.maxHeight) &&
+      sameLayoutScalar(initialConstraints.minHeight, initialConstraints.maxHeight);
   auto state = std::make_shared<ReactiveTextState>(ReactiveTextState{
       .node = rawNode,
       .textSystem = textSystemForRelayout,
@@ -245,9 +256,27 @@ std::unique_ptr<scenegraph::SceneNode> Text::mount(MountContext& ctx) const {
       .lastColor = resolvedColor,
       .lastFont = resolvedFont,
       .lastBox = initialLayout.box,
+      .lastConstraints = initialConstraints,
+      .effectiveConstraints = initialConstraints,
+      .initialWidthTight = initialWidthTight,
+      .initialHeightTight = initialHeightTight,
   });
 
   rawNode->setRelayout([state](LayoutConstraints const& constraints) {
+    bool const widthTight =
+        std::isfinite(constraints.maxWidth) &&
+        sameLayoutScalar(constraints.minWidth, constraints.maxWidth);
+    bool const heightTight =
+        std::isfinite(constraints.maxHeight) &&
+        sameLayoutScalar(constraints.minHeight, constraints.maxHeight);
+    if (!widthTight || state->initialWidthTight) {
+      state->effectiveConstraints.minWidth = constraints.minWidth;
+      state->effectiveConstraints.maxWidth = constraints.maxWidth;
+    }
+    if (!heightTight || state->initialHeightTight) {
+      state->effectiveConstraints.minHeight = constraints.minHeight;
+      state->effectiveConstraints.maxHeight = constraints.maxHeight;
+    }
     Theme const& currentTheme =
         state->themeSignal ? state->themeSignal->peek() : state->env.peekRef<ThemeKey>();
     Font const currentFont = resolveFont(state->baseFont, currentTheme.bodyFont, currentTheme);
@@ -258,6 +287,7 @@ std::unique_ptr<scenegraph::SceneNode> Text::mount(MountContext& ctx) const {
         *state->textSystem, currentText, currentFont, currentColor,
         state->options, state->wrapping, constraints);
     Rect const nextBox{0.f, 0.f, finiteOrZero(nextSize.width), finiteOrZero(nextSize.height)};
+    state->lastConstraints = constraints;
     state->node->setSize(Size{nextBox.width, nextBox.height});
     if (sameTextLayoutInputs(currentText, currentColor, currentFont, nextBox,
                              state->lastText, state->lastColor, state->lastFont,
@@ -272,12 +302,11 @@ std::unique_ptr<scenegraph::SceneNode> Text::mount(MountContext& ctx) const {
     state->lastBox = nextBox;
   });
 
-  LayoutConstraints const initialConstraints = ctx.constraints();
   Reactive::SmallFn<void()> requestRedraw = ctx.redrawCallback();
-  Reactive::withOwner(ctx.owner(), [state = std::move(state), initialConstraints,
+  Reactive::withOwner(ctx.owner(), [state = std::move(state),
                                     requestRedraw = std::move(requestRedraw),
                                     themeDependent]() mutable {
-    Reactive::Effect([state = std::move(state), initialConstraints,
+    Reactive::Effect([state = std::move(state),
                       requestRedraw = std::move(requestRedraw),
                       themeDependent, initialRun = true]() mutable {
       Theme const& currentTheme =
@@ -294,15 +323,17 @@ std::unique_ptr<scenegraph::SceneNode> Text::mount(MountContext& ctx) const {
           currentFont == state->lastFont) {
         return;
       }
+      LayoutConstraints const activeConstraints = state->effectiveConstraints;
       if (currentText == state->lastText && currentColor == state->lastColor &&
           currentFont == state->lastFont &&
-          sameLayoutConstraints(initialConstraints, state->node->layoutConstraints())) {
+          sameLayoutConstraints(activeConstraints, state->lastConstraints)) {
         return;
       }
       TextLayoutResult currentLayout =
           computeTextLayout(*state->textSystem, currentText, currentFont, currentColor,
-                            state->options, state->wrapping, initialConstraints,
+                            state->options, state->wrapping, activeConstraints,
                             state->node->size());
+      state->lastConstraints = activeConstraints;
       if (sameTextLayoutInputs(currentText, currentColor, currentFont, currentLayout.box,
                                state->lastText, state->lastColor, state->lastFont,
                                state->lastBox, state->options)) {

@@ -499,7 +499,6 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
       modifiers.stroke.isReactive() || modifiers.stroke.value().type != StrokeStyle::Type::None ||
       modifiers.shadow.isReactive() || !modifiers.shadow.value().isNone() ||
       shadowHasSemanticColor(modifiers.shadow.value()) ||
-      modifiers.cornerRadius.isReactive() || modifiers.cornerRadius.value() != CornerRadius{} ||
       modifiers.opacity.isReactive() || modifiers.opacity.value() != 1.f ||
       modifiers.flattenOpacity.has_value() || modifiers.clip;
   Rect const wrapperBounds{0.f, 0.f, positive(outerSize.width), positive(outerSize.height)};
@@ -669,7 +668,6 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
   wrapper->appendChild(std::move(content));
 
   LayoutConstraints const bindingConstraints = activeCtx.constraints();
-  LayoutHints const bindingHints = activeCtx.hints();
   Vec2 const transformOrigin = modifiers.transformOrigin;
   bool const hasTransformOrigin = transformOrigin.x != 0.f || transformOrigin.y != 0.f;
   bool const reactiveTransform = modifiers.transform.isReactive();
@@ -694,46 +692,6 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
         }
       });
     });
-  }
-  if (modifiers.hasSizeWidth && modifiers.sizeWidth.isReactive()) {
-    installBinding<float>(activeCtx, modifiers.sizeWidth,
-                          [rawWrapper, bindingConstraints, bindingHints, reactiveTransform,
-                           hasTransformOrigin, transformOrigin,
-                           transform = modifiers.transform](float width) mutable {
-                            float const resolvedWidth =
-                                detail::resolvedModifierWidth(bindingConstraints, bindingHints, width);
-                            Size size = rawWrapper->size();
-                            Size const oldSize = size;
-                            size.width = resolvedWidth;
-                            rawWrapper->setSize(size);
-                            if (reactiveTransform || hasTransformOrigin) {
-                              rawWrapper->setTransform(applyTransformOrigin(
-                                  transform.evaluate(), transformOrigin, rawWrapper->size()));
-                            }
-                            if (rawWrapper->size() != oldSize) {
-                              relayoutStoredAncestors(*rawWrapper);
-                            }
-                          });
-  }
-  if (modifiers.hasSizeHeight && modifiers.sizeHeight.isReactive()) {
-    installBinding<float>(activeCtx, modifiers.sizeHeight,
-                          [rawWrapper, bindingConstraints, bindingHints, reactiveTransform,
-                           hasTransformOrigin, transformOrigin,
-                           transform = modifiers.transform](float height) mutable {
-                            float const resolvedHeight =
-                                detail::resolvedModifierHeight(bindingConstraints, bindingHints, height);
-                            Size size = rawWrapper->size();
-                            Size const oldSize = size;
-                            size.height = resolvedHeight;
-                            rawWrapper->setSize(size);
-                            if (reactiveTransform || hasTransformOrigin) {
-                              rawWrapper->setTransform(applyTransformOrigin(
-                                  transform.evaluate(), transformOrigin, rawWrapper->size()));
-                            }
-                            if (rawWrapper->size() != oldSize) {
-                              relayoutStoredAncestors(*rawWrapper);
-                            }
-                          });
   }
   if (!modifiers.positionX.isReactive() && !modifiers.positionY.isReactive()) {
     float const px = modifiers.positionX.value();
@@ -851,11 +809,14 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
 
   LayoutHints const relayoutHints = activeCtx.hints();
   rawWrapper->setLayoutConstraints(activeCtx.constraints());
+  bool const hasReactiveSizeOrPadding =
+      modifiers.padding.isReactive() ||
+      (modifiers.hasSizeWidth && modifiers.sizeWidth.isReactive()) ||
+      (modifiers.hasSizeHeight && modifiers.sizeHeight.isReactive());
   bool const hasStaticPivotedTransform =
       !reactiveTransform && hasTransformOrigin && !isIdentityMatrix(modifiers.transform.value());
   bool const hasReactiveLayoutModifier =
-      modifiers.padding.isReactive() || modifiers.sizeWidth.isReactive() ||
-      modifiers.sizeHeight.isReactive() || reactiveTransform || hasStaticPivotedTransform;
+      hasReactiveSizeOrPadding || reactiveTransform || hasStaticPivotedTransform;
   if (!hasReactiveLayoutModifier) {
     bool const hasW = modifiers.hasSizeWidth;
     bool const hasH = modifiers.hasSizeHeight;
@@ -865,14 +826,20 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
                             padding, width, height, hasW, hasH, nullptr, Vec2{});
     });
   } else {
+    auto isTightAxis = [](float minV, float maxV) noexcept {
+      return std::isfinite(maxV) && std::fabs(minV - maxV) <= 0.01f;
+    };
     struct ReactiveLayoutState {
       Reactive::Bindable<EdgeInsets> padding;
       Reactive::Bindable<float> sizeWidth;
       Reactive::Bindable<float> sizeHeight;
       Reactive::Bindable<Mat3> transform;
       Vec2 transformOrigin{};
+      LayoutConstraints effectiveConstraints{};
       bool hasSizeWidth = false;
       bool hasSizeHeight = false;
+      bool initialWidthTight = false;
+      bool initialHeightTight = false;
     };
     auto state = std::make_shared<ReactiveLayoutState>(ReactiveLayoutState{
         .padding = modifiers.padding,
@@ -880,16 +847,71 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
         .sizeHeight = modifiers.sizeHeight,
         .transform = modifiers.transform,
         .transformOrigin = transformOrigin,
+        .effectiveConstraints = bindingConstraints,
         .hasSizeWidth = modifiers.hasSizeWidth,
         .hasSizeHeight = modifiers.hasSizeHeight,
+        .initialWidthTight = isTightAxis(bindingConstraints.minWidth, bindingConstraints.maxWidth),
+        .initialHeightTight = isTightAxis(bindingConstraints.minHeight, bindingConstraints.maxHeight),
     });
+    if (hasReactiveSizeOrPadding) {
+      Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
+      bool const needsTransformUpdate = reactiveTransform || hasStaticPivotedTransform;
+      Reactive::withOwner(
+          activeCtx.owner(),
+          [rawWrapper, rawContent, relayoutHints, applyModifierRelayout,
+           state, needsTransformUpdate, requestRedraw = std::move(requestRedraw)]() mutable {
+            Reactive::Effect([rawWrapper, rawContent, relayoutHints,
+                              applyModifierRelayout, state = std::move(state),
+                              needsTransformUpdate, requestRedraw = std::move(requestRedraw),
+                              initialRun = true]() mutable {
+              EdgeInsets const nextPadding = state->padding.evaluate();
+              float const nextWidth = state->hasSizeWidth ? state->sizeWidth.evaluate() : 0.f;
+              float const nextHeight = state->hasSizeHeight ? state->sizeHeight.evaluate() : 0.f;
+              bool const firstRun = initialRun;
+              initialRun = false;
+              if (firstRun) {
+                return;
+              }
+              Reactive::untrack([&] {
+                LayoutConstraints const constraints = state->effectiveConstraints;
+                Size const oldSize = rawWrapper->size();
+                Mat3 currentTransform{};
+                Mat3 const* transformPtr = nullptr;
+                if (needsTransformUpdate) {
+                  currentTransform = state->transform.evaluate();
+                  transformPtr = &currentTransform;
+                }
+                applyModifierRelayout(rawWrapper, rawContent, constraints, relayoutHints,
+                                      nextPadding, nextWidth, nextHeight, state->hasSizeWidth,
+                                      state->hasSizeHeight, transformPtr, state->transformOrigin);
+                if (rawWrapper->size() != oldSize) {
+                  relayoutStoredAncestors(*rawWrapper);
+                }
+              });
+              if (requestRedraw) {
+                requestRedraw();
+              }
+            });
+          });
+    }
     rawWrapper->setRelayout([rawWrapper, rawContent, relayoutHints, applyModifierRelayout,
+                             isTightAxis,
                              state = std::move(state)](LayoutConstraints const& constraints) mutable {
-      Mat3 const nextTransform = state->transform.evaluate();
-      applyModifierRelayout(rawWrapper, rawContent, constraints, relayoutHints,
-                            state->padding.evaluate(), state->sizeWidth.evaluate(),
-                            state->sizeHeight.evaluate(), state->hasSizeWidth,
-                            state->hasSizeHeight, &nextTransform, state->transformOrigin);
+      if (!isTightAxis(constraints.minWidth, constraints.maxWidth) || state->initialWidthTight) {
+        state->effectiveConstraints.minWidth = constraints.minWidth;
+        state->effectiveConstraints.maxWidth = constraints.maxWidth;
+      }
+      if (!isTightAxis(constraints.minHeight, constraints.maxHeight) || state->initialHeightTight) {
+        state->effectiveConstraints.minHeight = constraints.minHeight;
+        state->effectiveConstraints.maxHeight = constraints.maxHeight;
+      }
+      Reactive::untrack([&] {
+        Mat3 const nextTransform = state->transform.evaluate();
+        applyModifierRelayout(rawWrapper, rawContent, constraints, relayoutHints,
+                              state->padding.evaluate(), state->sizeWidth.evaluate(),
+                              state->sizeHeight.evaluate(), state->hasSizeWidth,
+                              state->hasSizeHeight, &nextTransform, state->transformOrigin);
+      });
     });
   }
 

@@ -83,6 +83,13 @@ public:
   template<typename T>
   [[nodiscard]] T const& as() const;
 
+  template<typename C>
+  Element withComponent(C component) && {
+    Element updated(std::move(component));
+    updated.options_ = std::move(options_);
+    return updated;
+  }
+
   float flexGrow() const;
   float flexShrink() const;
   std::optional<float> flexBasis() const;

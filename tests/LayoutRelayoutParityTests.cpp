@@ -671,3 +671,180 @@ TEST_CASE("reactive text reflow stays scoped to the containing stack") {
 
   CHECK(unrelatedRelayouts == 0);
 }
+
+TEST_CASE("reactive padding modifier updates wrapper size, child origin, and sibling layout") {
+  lambdaui::Reactive::Signal<float> pad{4.f};
+  struct Root {
+    lambdaui::Reactive::Signal<float> pad;
+
+    lambdaui::Element body() const {
+      return lambdaui::HStack{
+          .spacing = 0.f,
+          .alignment = lambdaui::Alignment::Start,
+          .children = lambdaui::children(
+              lambdaui::ZStack{
+                  .children = lambdaui::children(lambdaui::Rectangle{}.size(20.f, 20.f)),
+              }
+                  .padding([pad = pad] { return pad.get(); }),
+              lambdaui::Rectangle{}.size(10.f, 10.f)),
+      };
+    }
+  };
+
+  MeasuringTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(std::in_place, Root{pad}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{240.f, 180.f},
+  };
+
+  root.mount(sceneGraph);
+  REQUIRE(sceneGraph.root().children().size() == 2);
+  auto* paddedWrapper = sceneGraph.root().children()[0].get();
+  REQUIRE(paddedWrapper->children().size() == 1);
+  CHECK(paddedWrapper->size().width == doctest::Approx(28.f));
+  CHECK(paddedWrapper->children()[0]->position().x == doctest::Approx(4.f));
+  CHECK(sceneGraph.root().children()[1]->position().x == doctest::Approx(28.f));
+
+  pad.set(12.f);
+
+  CHECK(paddedWrapper->size().width == doctest::Approx(44.f));
+  CHECK(paddedWrapper->children()[0]->position().x == doctest::Approx(12.f));
+  CHECK(sceneGraph.root().children()[1]->position().x == doctest::Approx(44.f));
+}
+
+TEST_CASE("reactive width modifier relayouts inner child without subscribing to transform") {
+  lambdaui::Reactive::Signal<float> boxWidth{60.f};
+  lambdaui::Reactive::Signal<float> tx{0.f};
+  int childRelayouts = 0;
+  struct Root {
+    lambdaui::Reactive::Signal<float> boxWidth;
+    lambdaui::Reactive::Signal<float> tx;
+    int* childRelayouts = nullptr;
+
+    lambdaui::Element body() const {
+      return lambdaui::Element{RelayoutProbeFrame{
+          .child = lambdaui::Element{lambdaui::Rectangle{}}.size(10.f, 10.f),
+          .relayouts = childRelayouts,
+      }}
+          .width([boxWidth = boxWidth] { return boxWidth.get(); })
+          .translate([tx = tx] { return lambdaui::Vec2{tx.get(), 0.f}; });
+    }
+  };
+
+  MeasuringTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(
+          std::in_place, Root{boxWidth, tx, &childRelayouts}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{240.f, 180.f},
+  };
+
+  root.mount(sceneGraph);
+  REQUIRE(sceneGraph.root().children().size() == 1);
+  childRelayouts = 0;
+
+  tx.set(15.f);
+  CHECK(childRelayouts == 0);
+
+  boxWidth.set(120.f);
+  CHECK(childRelayouts >= 1);
+  CHECK(sceneGraph.root().size().width == doctest::Approx(120.f));
+  CHECK(sceneGraph.root().children()[0]->layoutConstraints().maxWidth == doctest::Approx(120.f));
+}
+
+TEST_CASE("reactive Text respects updated constraints after resize") {
+  class WrappingTextSystem final : public lambdaui::TextSystem {
+  public:
+    std::shared_ptr<lambdaui::TextLayout const>
+    layout(lambdaui::AttributedString const&, float, lambdaui::TextLayoutOptions const&) override {
+      return std::make_shared<lambdaui::TextLayout>();
+    }
+    std::shared_ptr<lambdaui::TextLayout const>
+    layout(std::string_view, lambdaui::Font const&, lambdaui::Color const&, float,
+           lambdaui::TextLayoutOptions const&) override {
+      return std::make_shared<lambdaui::TextLayout>();
+    }
+    lambdaui::Size measure(lambdaui::AttributedString const&, float,
+                           lambdaui::TextLayoutOptions const&) override {
+      return {80.f, 16.f};
+    }
+    lambdaui::Size measure(std::string_view text, lambdaui::Font const&, lambdaui::Color const&,
+                           float maxWidth, lambdaui::TextLayoutOptions const&) override {
+      float const rawW = std::max(8.f, static_cast<float>(text.size()) * 8.f);
+      if (maxWidth > 0.f && rawW > maxWidth) {
+        int const lines = static_cast<int>(std::ceil(rawW / maxWidth));
+        return {maxWidth, static_cast<float>(lines) * 16.f};
+      }
+      return {rawW, 16.f};
+    }
+    std::uint32_t resolveFontId(std::string_view, float, bool) override { return 0; }
+    std::vector<std::uint8_t> rasterizeGlyph(std::uint32_t, std::uint32_t, float,
+                                             std::uint32_t& w, std::uint32_t& h,
+                                             lambdaui::Point& b) override {
+      w = 0;
+      h = 0;
+      b = {};
+      return {};
+    }
+  };
+
+  lambdaui::Reactive::Signal<std::string> label{"short"};
+  struct Root {
+    lambdaui::Reactive::Signal<std::string> label;
+
+    lambdaui::Element body() const {
+      return lambdaui::VStack{
+          .spacing = 0.f,
+          .alignment = lambdaui::Alignment::Stretch,
+          .children = lambdaui::children(
+              lambdaui::Text{
+                  .text = [label = label] { return label.get(); },
+                  .wrapping = lambdaui::TextWrapping::Wrap,
+              }),
+      };
+    }
+  };
+
+  WrappingTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(std::in_place, Root{label}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{240.f, 180.f},
+  };
+
+  root.mount(sceneGraph);
+  REQUIRE(sceneGraph.root().children().size() == 1);
+  sceneGraph.root().relayout(fixedConstraints({80.f, 180.f}));
+  float const narrowHeight = sceneGraph.root().children()[0]->size().height;
+  CHECK(narrowHeight == doctest::Approx(16.f));
+
+  // 20 characters at 8px/char = 160px -> wraps into 2 lines (32px) at width 80px,
+  // whereas stale mount-time width 240px would produce 1 line (16px).
+  label.set("12345678901234567890");
+  CHECK(sceneGraph.root().children()[0]->size().width <= 80.1f);
+  CHECK(sceneGraph.root().children()[0]->size().height == doctest::Approx(32.f));
+}
+
+TEST_CASE("Element::withComponent preserves existing modifiers and key") {
+  lambdaui::Element original = lambdaui::Element{lambdaui::Text{.text = "hello"}}
+                                   .padding(6.f)
+                                   .key("row-1");
+  lambdaui::Text updatedText = original.as<lambdaui::Text>();
+  updatedText.horizontalAlignment = lambdaui::HorizontalAlignment::Trailing;
+  lambdaui::Element replaced = std::move(original).withComponent(std::move(updatedText));
+
+  REQUIRE(replaced.is<lambdaui::Text>());
+  CHECK(replaced.as<lambdaui::Text>().horizontalAlignment ==
+        lambdaui::HorizontalAlignment::Trailing);
+  REQUIRE(replaced.explicitKey().has_value());
+  CHECK(*replaced.explicitKey() == "row-1");
+  REQUIRE(replaced.modifiers() != nullptr);
+  CHECK(replaced.modifiers()->padding.evaluate().left == doctest::Approx(6.f));
+}

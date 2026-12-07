@@ -465,7 +465,8 @@ inline Reactive::Signal<bool> usePress() {
   return detail::useInteractionSignal(detail::InteractionSignalKind::Press);
 }
 
-inline void useAutoFocus(Reactive::Signal<int> generation) {
+inline void useAutoFocus(Reactive::Signal<int> generation,
+                         std::source_location location = std::source_location::current()) {
   Runtime* runtime = Runtime::current();
   Reactive::detail::ScopeState* scope = Reactive::detail::currentOwner();
   if (!runtime || !scope) {
@@ -473,7 +474,7 @@ inline void useAutoFocus(Reactive::Signal<int> generation) {
   }
 
   ComponentKey const fallbackKey = detail::interactionScopeKeyForOwner(scope);
-  Reactive::Signal<int> lastFocusedGeneration = useState(-1);
+  Reactive::Signal<int> lastFocusedGeneration = useState(-1, location);
   useEffect([runtime, scope, fallbackKey, generation, lastFocusedGeneration] {
     int const currentGeneration = generation.get();
     if (lastFocusedGeneration.peek() == currentGeneration) {

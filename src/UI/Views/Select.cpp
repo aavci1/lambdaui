@@ -13,6 +13,7 @@
 #include <Lambda/UI/Views/Popover.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
 #include <Lambda/UI/Views/ScrollView.hpp>
+#include <Lambda/UI/Views/Show.hpp>
 #include <Lambda/UI/Views/Text.hpp>
 #include <Lambda/UI/Views/VStack.hpp>
 
@@ -203,21 +204,7 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
                    isSelected() ? accentColor :
                                   theme.labelColor;
         };
-        auto detailTarget = [disabled, isSelected, accentColor = style.accentColor, theme = theme] {
-            return disabled ? theme.disabledTextColor :
-                   isSelected() ? accentColor.lighten(0.08f) :
-                                  theme.secondaryLabelColor;
-        };
-        auto iconTarget = [disabled, isSelected, accentColor = style.accentColor, theme = theme] {
-            Color color = disabled ? theme.disabledTextColor : accentColor;
-            if (!isSelected()) {
-                color.a = 0.f;
-            }
-            return color;
-        };
         auto labelAnim = useAnimated(labelTarget, motion);
-        auto detailAnim = useAnimated(detailTarget, motion);
-        auto iconAnim = useAnimated(iconTarget, motion);
 
         bool const hasDetail = !option.detail.empty();
         Element textBlock = Text {
@@ -230,17 +217,15 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
             .verticalAlignment = VerticalAlignment::Center,
         };
         if (hasDetail) {
+            auto detailTarget = [disabled, isSelected, accentColor = style.accentColor, theme = theme] {
+                return disabled ? theme.disabledTextColor :
+                       isSelected() ? accentColor.lighten(0.08f) :
+                                      theme.secondaryLabelColor;
+            };
+            auto detailAnim = useAnimated(detailTarget, motion);
             std::vector<Element> textChildren;
             textChildren.reserve(2);
-            textChildren.emplace_back(Text {
-                .text = option.label,
-                .font = style.labelFont,
-                .color = [labelAnim] {
-                    return labelAnim();
-                },
-                .horizontalAlignment = HorizontalAlignment::Leading,
-                .verticalAlignment = VerticalAlignment::Center,
-            });
+            textChildren.emplace_back(std::move(textBlock));
             textChildren.emplace_back(Text {
                 .text = option.detail,
                 .font = style.detailFont,
@@ -262,6 +247,14 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
         rowChildren.reserve(showCheckmark ? 2 : 1);
         rowChildren.emplace_back(std::move(textBlock).flex(1.f, 1.f, 0.f));
         if (showCheckmark) {
+            auto iconTarget = [disabled, isSelected, accentColor = style.accentColor, theme = theme] {
+                Color color = disabled ? theme.disabledTextColor : accentColor;
+                if (!isSelected()) {
+                    color.a = 0.f;
+                }
+                return color;
+            };
+            auto iconAnim = useAnimated(iconTarget, motion);
             rowChildren.emplace_back(Icon {
                 .name = IconName::Check,
                 .size = 18.f,
@@ -321,7 +314,7 @@ struct SelectMenuRow : ViewModifiers<SelectMenuRow> {
 struct SelectMenuContent {
     Signal<int> selectedIndex {};
     Signal<int> activeIndex {};
-    std::vector<SelectOption> options;
+    std::shared_ptr<std::vector<SelectOption>> options;
     std::string emptyText;
     bool showCheckmark = true;
     std::optional<float> menuWidth;
@@ -330,7 +323,7 @@ struct SelectMenuContent {
     Reactive::SmallFn<void(int)> onSelect;
 
     Element body() const {
-        if (options.empty()) {
+        if (!options || options->empty()) {
             return Text {
                 .text = emptyText,
                 .font = style.detailFont,
@@ -341,12 +334,13 @@ struct SelectMenuContent {
                 .padding(theme.space3);
         }
 
+        std::vector<SelectOption> const& opts = *options;
         std::vector<Element> rows;
-        rows.reserve(options.size());
-        for (std::size_t i = 0; i < options.size(); ++i) {
+        rows.reserve(opts.size());
+        for (std::size_t i = 0; i < opts.size(); ++i) {
             int const index = static_cast<int>(i);
             rows.emplace_back(SelectMenuRow {
-                .option = options[i],
+                .option = opts[i],
                 .selectedIndex = selectedIndex,
                 .activeIndex = activeIndex,
                 .index = index,
@@ -402,11 +396,12 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
         auto activeIndex = useState<int>(-1);
         auto menuOpen = useState<bool>(isPresented.peek());
 
-        int const currentIndex = *selectedIndex;
-        SelectOption const *currentOption =
-            isValidIndex(currentIndex, options.size()) ? &options[static_cast<std::size_t>(currentIndex)] : nullptr;
-
         bool const isDisabled = disabled;
+        auto sharedOptions = std::make_shared<std::vector<SelectOption>>(options);
+        bool const anyOptionHasDetail =
+            showDetailInTrigger &&
+            std::any_of(sharedOptions->begin(), sharedOptions->end(),
+                        [](SelectOption const& opt) { return !opt.detail.empty(); });
         Reactive::Signal<bool> hovered = useHover();
         Reactive::Signal<bool> pressed = usePress();
         Reactive::Signal<bool> focused = useFocus();
@@ -432,22 +427,18 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                                                            idleFill;
         };
 
-        bool const hasCurrentOption = currentOption != nullptr;
         auto labelTarget = [triggerMode = triggerMode, isDisabled, pressed,
                             hovered, menuOpen, accent = style.accentColor,
-                            hasCurrentOption, theme] {
+                            selectedIndex = selectedIndex, sharedOptions, theme] {
             if (triggerMode == SelectTriggerMode::Link) {
                 return isDisabled ? theme().disabledTextColor :
                        pressed() ? accent.darken(0.12f) :
                        (hovered() || menuOpen.get()) ? accent.lighten(0.12f) :
                                                        accent;
             }
+            bool const hasCurrent = isValidIndex(selectedIndex.get(), sharedOptions->size());
             return isDisabled ? theme().disabledTextColor :
-                   hasCurrentOption ? theme().labelColor : theme().placeholderTextColor;
-        };
-        auto detailTarget = [triggerMode = triggerMode, isDisabled, labelTarget, theme] {
-            return triggerMode == SelectTriggerMode::Link ? labelTarget() :
-                   isDisabled ? theme().disabledTextColor : theme().secondaryLabelColor;
+                   hasCurrent ? theme().labelColor : theme().placeholderTextColor;
         };
         auto chevronTarget = [triggerMode = triggerMode, isDisabled, menuOpen,
                               labelTarget, accent = style.accentColor,
@@ -458,12 +449,10 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
         };
         auto fillAnim = useAnimated(fillTarget, motion);
         auto labelAnim = useAnimated(labelTarget, motion);
-        auto detailAnim = useAnimated(detailTarget, motion);
         auto chevronAnim = useAnimated(chevronTarget, motion);
 
         float const triggerWidth = bounds.width > 0.f ? bounds.width : style.minMenuWidth;
         EdgeInsets const anchorOutsets = EdgeInsets {};
-        auto sharedOptions = std::make_shared<std::vector<SelectOption>>(options);
         auto cachedMenuWidth = std::make_shared<std::optional<float>>(
             matchTriggerWidth ? std::optional<float> {triggerWidth} : std::nullopt);
         std::optional<float> const anchorMaxHeight =
@@ -546,7 +535,7 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                 .content = Element {SelectMenuContent {
                     .selectedIndex = selectedIndex,
                     .activeIndex = activeIndex,
-                    .options = opts,
+                    .options = sharedOptions,
                     .emptyText = emptyText,
                     .showCheckmark = showCheckmark,
                     .menuWidth = menuWidth,
@@ -669,31 +658,33 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
             toggleMenu(false);
         };
 
-        bool const hasDetail = showDetailInTrigger && currentOption && !currentOption->detail.empty();
-        Element triggerLabel = Text {
-            .text = [selectedIndex = selectedIndex, sharedOptions, placeholder = placeholder] {
-                auto const& opts = *sharedOptions;
-                int const index = selectedIndex.get();
-                return isValidIndex(index, opts.size())
-                           ? opts[static_cast<std::size_t>(index)].label
-                           : placeholder;
-            },
-            .font = style.labelFont,
-            .color = [labelAnim] {
-                return labelAnim();
-            },
-            .horizontalAlignment = HorizontalAlignment::Leading,
-            .verticalAlignment = VerticalAlignment::Center,
-            .wrapping = TextWrapping::NoWrap,
-        };
-
         Element triggerTextBlock = ZStack {
             .horizontalAlignment = Alignment::Start,
             .verticalAlignment = Alignment::Center,
-            .children = children(std::move(triggerLabel)),
+            .children = children(Text {
+                .text = [selectedIndex = selectedIndex, sharedOptions, placeholder = placeholder] {
+                    auto const& opts = *sharedOptions;
+                    int const index = selectedIndex.get();
+                    return isValidIndex(index, opts.size())
+                               ? opts[static_cast<std::size_t>(index)].label
+                               : placeholder;
+                },
+                .font = style.labelFont,
+                .color = [labelAnim] {
+                    return labelAnim();
+                },
+                .horizontalAlignment = HorizontalAlignment::Leading,
+                .verticalAlignment = VerticalAlignment::Center,
+                .wrapping = TextWrapping::NoWrap,
+            }),
         }
                                        .height(singleLineTriggerContentHeight(style.labelFont, fieldChrome));
-        if (hasDetail) {
+        if (anyOptionHasDetail) {
+            auto detailTarget = [triggerMode = triggerMode, isDisabled, labelTarget, theme] {
+                return triggerMode == SelectTriggerMode::Link ? labelTarget() :
+                       isDisabled ? theme().disabledTextColor : theme().secondaryLabelColor;
+            };
+            auto detailAnim = useAnimated(detailTarget, motion);
             std::vector<Element> triggerTextChildren;
             triggerTextChildren.reserve(2);
             triggerTextChildren.emplace_back(Text {
@@ -712,23 +703,33 @@ struct SelectTrigger : ViewModifiers<SelectTrigger> {
                 .verticalAlignment = VerticalAlignment::Center,
                 .wrapping = TextWrapping::Wrap,
             });
-            triggerTextChildren.emplace_back(Text {
-                .text = [selectedIndex = selectedIndex, sharedOptions] {
+            triggerTextChildren.emplace_back(Show(
+                [selectedIndex = selectedIndex, sharedOptions] {
                     auto const& opts = *sharedOptions;
                     int const index = selectedIndex.get();
-                    return isValidIndex(index, opts.size())
-                               ? opts[static_cast<std::size_t>(index)].detail
-                               : std::string {};
+                    return isValidIndex(index, opts.size()) &&
+                           !opts[static_cast<std::size_t>(index)].detail.empty();
                 },
-                .font = style.detailFont,
-                .color = [detailAnim] {
-                    return detailAnim();
-                },
-                .horizontalAlignment = HorizontalAlignment::Leading,
-                .verticalAlignment = VerticalAlignment::Center,
-                .wrapping = TextWrapping::Wrap,
-                .maxLines = 2,
-            });
+                [selectedIndex = selectedIndex, sharedOptions, detailFont = style.detailFont,
+                 detailAnim] {
+                    return Element {Text {
+                        .text = [selectedIndex, sharedOptions] {
+                            auto const& opts = *sharedOptions;
+                            int const index = selectedIndex.get();
+                            return isValidIndex(index, opts.size())
+                                       ? opts[static_cast<std::size_t>(index)].detail
+                                       : std::string {};
+                        },
+                        .font = detailFont,
+                        .color = [detailAnim] {
+                            return detailAnim();
+                        },
+                        .horizontalAlignment = HorizontalAlignment::Leading,
+                        .verticalAlignment = VerticalAlignment::Center,
+                        .wrapping = TextWrapping::Wrap,
+                        .maxLines = 2,
+                    }};
+                }));
             triggerTextBlock = VStack {
                 .spacing = theme().space1 * 0.5f,
                 .alignment = Alignment::Start,

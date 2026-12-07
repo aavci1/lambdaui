@@ -73,15 +73,15 @@ std::unique_ptr<scenegraph::SceneNode> PopoverCalloutShape::mount(MountContext& 
   std::unique_ptr<scenegraph::SceneNode> contentNode = content.mount(contentCtx);
   scenegraph::SceneNode* rawContent = contentNode.get();
   if (contentNode) {
-    contentNode->relayout(fixedConstraints(layout.contentSize), false);
     contentNode->setPosition(layout.contentOrigin);
     group->appendChild(std::move(contentNode));
   }
 
   scenegraph::SceneNode* rawGroup = group.get();
   PopoverCalloutShape shape = *this;
+  shape.content = Rectangle{};
   rawGroup->setLayoutConstraints(ctx.constraints());
-  rawGroup->setRelayout([rawGroup, rawChrome, rawContent, shape](
+  rawGroup->setRelayout([rawGroup, rawChrome, rawContent, shape = std::move(shape)](
                             LayoutConstraints const& constraints) mutable {
     LayoutConstraints const inner =
         layout::innerConstraintsForPopoverContent(shape, constraints);
@@ -98,7 +98,9 @@ std::unique_ptr<scenegraph::SceneNode> PopoverCalloutShape::mount(MountContext& 
       rawChrome->setPath(nextLayout.chromePath);
     }
     if (rawContent) {
-      rawContent->relayout(fixedConstraints(nextLayout.contentSize), false);
+      if (rawContent->size() != nextLayout.contentSize) {
+        rawContent->relayout(fixedConstraints(nextLayout.contentSize), true);
+      }
       rawContent->setPosition(nextLayout.contentOrigin);
     }
   });

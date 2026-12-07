@@ -351,6 +351,7 @@ Size TextInput::measure(MeasureContext& ctx, LayoutConstraints const& constraint
 }
 
 std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const {
+  auto themeSignal = ctx.environmentBinding().signal<ThemeKey>();
   Theme const theme = ctx.environmentBinding().value<ThemeKey>();
   ResolvedTextInputStyle const resolved = resolveTextInputStyle(style, theme);
   auto resolvedStyle = std::make_shared<ResolvedTextInputStyle>(resolved);
@@ -521,7 +522,10 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
                           return !isDisabled;
                         });
     registerTextCommand("edit.copy",
-                        [valueState, selectionState] {
+                        [valueState, selectionState, isDisabled] {
+                          if (isDisabled) {
+                            return;
+                          }
                           std::string selected = selectedInputText(valueState.peek(), selectionState.peek());
                           if (!selected.empty() && Application::hasInstance()) {
                             Application::instance().clipboard().writeText(std::move(selected));
@@ -863,8 +867,10 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
 
   Reactive::withOwner(ctx.owner(), [rawWrapper, rawText, rawSelectionLayer, rawCaretLayer,
                                     valueState, selectionState, focusState, caretOpacity,
+                                    draggingSelection,
                                     input = *this,
-                                    theme, resolvedStyle, frameSize, layoutResult, textSystem = &ctx.textSystem(),
+                                    theme, themeSignal, resolvedStyle, frameSize, layoutResult,
+                                    textSystem = &ctx.textSystem(),
                                     lastLayoutText, lastLayoutBox,
                                     requestRedraw = ctx.redrawCallback()] {
     auto lastMeasuredText = std::make_shared<std::string>(valueState.peek());
@@ -872,13 +878,18 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
       caretOpacity.stop();
     });
     Reactive::Effect([rawWrapper, rawText, rawSelectionLayer, rawCaretLayer, valueState,
-                      selectionState, focusState, caretOpacity, input, theme, resolvedStyle, frameSize,
+                      selectionState, focusState, caretOpacity, draggingSelection,
+                      input, theme, themeSignal, resolvedStyle, frameSize,
                       layoutResult, textSystem, lastLayoutText, lastLayoutBox,
                       lastMeasuredText, requestRedraw] {
-      ResolvedTextInputStyle const nextStyle = resolveTextInputStyle(input.style, theme);
+      Theme const& currentTheme = themeSignal ? themeSignal->get() : theme;
+      ResolvedTextInputStyle const nextStyle = resolveTextInputStyle(input.style, currentTheme);
       bool const styleChanged = !(nextStyle == *resolvedStyle);
       if (styleChanged) {
         *resolvedStyle = nextStyle;
+        rawWrapper->setFill(FillStyle::solid(input.disabled ? resolvedStyle->chrome.disabledColor
+                                                            : resolvedStyle->chrome.backgroundColor));
+        rawWrapper->setCornerRadius(CornerRadius{resolvedStyle->chrome.cornerRadius});
       }
       std::string const& text = valueState.get();
       if (input.multiline && (styleChanged || text != *lastMeasuredText)) {
@@ -918,6 +929,9 @@ std::unique_ptr<scenegraph::SceneNode> TextInput::mount(MountContext& ctx) const
                               layoutResult, lastLayoutText, lastLayoutBox);
       }
       bool const focused = focusState.get();
+      if (!focused) {
+        *draggingSelection = false;
+      }
       if (focused && !input.disabled) {
         caretOpacity.set(1.f, Transition::instant());
         caretOpacity.play(0.f, AnimationOptions{

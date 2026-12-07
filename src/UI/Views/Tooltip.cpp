@@ -19,12 +19,12 @@ namespace {
 
 constexpr int kDefaultDelayMs = 600;
 
-void cancelTooltipTimer(Signal<std::uint64_t> timerId) {
-  std::uint64_t const id = timerId.peek();
-  if (id == 0) {
+void cancelTooltipTimer(std::shared_ptr<std::uint64_t> const& timerId) {
+  if (!timerId || *timerId == 0) {
     return;
   }
-  timerId.set(0);
+  std::uint64_t const id = *timerId;
+  *timerId = 0;
   if (Application::hasInstance()) {
     Application::instance().cancelTimer(id);
   }
@@ -58,11 +58,11 @@ Popover tooltipPopover(TooltipConfig const& config) {
 
 } // namespace
 
-void useTooltip(TooltipConfig const& config) {
+void useTooltip(TooltipConfig const& config, std::source_location location) {
   Reactive::Signal<bool> hovered = useHover();
   Reactive::Signal<bool> pressed = usePress();
-  Reactive::Signal<bool> ready = useState(false);
-  Reactive::Signal<std::uint64_t> timerId = useState<std::uint64_t>(0);
+  Reactive::Signal<bool> ready = useState(false, location);
+  auto timerId = std::make_shared<std::uint64_t>(0);
   auto [showPopover, hidePopover, isPresented] = usePopover();
   (void)isPresented;
 
@@ -70,10 +70,10 @@ void useTooltip(TooltipConfig const& config) {
   if (Application::hasInstance()) {
     *timerSubscription = Application::instance().eventQueue().on<TimerEvent>(
         [timerId, ready](TimerEvent const& event) {
-          if (event.timerId == 0 || event.timerId != timerId.peek()) {
+          if (event.timerId == 0 || event.timerId != *timerId) {
             return;
           }
-          timerId.set(0);
+          *timerId = 0;
           ready.set(true);
           Application::instance().cancelTimer(event.timerId);
           Application::instance().requestRedraw();
@@ -103,16 +103,16 @@ void useTooltip(TooltipConfig const& config) {
       return;
     }
 
-    if (timerId.peek() == 0 && Application::hasInstance()) {
+    if (*timerId == 0 && Application::hasInstance()) {
       int const delayMs = config.delayMs > 0 ? config.delayMs : kDefaultDelayMs;
       auto const interval = std::chrono::milliseconds{std::max(1, delayMs)};
-      timerId.set(Application::instance().scheduleRepeatingTimer(interval));
+      *timerId = Application::instance().scheduleRepeatingTimer(interval);
     }
   });
 }
 
-void useTooltip(std::string text) {
-  useTooltip(TooltipConfig {.text = std::move(text)});
+void useTooltip(std::string text, std::source_location location) {
+  useTooltip(TooltipConfig {.text = std::move(text)}, location);
 }
 
 } // namespace lambdaui
