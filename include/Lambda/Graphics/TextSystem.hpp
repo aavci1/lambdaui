@@ -49,14 +49,7 @@ class TextSystem {
 
     std::shared_ptr<TextLayout const> layout(std::string_view utf8, Font const &font, Color const &color,
                                              Rect const &box, TextLayoutOptions const &options = {}) {
-        AttributedString as;
-        as.utf8 = std::string(utf8);
-        as.runs.push_back({.start = 0,
-                           .end = static_cast<std::uint32_t>(utf8.size()),
-                           .font = font,
-                           .color = color,
-                           .backgroundColor = std::nullopt});
-        return layoutBoxedImpl(as, box, options);
+        return layoutBoxedPlainImpl(utf8, font, color, box, options);
     }
 
     // -----------------------------------------------------------------
@@ -108,6 +101,19 @@ class TextSystem {
   protected:
     virtual std::shared_ptr<TextLayout const> layoutBoxedImpl(AttributedString const &text, Rect const &box,
                                                               TextLayoutOptions const &options = {});
+
+    virtual std::shared_ptr<TextLayout const> layoutBoxedPlainImpl(std::string_view utf8, Font const &font,
+                                                                   Color const &color, Rect const &box,
+                                                                   TextLayoutOptions const &options = {}) {
+        AttributedString as;
+        as.utf8 = std::string(utf8);
+        as.runs.push_back({.start = 0,
+                           .end = static_cast<std::uint32_t>(utf8.size()),
+                           .font = font,
+                           .color = color,
+                           .backgroundColor = std::nullopt});
+        return layoutBoxedImpl(as, box, options);
+    }
 };
 
 } // namespace lambdaui

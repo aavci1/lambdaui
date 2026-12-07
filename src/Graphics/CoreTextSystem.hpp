@@ -31,6 +31,9 @@ public:
   std::shared_ptr<TextLayout const> layoutBoxedImpl(AttributedString const& text, Rect const& box,
                                                     TextLayoutOptions const& options) override;
 
+  std::shared_ptr<TextLayout const> layoutBoxedPlainImpl(std::string_view utf8, Font const& font, Color const& color,
+                                                         Rect const& box, TextLayoutOptions const& options) override;
+
   Size measure(AttributedString const& text, float maxWidth, TextLayoutOptions const& options) override;
 
   Size measure(std::string_view utf8, Font const& font, Color const& color, float maxWidth,

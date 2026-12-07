@@ -982,9 +982,13 @@ static std::size_t countStoredTextLayouts(FramesetterEntry const& e) {
   return n;
 }
 
+static std::uint32_t estimateEntryBytesRaw(std::size_t utf8Size, std::size_t runCount, std::size_t layoutPieces) {
+  return static_cast<std::uint32_t>(utf8Size + runCount * 64 + 256 + utf8Size * 32 +
+                                    layoutPieces * sizeof(TextLayout));
+}
+
 static std::uint32_t estimateEntryBytes(AttributedString const& text, std::size_t layoutPieces) {
-  return static_cast<std::uint32_t>(text.utf8.size() + text.runs.size() * 64 + 256 +
-                                    text.utf8.size() * 32 + layoutPieces * sizeof(TextLayout));
+  return estimateEntryBytesRaw(text.utf8.size(), text.runs.size(), layoutPieces);
 }
 
 constexpr std::size_t kMaxVariantsPerParagraph = 2;
@@ -1353,7 +1357,15 @@ struct CoreTextSystem::Impl {
     /// firstBaseline of the last produced layout (copy of layout->firstBaseline).
     float prevFirstBaseline = 0.f;
   };
+  struct LastBoxedMemo {
+    Rect box{};
+    TextLayoutOptions prevOptions{};
+    std::string prevUtf8;
+    std::vector<AttributedRun> prevRuns;
+    std::shared_ptr<TextLayout const> layout;
+  };
   LastLayoutMemo lastLayout_;
+  LastBoxedMemo lastBoxed_;
   TextCacheStats::LayerStats memoStats_{};
 
   ParagraphHash hashParagraph(CoreTextSystem& sys, char const* paraUtf8, std::uint32_t byteLen,
@@ -1421,6 +1433,37 @@ struct CoreTextSystem::Impl {
   }
 
   void bumpEntryApproxBytes(FramesetterEntry& e, AttributedString const& text);
+  void bumpEntryApproxBytesRaw(FramesetterEntry& e, std::size_t utf8Size, std::size_t runCount);
+
+  std::shared_ptr<TextLayout const> findCachedBoxLayout(ContentHash const& h, std::uint32_t wq,
+                                                        float maxWidth, std::int32_t ml,
+                                                        Rect const& box, std::uint32_t boxWQ,
+                                                        std::uint32_t boxHQ, std::uint8_t ha,
+                                                        std::uint8_t va, std::uint16_t fbq,
+                                                        bool suppressStats) {
+    auto it = frameMap_.find(h);
+    if (it == frameMap_.end()) {
+      return nullptr;
+    }
+    FramesetterEntry& e = *it->second;
+    for (LayoutSlot& ls : e.layouts) {
+      if (ls.maxWidthQ1 != wq || ls.maxLines != ml || std::abs(ls.maxWidthExact - maxWidth) > 1e-5f) {
+        continue;
+      }
+      for (BoxSlot& bs : ls.boxes) {
+        if (bs.boxWQ1 == boxWQ && bs.boxHQ1 == boxHQ && bs.hAlign == ha && bs.vAlign == va &&
+            bs.firstBaselineQ8 == fbq && bs.layout && bs.boxW == box.width && bs.boxH == box.height) {
+          e.lastTouchFrame = currentFrame_;
+          if (!suppressStats) {
+            ++stats_.l4_boxLayout.hits;
+          }
+          return bs.layout;
+        }
+      }
+      break;
+    }
+    return nullptr;
+  }
 
   Size const* findMeasureSlot(FramesetterEntry& e, std::uint32_t wq, std::int32_t ml) const {
     for (MeasureSlot& ms : e.measures) {
@@ -1473,7 +1516,7 @@ struct CoreTextSystem::Impl {
                                           TextLayoutOptions const& options, CoreTextSystem& sys);
 
   FramesetterEntry& findOrInsertFramesetterEntry(ContentHash const& h, AttributedString const& text,
-                                                 std::vector<ResolvedStyle> const& resolved,
+                                                 std::span<ResolvedStyle const> resolved,
                                                  TextLayoutOptions const& options, CoreTextSystem& sys);
 
   FramesetterEntry& findOrInsertPlainFramesetter(ContentHash const& h, std::string_view utf8,
@@ -1496,7 +1539,7 @@ struct CoreTextSystem::Impl {
   }
 
   ContentHash computeContentHash(CoreTextSystem& sys, AttributedString const& text,
-                                 std::vector<ResolvedStyle> const& resolved, TextLayoutOptions const& opt);
+                                 std::span<ResolvedStyle const> resolved, TextLayoutOptions const& opt);
 
   ContentHash computeContentHashPlain(CoreTextSystem& sys, std::string_view utf8, Font const& font,
                                       Color const& color, TextLayoutOptions const& opt);
@@ -1681,6 +1724,7 @@ struct CoreTextSystem::Impl {
   ~Impl() {
     paragraphCache_.invalidateAll();
     lastLayout_ = {};
+    lastBoxed_ = {};
     for (auto& p : frameMap_) {
       releaseFramesetterEntry(*p.second);
     }
@@ -1706,12 +1750,17 @@ struct CoreTextSystem::Impl {
   }
 };
 
-void CoreTextSystem::Impl::bumpEntryApproxBytes(FramesetterEntry& e, AttributedString const& text) {
+void CoreTextSystem::Impl::bumpEntryApproxBytesRaw(FramesetterEntry& e, std::size_t utf8Size,
+                                                   std::size_t runCount) {
   std::size_t const pieces = countStoredTextLayouts(e);
-  std::uint32_t const newApprox = estimateEntryBytes(text, pieces);
+  std::uint32_t const newApprox = estimateEntryBytesRaw(utf8Size, runCount, pieces);
   std::uint32_t const old = e.approxBytes;
   e.approxBytes = newApprox;
   frameMapBytes_ = frameMapBytes_ - static_cast<std::size_t>(old) + static_cast<std::size_t>(newApprox);
+}
+
+void CoreTextSystem::Impl::bumpEntryApproxBytes(FramesetterEntry& e, AttributedString const& text) {
+  bumpEntryApproxBytesRaw(e, text.utf8.size(), text.runs.size());
 }
 
 FramesetterEntry& CoreTextSystem::Impl::insertFramesetterMiss(ContentHash const& h,
@@ -1738,7 +1787,7 @@ FramesetterEntry& CoreTextSystem::Impl::insertFramesetterMiss(ContentHash const&
 
 FramesetterEntry& CoreTextSystem::Impl::findOrInsertFramesetterEntry(ContentHash const& h,
                                                                      AttributedString const& text,
-                                                                     std::vector<ResolvedStyle> const& resolved,
+                                                                     std::span<ResolvedStyle const> resolved,
                                                                      TextLayoutOptions const& options,
                                                                      CoreTextSystem& sys) {
   auto it = frameMap_.find(h);
@@ -1764,7 +1813,7 @@ static void hashLayoutOptions(XXH3_state_t& st, TextLayoutOptions const& opt) {
 }
 
 ContentHash CoreTextSystem::Impl::computeContentHash(CoreTextSystem& sys, AttributedString const& text,
-                                                     std::vector<ResolvedStyle> const& resolved,
+                                                     std::span<ResolvedStyle const> resolved,
                                                      TextLayoutOptions const& opt) {
   XXH3_state_t st{};
   XXH3_128bits_reset(&st);
@@ -3149,18 +3198,27 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
   return layoutUnboxed(text, options, maxWidth, false, 0, 0);
 }
 
-std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedString const& text, Rect const& box,
-                                                                  TextLayoutOptions const& options) {
+static bool sameBoxLayoutOptions(TextLayoutOptions const& a, TextLayoutOptions const& b) noexcept {
+  return a.horizontalAlignment == b.horizontalAlignment &&
+         a.verticalAlignment == b.verticalAlignment &&
+         a.wrapping == b.wrapping &&
+         a.lineHeight == b.lineHeight &&
+         a.lineHeightMultiple == b.lineHeightMultiple &&
+         a.maxLines == b.maxLines &&
+         a.firstBaselineOffset == b.firstBaselineOffset;
+}
+
+std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedPlainImpl(std::string_view utf8, Font const& font,
+                                                                       Color const& color, Rect const& box,
+                                                                       TextLayoutOptions const& options) {
+  if (utf8.empty()) {
+    AttributedString as;
+    as.utf8 = "";
+    as.runs.push_back({.start = 0, .end = 0, .font = font, .color = color});
+    return layoutBoxedImpl(as, box, options);
+  }
   debug::perf::recordTextLayoutCall();
   float const maxWidth = options.wrapping == TextWrapping::NoWrap ? 0.f : box.width;
-  validateRuns(text);
-  std::vector<ResolvedStyle> resolved;
-  accumulateInheritance(resolved, text);
-  ContentHash const h = d->computeContentHash(*this, text, resolved, options);
-  std::shared_ptr<TextLayout const> base = layoutUnboxed(text, options, maxWidth, true, h.hi, h.lo);
-  if (!base) {
-    return nullptr;
-  }
   std::uint32_t const wq = quantizeWidth(maxWidth);
   std::int32_t const ml = options.maxLines;
   std::uint32_t const boxWQ = quantizeWidth(box.width);
@@ -3168,6 +3226,104 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedStri
   std::uint8_t const ha = static_cast<std::uint8_t>(options.horizontalAlignment);
   std::uint8_t const va = static_cast<std::uint8_t>(options.verticalAlignment);
   std::uint16_t const fbq = quantizeFirstBaseline(options.firstBaselineOffset);
+
+  ContentHash const h = d->computeContentHashPlain(*this, utf8, font, color, options);
+  if (auto cached = d->findCachedBoxLayout(h, wq, maxWidth, ml, box, boxWQ, boxHQ, ha, va, fbq,
+                                           options.suppressCacheStats)) {
+    debug::perf::recordTextLayoutCacheHit();
+    return cached;
+  }
+
+  std::shared_ptr<TextLayout const> base = layout(utf8, font, color, maxWidth, options);
+  if (!base) {
+    return nullptr;
+  }
+
+  auto it = d->frameMap_.find(h);
+  assert(it != d->frameMap_.end() && "plain layout must have inserted the framesetter entry");
+  FramesetterEntry& e = *it->second;
+
+  LayoutSlot* layoutSlot = nullptr;
+  for (LayoutSlot& ls : e.layouts) {
+    if (ls.maxWidthQ1 == wq && ls.maxLines == ml && std::abs(ls.maxWidthExact - maxWidth) <= 1e-5f) {
+      layoutSlot = &ls;
+      break;
+    }
+  }
+  assert(layoutSlot && "plain layout must have populated a matching LayoutSlot");
+  LayoutSlot& ls = *layoutSlot;
+
+  if (!options.suppressCacheStats) {
+    ++d->stats_.l4_boxLayout.misses;
+  }
+  debug::perf::recordTextLayoutCacheMiss();
+  std::shared_ptr<TextLayout> mut = cloneTextLayout(*base);
+  detail::applyBoxOptions(*mut, box, options);
+  auto boxed = std::shared_ptr<TextLayout const>(mut);
+  ls.boxes.push_back(BoxSlot{
+      .boxWQ1 = boxWQ,
+      .boxHQ1 = boxHQ,
+      .boxW = box.width,
+      .boxH = box.height,
+      .hAlign = ha,
+      .vAlign = va,
+      .firstBaselineQ8 = fbq,
+      .layout = boxed,
+  });
+  d->bumpEntryApproxBytesRaw(e, utf8.size(), 1);
+  return boxed;
+}
+
+std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedString const& text, Rect const& box,
+                                                                  TextLayoutOptions const& options) {
+  debug::perf::recordTextLayoutCall();
+  if (d->lastBoxed_.layout &&
+      d->lastBoxed_.box.width == box.width && d->lastBoxed_.box.height == box.height &&
+      sameBoxLayoutOptions(options, d->lastBoxed_.prevOptions) &&
+      text.utf8.size() == d->lastBoxed_.prevUtf8.size() &&
+      text.runs == d->lastBoxed_.prevRuns &&
+      text.utf8 == d->lastBoxed_.prevUtf8) {
+    if (!options.suppressCacheStats) {
+      ++d->stats_.l4_boxLayout.hits;
+    }
+    debug::perf::recordTextLayoutCacheHit();
+    return d->lastBoxed_.layout;
+  }
+
+  float const maxWidth = options.wrapping == TextWrapping::NoWrap ? 0.f : box.width;
+  std::uint32_t const wq = quantizeWidth(maxWidth);
+  std::int32_t const ml = options.maxLines;
+  std::uint32_t const boxWQ = quantizeWidth(box.width);
+  std::uint32_t const boxHQ = quantizeWidth(box.height);
+  std::uint8_t const ha = static_cast<std::uint8_t>(options.horizontalAlignment);
+  std::uint8_t const va = static_cast<std::uint8_t>(options.verticalAlignment);
+  std::uint16_t const fbq = quantizeFirstBaseline(options.firstBaselineOffset);
+
+  validateRuns(text);
+  lambdaui::detail::SmallVector<ResolvedStyle, 8> resolved;
+  accumulateInheritance(resolved, text);
+  ContentHash const h =
+      d->computeContentHash(*this, text, {resolved.data(), resolved.size()}, options);
+
+  auto recordBoxMemo = [&](std::shared_ptr<TextLayout const> const& result) {
+    d->lastBoxed_.box = box;
+    d->lastBoxed_.prevOptions = options;
+    d->lastBoxed_.prevUtf8 = text.utf8;
+    d->lastBoxed_.prevRuns.assign(text.runs.begin(), text.runs.end());
+    d->lastBoxed_.layout = result;
+  };
+
+  if (auto cached = d->findCachedBoxLayout(h, wq, maxWidth, ml, box, boxWQ, boxHQ, ha, va, fbq,
+                                           options.suppressCacheStats)) {
+    debug::perf::recordTextLayoutCacheHit();
+    recordBoxMemo(cached);
+    return cached;
+  }
+
+  std::shared_ptr<TextLayout const> base = layoutUnboxed(text, options, maxWidth, true, h.hi, h.lo);
+  if (!base) {
+    return nullptr;
+  }
 
   auto it = d->frameMap_.find(h);
   assert(it != d->frameMap_.end() && "layoutUnboxed must have inserted the framesetter entry");
@@ -3184,17 +3340,6 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedStri
   assert(layoutSlot && "layoutUnboxed must have populated a matching LayoutSlot");
   LayoutSlot& ls = *layoutSlot;
 
-  for (std::size_t bi = 0; bi < ls.boxes.size(); ++bi) {
-    BoxSlot& bs = ls.boxes[bi];
-    if (bs.boxWQ1 == boxWQ && bs.boxHQ1 == boxHQ && bs.hAlign == ha && bs.vAlign == va &&
-        bs.firstBaselineQ8 == fbq && bs.layout && bs.boxW == box.width && bs.boxH == box.height) {
-      if (!options.suppressCacheStats) {
-        ++d->stats_.l4_boxLayout.hits;
-      }
-      debug::perf::recordTextLayoutCacheHit();
-      return bs.layout;
-    }
-  }
   if (!options.suppressCacheStats) {
     ++d->stats_.l4_boxLayout.misses;
   }
@@ -3213,6 +3358,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedStri
       .layout = boxed,
   });
   d->bumpEntryApproxBytes(e, text);
+  recordBoxMemo(boxed);
   return boxed;
 }
 
@@ -3250,6 +3396,7 @@ void CoreTextSystem::onFrameEnd() {
       d->frameMapBytes_ -= it->second->approxBytes;
       d->releaseFramesetterEntry(*it->second);
       d->frameMap_.erase(it);
+      d->lastBoxed_ = {};
     }
   }
 
@@ -3264,6 +3411,7 @@ void CoreTextSystem::onFrameEnd() {
 void CoreTextSystem::invalidateAll() {
   d->paragraphCache_.invalidateAll();
   d->lastLayout_ = {};
+  d->lastBoxed_ = {};
   for (auto& p : d->frameMap_) {
     d->releaseFramesetterEntry(*p.second);
   }
@@ -3288,12 +3436,16 @@ void CoreTextSystem::invalidateForFontChange(std::span<std::uint32_t const> font
       }
     }
   }
+  if (!toErase.empty()) {
+    d->lastBoxed_ = {};
+  }
   for (ContentHash const& h : toErase) {
     auto it = d->frameMap_.find(h);
     if (it != d->frameMap_.end()) {
       d->frameMapBytes_ -= it->second->approxBytes;
       d->releaseFramesetterEntry(*it->second);
       d->frameMap_.erase(it);
+      d->lastBoxed_ = {};
     }
   }
 }
