@@ -34,6 +34,7 @@ public:
     (void)canvas;
     return false;
   }
+  virtual bool replayTranslated(Canvas& canvas, Point translation, float opacity) const;
   virtual bool reusableAfterReplayFailure() const { return true; }
 };
 

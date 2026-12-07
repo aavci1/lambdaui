@@ -2019,15 +2019,22 @@ private:
         , slice_(fullRecordedSlice(recorded_)) {}
 
     bool replay(Canvas& canvas) const override {
+      return replayTranslated(canvas, Point{}, 1.f);
+    }
+
+    bool replayTranslated(Canvas& canvas, Point translation, float opacity) const override {
       atlasMismatchOnLastReplay_ = false;
-      MetalCanvas* metalCanvas = dynamic_cast<MetalCanvas*>(&canvas);
+      MetalCanvas* metalCanvas =
+          canvas.backend() == Backend::Metal ? static_cast<MetalCanvas*>(&canvas) : nullptr;
+      if (!metalCanvas) {
+        return false;
+      }
       if (recorded_.glyphAtlasGeneration != 0 &&
-          (!metalCanvas || !metalCanvas->recordedGlyphAtlasCurrent(recorded_, slice_))) {
+          !metalCanvas->recordedGlyphAtlasCurrent(recorded_, slice_)) {
         atlasMismatchOnLastReplay_ = true;
         return false;
       }
-      RecordedOpsReplaySlice const slice{Backend::Metal, &slice_};
-      return canvas.replayRecordedLocalOps(recorded_, &slice);
+      return metalCanvas->replayRecordedLocalOps(recorded_, slice_, translation, opacity);
     }
 
     bool reusableAfterReplayFailure() const override {
@@ -2477,7 +2484,8 @@ public:
     return true;
   }
 
-  bool replayRecordedLocalOps(MetalFrameRecorder const& recorded, MetalRecorderSlice const& slice) {
+  bool replayRecordedLocalOps(MetalFrameRecorder const& recorded, MetalRecorderSlice const& slice,
+                              Point extraTranslation = {}, float extraOpacity = 1.f) {
     if (!inFrame_) {
       return false;
     }
@@ -2488,11 +2496,11 @@ public:
       return false;
     }
 
-    float const dx = currentState().transform.m[6] * dpiScaleX_;
-    float const dy = currentState().transform.m[7] * dpiScaleY_;
+    float const dx = (currentState().transform.m[6] + extraTranslation.x) * dpiScaleX_;
+    float const dy = (currentState().transform.m[7] + extraTranslation.y) * dpiScaleY_;
     vector_float2 const translation = simd_make_float2(dx, dy);
-    float const opacityScale = currentState().opacity;
-    std::optional<Rect> const clipRect = currentState().clip;
+    float const opacityScale =
+        (extraOpacity != 1.f) ? std::clamp(extraOpacity, 0.f, 1.f) : currentState().opacity;
     MetalFrameRecorder& frame = frame_;
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(frame);
     // For small per-node rect/glyph prepared slices, bake translation directly into the shared frame arena
@@ -2574,7 +2582,6 @@ public:
                            recorded.rectOps.begin() + static_cast<std::ptrdiff_t>(start + count));
       for (std::size_t i = 0; i < count; ++i) {
         MetalRectOp& op = frame.rectOps[static_cast<std::size_t>(frameRectBase) + i];
-        (void)clipRect;
         op.externalInstanceBuffer = externalRectBuffer;
         if (externalRectBuffer) {
           op.translation = translation;

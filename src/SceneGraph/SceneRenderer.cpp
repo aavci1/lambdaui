@@ -167,28 +167,26 @@ bool replayPreparedWithState(Canvas& canvas,
         return false;
     }
     bool const hasNonIdentityTransform = transform && !isIdentityTransform(*transform);
-    bool const needsState = !isZeroOffset(translation) || hasNonIdentityTransform || opacity != 1.f;
-    if (needsState) {
+    if (collectCounters) {
+        debug::perf::recordPreparedReplayCall();
+    }
+    bool replayed = false;
+    if (!hasNonIdentityTransform) {
+        replayed = prepared->replayTranslated(canvas, translation, opacity);
+    } else {
         canvas.save();
         if (!isZeroOffset(translation)) {
             canvas.translate(translation);
         }
-        if (hasNonIdentityTransform) {
-            canvas.transform(*transform);
-        }
+        canvas.transform(*transform);
         if (opacity != 1.f) {
             canvas.setOpacity(opacity);
         }
+        replayed = prepared->replay(canvas);
+        canvas.restore();
     }
-    if (collectCounters) {
-        debug::perf::recordPreparedReplayCall();
-    }
-    bool const replayed = prepared->replay(canvas);
     if (collectCounters) {
         debug::perf::recordPreparedReplayResult(replayed);
-    }
-    if (needsState) {
-        canvas.restore();
     }
     if (!replayed && !prepared->reusableAfterReplayFailure()) {
         prepared.reset();

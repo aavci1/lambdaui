@@ -935,7 +935,8 @@ public:
 
     bool replay(Canvas& canvas) const override {
       atlasMismatchOnLastReplay_ = false;
-      VulkanCanvas* vulkanCanvas = dynamic_cast<VulkanCanvas*>(&canvas);
+      VulkanCanvas* vulkanCanvas =
+          canvas.backend() == Backend::Vulkan ? static_cast<VulkanCanvas*>(&canvas) : nullptr;
       if (recorded_.glyphAtlasGeneration != 0 &&
           (!vulkanCanvas || !vulkanCanvas->recordedOpsGlyphAtlasCurrent(recorded_))) {
         atlasMismatchOnLastReplay_ = true;

@@ -63,6 +63,26 @@ Rect imageSourceRect(Size imageSize, Rect const& dst, ImageFillMode mode) {
 
 Canvas::~Canvas() = default;
 
+bool scenegraph::PreparedRenderOps::replayTranslated(Canvas& canvas, Point translation,
+                                                     float opacity) const {
+  bool const hasOffset = translation.x != 0.f || translation.y != 0.f;
+  bool const needsState = hasOffset || opacity != 1.f;
+  if (needsState) {
+    canvas.save();
+    if (hasOffset) {
+      canvas.translate(translation);
+    }
+    if (opacity != 1.f) {
+      canvas.setOpacity(opacity);
+    }
+  }
+  bool const replayed = replay(canvas);
+  if (needsState) {
+    canvas.restore();
+  }
+  return replayed;
+}
+
 void Canvas::translate(Point offset) { transform(Mat3::translate(offset)); }
 void Canvas::translate(float x, float y) { translate(Point{x, y}); }
 void Canvas::scale(float sx, float sy) { transform(Mat3::scale(sx, sy)); }
