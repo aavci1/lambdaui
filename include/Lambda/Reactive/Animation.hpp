@@ -32,8 +32,8 @@ namespace detail {
 
 inline float applyTimelineEasing(Transition const& transition, float progress) {
   float t = std::clamp(progress, 0.f, 1.f);
-  if (transition.springFn) {
-    return (*transition.springFn)(t);
+  if (transition.isSpring()) {
+    return Easing::evaluateSpring(t, transition.springStiffness, transition.springDamping);
   }
   if (transition.easing) {
     return std::clamp(transition.easing(t), 0.f, 1.f);

@@ -10,6 +10,7 @@ endif()
 
 set(LAMBDA_CORE_SOURCES
   Core/Identity.cpp
+  Debug/PerfCounters.cpp
 )
 
 set(LAMBDA_REACTIVE_SOURCES

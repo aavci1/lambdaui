@@ -47,8 +47,8 @@ struct EnvironmentBindingScope {
       return;
     }
     EnvironmentBinding next = previous;
-    for (auto const& override : overrides) {
-      next = override->apply(next);
+    for (auto const& overrideFn : overrides) {
+      next = overrideFn(next);
     }
     ctx.setEnvironmentBinding(std::move(next));
   }
@@ -149,7 +149,7 @@ Size Element::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
                       LayoutHints const& hints, TextSystem& textSystem) const {
   ChildLocalIdScope const childIdScope{ctx, explicitKey()};
   detail::CurrentMeasureContextScope const currentMeasureContext{ctx};
-  static detail::SmallVector<std::shared_ptr<detail::EnvironmentOverride const>, 2> const kEmptyEnv{};
+  static detail::SmallVector<detail::EnvironmentOverrideFn, 2> const kEmptyEnv{};
   EnvironmentBindingScope const environmentBindingScope{
       ctx, options_ ? options_->envOverrides : kEmptyEnv};
   Element const* const prevEl = ctx.currentElement();

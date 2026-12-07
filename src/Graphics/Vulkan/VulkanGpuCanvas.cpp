@@ -1423,7 +1423,6 @@ public:
                                   VkImageView targetView, VkImageLayout initialLayout,
                                   VkImageLayout finalLayout,
                                   RenderTargetRecordStats* stats = nullptr) {
-    auto const recordStart = std::chrono::steady_clock::now();
     bool const traceResize = stats && detail::resizeTraceEnabled();
     auto const phaseStart = [&] {
       return traceResize ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -1462,7 +1461,6 @@ public:
     vkCmdEndRendering(commandBuffer);
     if (stats) stats->drawRecordMs = phaseMs(start);
     transition(commandBuffer, targetImage, targetLayout, finalLayout);
-    debug::perf::recordVulkanRecordDuration(std::chrono::steady_clock::now() - recordStart);
   }
 
   void presentRenderTarget() {
@@ -2932,8 +2930,6 @@ private:
         }
       }
     };
-    auto const tessellateStart = std::chrono::steady_clock::now();
-    bool tessellated = false;
     if (!fill.isNone()) {
       Color fc{};
       if (representativeFillColor(fill, &fc)) {
@@ -2944,7 +2940,6 @@ private:
             nonempty.push_back(sp);
         }
         if (!nonempty.empty()) {
-          tessellated = true;
           append(PathFlattener::tessellateFillContours(nonempty, fc, static_cast<float>(width_),
                                                        static_cast<float>(height_),
                                                        PathFlattener::tessWindingFromFillRule(fill.fillRule)),
@@ -2961,15 +2956,11 @@ private:
         float const s = (sx > 0.f || sy > 0.f) ? (sx + sy) * 0.5f : 1.f;
         for (auto const &sp : subpaths) {
           if (sp.size() >= 2) {
-            tessellated = true;
             append(PathFlattener::tessellateStroke(sp, stroke.width * s, sc, static_cast<float>(width_),
                                                    static_cast<float>(height_), stroke.join, stroke.cap));
           }
         }
       }
-    }
-    if (tessellated) {
-      debug::perf::recordVulkanPathTessellation(std::chrono::steady_clock::now() - tessellateStart);
     }
     std::uint32_t const vertexCount = static_cast<std::uint32_t>(target.pathVerts.size()) - firstVertex;
     if (vertexCount > 0) {
@@ -3270,7 +3261,6 @@ private:
   void drawOps(VkCommandBuffer commandBuffer, std::size_t start = 0,
                std::size_t end = std::numeric_limits<std::size_t>::max(),
                VkExtent2D renderExtent = {}) {
-    auto const recordStart = std::chrono::steady_clock::now();
     std::size_t const opEnd = std::min(end, ops_.size());
     if (renderExtent.width == 0 || renderExtent.height == 0) {
       renderExtent = currentFramebufferExtent();
@@ -3279,12 +3269,8 @@ private:
     Rect currentScissor{};
     VulkanCommandState commandState{};
     VulkanDrawCommandContext const drawContext = drawCommandContext();
-    std::uint64_t visited = 0;
-    std::uint64_t submitted = 0;
-    std::uint64_t scissorChanges = 0;
     for (std::size_t index = std::min(start, opEnd); index < opEnd; ++index) {
       DrawOp const &op = ops_[index];
-      ++visited;
       if (op.clip.width <= 0.f || op.clip.height <= 0.f) {
         continue;
       }
@@ -3292,9 +3278,7 @@ private:
         setViewportScissor(commandBuffer, op.clip, renderExtent);
         currentScissor = op.clip;
         hasScissor = true;
-        ++scissorChanges;
       }
-      ++submitted;
       switch (op.kind) {
       case DrawOp::Kind::Rect:
         drawVulkanRectRange(commandBuffer, commandState, drawContext, op.first, op.count,
@@ -3313,10 +3297,6 @@ private:
         break;
       }
     }
-    debug::perf::recordVulkanDrawOps(std::chrono::steady_clock::now() - recordStart,
-                                     visited,
-                                     submitted,
-                                     scissorChanges);
   }
 
   void beginColorRendering(VkCommandBuffer commandBuffer, VkImageView view, VkExtent2D extent,

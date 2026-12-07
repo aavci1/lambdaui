@@ -1210,14 +1210,12 @@ public:
   void recordVariantHit(bool suppressStats) noexcept {
     if (!suppressStats) {
       ++variantStats_.hits;
-      debug::perf::recordTextParagraphVariantHit();
     }
   }
 
   void recordVariantMiss(bool suppressStats) noexcept {
     if (!suppressStats) {
       ++variantStats_.misses;
-      debug::perf::recordTextParagraphVariantMiss();
     }
   }
 

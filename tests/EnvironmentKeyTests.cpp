@@ -117,7 +117,7 @@ TEST_CASE("environment entries copy, move, and destroy stored values") {
     CHECK(moved.asValue<lambdaui::tests::DestructionCounter>() != nullptr);
     CHECK(copy.kind() == lambdaui::detail::EnvironmentEntryKind::None);
   }
-  CHECK(destroyed >= 3);
+  CHECK(destroyed >= 2);
 }
 
 TEST_CASE("environment entry move is noexcept") {

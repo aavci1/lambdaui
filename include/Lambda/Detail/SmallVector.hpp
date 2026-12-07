@@ -4,13 +4,12 @@
 ///
 /// Small inline buffer (stack) with heap spillover when capacity exceeds \p N.
 
-#include <array>
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace lambdaui::detail {
 
@@ -24,16 +23,21 @@ public:
   using iterator = T*;
   using const_iterator = T const*;
 
-  SmallVector() = default;
+  SmallVector() noexcept
+      : data_(inlinePtr())
+      , size_(0)
+      , capacity_(N) {}
 
-  SmallVector(SmallVector const& other) requires std::is_copy_constructible_v<T> {
+  SmallVector(SmallVector const& other) requires std::is_copy_constructible_v<T>
+      : SmallVector() {
     reserve(other.size_);
     for (std::size_t i = 0; i < other.size_; ++i) {
-      push_back(other.data()[i]);
+      std::construct_at(data_ + i, other.data_[i]);
+      ++size_;
     }
   }
 
-  SmallVector(SmallVector const& other) requires (!std::is_copy_constructible_v<T>) = delete;
+  SmallVector(SmallVector const&) requires (!std::is_copy_constructible_v<T>) = delete;
 
   SmallVector& operator=(SmallVector const& other) requires std::is_copy_constructible_v<T> {
     if (this == &other) {
@@ -42,156 +46,152 @@ public:
     clear();
     reserve(other.size_);
     for (std::size_t i = 0; i < other.size_; ++i) {
-      push_back(other.data()[i]);
+      std::construct_at(data_ + i, other.data_[i]);
+      ++size_;
     }
     return *this;
   }
 
-  SmallVector& operator=(SmallVector const& other) requires (!std::is_copy_constructible_v<T>) = delete;
+  SmallVector& operator=(SmallVector const&) requires (!std::is_copy_constructible_v<T>) = delete;
 
-  SmallVector(SmallVector&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
-    if (other.size_ <= N) {
-      for (std::size_t i = 0; i < other.size_; ++i) {
-        new (inlinePtr(i)) T(std::move(*other.inlinePtr(i)));
-        other.inlinePtr(i)->~T();
-      }
-      size_ = other.size_;
-      other.size_ = 0;
-    } else {
-      heap_ = std::move(other.heap_);
-      size_ = other.size_;
-      other.size_ = 0;
-    }
+  SmallVector(SmallVector&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
+      : SmallVector() {
+    moveFrom(std::move(other));
   }
 
-  SmallVector& operator=(SmallVector&& other) noexcept(std::is_nothrow_move_assignable_v<T>) {
+  SmallVector& operator=(SmallVector&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
     if (this == &other) {
       return *this;
     }
     clear();
-    if (other.size_ <= N) {
-      for (std::size_t i = 0; i < other.size_; ++i) {
-        new (inlinePtr(i)) T(std::move(*other.inlinePtr(i)));
-        other.inlinePtr(i)->~T();
-      }
-      size_ = other.size_;
-      other.size_ = 0;
-    } else {
-      heap_ = std::move(other.heap_);
-      size_ = other.size_;
-      other.size_ = 0;
-    }
+    freeHeap();
+    moveFrom(std::move(other));
     return *this;
   }
 
-  ~SmallVector() { clear(); }
+  ~SmallVector() {
+    clear();
+    freeHeap();
+  }
 
   [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
-
   [[nodiscard]] std::size_t size() const noexcept { return size_; }
+  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
 
-  /// Inline storage holds at most \p N elements; the heap is used only after \c emplace_back spills.
-  /// Invariant: \c heap_.empty() iff elements live in inline storage (equivalently \c size_ <= \p N).
-  [[nodiscard]] T* data() noexcept {
-    return heap_.empty() ? inlinePtr(0) : heap_.data();
-  }
+  [[nodiscard]] T* data() noexcept { return data_; }
+  [[nodiscard]] T const* data() const noexcept { return data_; }
 
-  [[nodiscard]] T const* data() const noexcept {
-    return heap_.empty() ? const_cast<SmallVector*>(this)->inlinePtr(0) : heap_.data();
-  }
+  [[nodiscard]] T& operator[](std::size_t i) noexcept { return data_[i]; }
+  [[nodiscard]] T const& operator[](std::size_t i) const noexcept { return data_[i]; }
 
-  [[nodiscard]] T& operator[](std::size_t i) noexcept { return data()[i]; }
+  [[nodiscard]] T& back() noexcept { return data_[size_ - 1]; }
+  [[nodiscard]] T const& back() const noexcept { return data_[size_ - 1]; }
 
-  [[nodiscard]] T const& operator[](std::size_t i) const noexcept { return data()[i]; }
+  [[nodiscard]] iterator begin() noexcept { return data_; }
+  [[nodiscard]] const_iterator begin() const noexcept { return data_; }
+  [[nodiscard]] iterator end() noexcept { return data_ + size_; }
+  [[nodiscard]] const_iterator end() const noexcept { return data_ + size_; }
 
-  [[nodiscard]] T& back() noexcept { return data()[size_ - 1]; }
-
-  [[nodiscard]] T const& back() const noexcept { return data()[size_ - 1]; }
-
-  [[nodiscard]] iterator begin() noexcept { return data(); }
-
-  [[nodiscard]] const_iterator begin() const noexcept { return data(); }
-
-  [[nodiscard]] iterator end() noexcept { return data() + size_; }
-
-  [[nodiscard]] const_iterator end() const noexcept { return data() + size_; }
-
-  void clear() {
-    if (size_ <= N) {
-      for (std::size_t i = 0; i < size_; ++i) {
-        inlinePtr(i)->~T();
-      }
-    } else {
-      heap_.clear();
-    }
+  void clear() noexcept {
+    std::destroy_n(data_, size_);
     size_ = 0;
   }
 
-  /// Does not move inline elements to the heap; capacity beyond \p N is acquired only via \c push_back /
-  /// \c emplace_back spill. When already on the heap, forwards to \c std::vector::reserve.
-  void reserve(std::size_t cap) {
-    (void)cap;
-    if (size_ > N) {
-      heap_.reserve(cap);
+  void reserve(std::size_t newCap) {
+    if (newCap <= capacity_) {
+      return;
     }
+    grow(newCap);
   }
 
   void push_back(T const& v) { emplace_back(v); }
-
   void push_back(T&& v) { emplace_back(std::move(v)); }
 
   template <typename... Args>
   T& emplace_back(Args&&... args) {
-    if (size_ < N) {
-      new (inlinePtr(size_)) T(std::forward<Args>(args)...);
-      ++size_;
-      return *inlinePtr(size_ - 1);
-    }
-    if (size_ == N) {
-      std::vector<T> tmp;
-      tmp.reserve(std::max<std::size_t>(N + 1, N * 2));
-      for (std::size_t i = 0; i < N; ++i) {
-        tmp.push_back(std::move(*inlinePtr(i)));
-        inlinePtr(i)->~T();
+    if (size_ == capacity_) {
+      std::size_t const nextCap = std::max<std::size_t>(capacity_ * 2, N * 2);
+      if constexpr (std::is_same_v<std::tuple<std::remove_cvref_t<Args>...>, std::tuple<T>>) {
+        // Handle potential aliasing if arg references an element inside *this.
+        T temp(std::forward<Args>(args)...);
+        grow(nextCap);
+        std::construct_at(data_ + size_, std::move(temp));
+        return data_[size_++];
+      } else {
+        grow(nextCap);
       }
-      tmp.emplace_back(std::forward<Args>(args)...);
-      heap_ = std::move(tmp);
-      ++size_;
-      return heap_.back();
     }
-    heap_.emplace_back(std::forward<Args>(args)...);
-    ++size_;
-    return heap_.back();
+    std::construct_at(data_ + size_, std::forward<Args>(args)...);
+    return data_[size_++];
   }
 
-  void pop_back() {
+  void pop_back() noexcept {
     if (size_ == 0) {
       return;
     }
-    if (size_ <= N) {
-      inlinePtr(size_ - 1)->~T();
-      --size_;
-      return;
-    }
-    heap_.pop_back();
     --size_;
-    if (size_ == N) {
-      for (std::size_t i = 0; i < N; ++i) {
-        new (inlinePtr(i)) T(std::move(heap_[i]));
-      }
-      heap_.clear();
-      heap_.shrink_to_fit();
-    }
+    std::destroy_at(data_ + size_);
   }
 
 private:
-  T* inlinePtr(std::size_t i) noexcept {
-    return reinterpret_cast<T*>(inlineStorage_.data() + i * sizeof(T));
+  T* inlinePtr() noexcept {
+    return std::launder(reinterpret_cast<T*>(inlineStorage_));
   }
 
-  alignas(T) std::array<std::byte, sizeof(T) * N> inlineStorage_{};
-  std::vector<T> heap_{};
-  std::size_t size_ = 0;
+  bool isInline() const noexcept {
+    return data_ == reinterpret_cast<T const*>(inlineStorage_);
+  }
+
+  void freeHeap() noexcept {
+    if (!isInline()) {
+      ::operator delete(data_, std::align_val_t{alignof(T)});
+      data_ = inlinePtr();
+      capacity_ = N;
+    }
+  }
+
+  void grow(std::size_t newCap) {
+    T* newData = static_cast<T*>(
+        ::operator new(sizeof(T) * newCap, std::align_val_t{alignof(T)}));
+    std::size_t moved = 0;
+    try {
+      for (; moved < size_; ++moved) {
+        std::construct_at(newData + moved, std::move_if_noexcept(data_[moved]));
+      }
+    } catch (...) {
+      std::destroy_n(newData, moved);
+      ::operator delete(newData, std::align_val_t{alignof(T)});
+      throw;
+    }
+    std::destroy_n(data_, size_);
+    if (!isInline()) {
+      ::operator delete(data_, std::align_val_t{alignof(T)});
+    }
+    data_ = newData;
+    capacity_ = newCap;
+  }
+
+  void moveFrom(SmallVector&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
+    if (!other.isInline()) {
+      data_ = other.data_;
+      size_ = other.size_;
+      capacity_ = other.capacity_;
+      other.data_ = other.inlinePtr();
+      other.size_ = 0;
+      other.capacity_ = N;
+    } else {
+      for (std::size_t i = 0; i < other.size_; ++i) {
+        std::construct_at(data_ + i, std::move(other.data_[i]));
+      }
+      size_ = other.size_;
+      other.clear();
+    }
+  }
+
+  T* data_;
+  std::size_t size_;
+  std::size_t capacity_;
+  alignas(T) std::byte inlineStorage_[sizeof(T) * N];
 };
 
 } // namespace lambdaui::detail

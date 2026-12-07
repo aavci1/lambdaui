@@ -65,8 +65,8 @@ float highResolutionSpringReference(float t, float stiffness = 300.f, float damp
 
 float legacyTimelineEasing(Transition const& transition, float progress) {
   float t = std::clamp(progress, 0.f, 1.f);
-  if (transition.springFn) {
-    return (*transition.springFn)(t);
+  if (transition.isSpring()) {
+    return Easing::evaluateSpring(t, transition.springStiffness, transition.springDamping);
   }
   if (transition.easing) {
     return std::clamp(transition.easing(t), 0.f, 1.f);
@@ -189,31 +189,19 @@ scenegraph::RectNode const* findMovedThumb(scenegraph::SceneNode const& node) {
 
 } // namespace
 
-TEST_CASE("Spring easing builds a cached fixed-step table once") {
-  Easing::debugClearSpringCacheForTesting();
-  Easing::debugResetSpringIntegrationStepCount();
-
+TEST_CASE("Spring easing evaluates analytically without heap allocations") {
+  AllocationCounterScope allocs;
   auto spring = Easing::spring();
-  std::size_t const builtSteps = Easing::debugSpringIntegrationStepCount();
-  CHECK(builtSteps > 0u);
 
   float sampled = 0.f;
   for (int i = 0; i < 1000; ++i) {
     sampled += spring(static_cast<float>(i) / 999.f);
   }
   CHECK(sampled > 0.f);
-  CHECK(Easing::debugSpringIntegrationStepCount() == builtSteps);
-
-  auto springAgain = Easing::spring();
-  for (int i = 0; i < 1000; ++i) {
-    sampled += springAgain(static_cast<float>(i) / 999.f);
-  }
-  CHECK(sampled > 0.f);
-  CHECK(Easing::debugSpringIntegrationStepCount() == builtSteps);
+  CHECK(allocs.count() == 0u);
 }
 
-TEST_CASE("Spring easing table matches fixed-step reference and preserves overshoot") {
-  Easing::debugClearSpringCacheForTesting();
+TEST_CASE("Spring easing matches fixed-step reference and preserves overshoot") {
   auto spring = Easing::spring();
 
   float maxDifference = 0.f;
@@ -232,7 +220,6 @@ TEST_CASE("Spring easing table matches fixed-step reference and preserves oversh
 }
 
 TEST_CASE("Spring easing evaluation does not allocate") {
-  Easing::debugClearSpringCacheForTesting();
   auto spring = Easing::spring();
 
   float sampled = 0.f;

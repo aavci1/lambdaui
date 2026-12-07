@@ -4,10 +4,7 @@
 ///
 /// Part of the Lambda public API.
 
-
 #include <Lambda/Reactive/Easing.hpp>
-
-#include <optional>
 
 namespace lambdaui {
 
@@ -15,8 +12,10 @@ struct Transition {
   float duration = 0.25f;
   float delay = 0.f;
   EasingFn easing = Easing::easeInOut;
+  float springStiffness = 0.f;
+  float springDamping = 0.f;
 
-  std::optional<SpringEasingFn> springFn;
+  [[nodiscard]] constexpr bool isSpring() const noexcept { return springStiffness > 0.f; }
 
   static Transition instant();
   static Transition linear(float dur);

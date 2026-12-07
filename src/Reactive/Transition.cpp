@@ -36,7 +36,8 @@ Transition Transition::spring(float k, float d, float dur) {
   t.duration = dur;
   t.delay = 0.f;
   t.easing = Easing::linear;
-  t.springFn = Easing::spring(k, d);
+  t.springStiffness = k;
+  t.springDamping = d;
   return t;
 }
 

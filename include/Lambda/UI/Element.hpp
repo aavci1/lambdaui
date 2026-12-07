@@ -50,38 +50,7 @@ namespace scenegraph {
 class SceneNode;
 }
 namespace detail {
-struct EnvironmentOverride {
-  virtual ~EnvironmentOverride() = default;
-  virtual EnvironmentBinding apply(EnvironmentBinding const& parent) const = 0;
-};
-
-template<typename Key>
-struct ValueEnvironmentOverride final : EnvironmentOverride {
-  using Value = typename EnvironmentKey<Key>::Value;
-
-  explicit ValueEnvironmentOverride(Value valueIn)
-      : value(std::move(valueIn)) {}
-
-  EnvironmentBinding apply(EnvironmentBinding const& parent) const override {
-    return parent.withValue<Key>(value);
-  }
-
-  Value value;
-};
-
-template<typename Key>
-struct SignalEnvironmentOverride final : EnvironmentOverride {
-  using Value = typename EnvironmentKey<Key>::Value;
-
-  explicit SignalEnvironmentOverride(Reactive::Signal<Value> signalIn)
-      : signal(std::move(signalIn)) {}
-
-  EnvironmentBinding apply(EnvironmentBinding const& parent) const override {
-    return parent.withSignal<Key>(signal);
-  }
-
-  Reactive::Signal<Value> signal;
-};
+using EnvironmentOverrideFn = Reactive::SmallFn<EnvironmentBinding(EnvironmentBinding const&), 48>;
 
 struct LayoutOverrides {
   std::optional<float> flexGrow;
@@ -95,7 +64,7 @@ struct LayoutOverrides {
 struct ElementOptions {
   std::shared_ptr<ElementModifiers> modifiers;
   LayoutOverrides layout;
-  detail::SmallVector<std::shared_ptr<EnvironmentOverride const>, 2> envOverrides;
+  detail::SmallVector<EnvironmentOverrideFn, 2> envOverrides;
   std::optional<std::string> key;
   bool hasLayoutOverrides = false;
 };
@@ -148,15 +117,19 @@ public:
 
   template<typename Key>
   Element environment(typename EnvironmentKey<Key>::Value value) && {
-    writableOptions().envOverrides.push_back(
-        std::make_shared<detail::ValueEnvironmentOverride<Key>>(std::move(value)));
+    writableOptions().envOverrides.emplace_back(
+        [value = std::move(value)](EnvironmentBinding const& parent) {
+          return parent.withValue<Key>(value);
+        });
     return std::move(*this);
   }
 
   template<typename Key>
   Element environment(Reactive::Signal<typename EnvironmentKey<Key>::Value> signal) && {
-    writableOptions().envOverrides.push_back(
-        std::make_shared<detail::SignalEnvironmentOverride<Key>>(std::move(signal)));
+    writableOptions().envOverrides.emplace_back(
+        [signal = std::move(signal)](EnvironmentBinding const& parent) {
+          return parent.withSignal<Key>(signal);
+        });
     return std::move(*this);
   }
 

@@ -524,7 +524,7 @@ struct SceneRenderer::Impl {
         bool const usePreparedCache =
             mode == RenderTraversalMode::Normal && node.transform().isTranslationOnly();
         if (collectCounters) {
-            debug::perf::recordSceneNodeVisit(node.kind() == SceneNodeKind::Group);
+            debug::perf::recordSceneNodeVisit();
         }
         float nodeOpacity = inheritedOpacity;
         if (node.kind() == SceneNodeKind::Rect) {
@@ -644,25 +644,16 @@ struct SceneRenderer::Impl {
 
         if (node.kind() != SceneNodeKind::Group) {
             if (!usePreparedCache || !kEnablePreparedRenderCache || !node.canPrepareRenderOps()) {
-                if (collectCounters) {
-                    debug::perf::recordLiveLeafRender();
-                }
                 node.render(*renderer);
             } else {
                 std::unique_ptr<PreparedRenderOps> &prepared =
                     detail::SceneNodeAccess::preparedRenderOps(node);
                 refreshPreparedLeafForCurrentKey(node);
                 if (!prepared) {
-                    if (collectCounters) {
-                        debug::perf::recordLiveLeafRender();
-                    }
                     node.render(*renderer);
                 } else {
                     if (!replayPreparedWithState(prepared, node, Point {}, nullptr, 1.f,
                                                  collectCounters)) {
-                        if (collectCounters) {
-                            debug::perf::recordLiveLeafRender();
-                        }
                         node.render(*renderer);
                     }
                 }

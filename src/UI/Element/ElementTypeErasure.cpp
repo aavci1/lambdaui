@@ -428,8 +428,8 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
   std::optional<MountContext> scopedEnvironmentContext;
   if (options_ && !options_->envOverrides.empty()) {
     EnvironmentBinding activeEnvironment = ctx.environmentBinding();
-    for (auto const& override : options_->envOverrides) {
-      activeEnvironment = override->apply(activeEnvironment);
+    for (auto const& overrideFn : options_->envOverrides) {
+      activeEnvironment = overrideFn(activeEnvironment);
     }
     scopedEnvironmentContext.emplace(
         ctx.owner(), ctx.textSystem(), ctx.measureContext(),

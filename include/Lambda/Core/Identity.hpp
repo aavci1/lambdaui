@@ -61,69 +61,67 @@ class ComponentKey {
 public:
   using value_type = LocalId;
 
-  ComponentKey() = default;
+  constexpr ComponentKey() = default;
   ComponentKey(std::initializer_list<value_type> init);
   ComponentKey(std::vector<value_type> const& values);
   ComponentKey(std::vector<value_type> const& prefix, value_type tail);
 
   template<typename It>
   ComponentKey(It first, It last) {
-    assign(first, last);
+    for (It it = first; it != last; ++it) {
+      push_back(*it);
+    }
   }
 
-  ComponentKey(ComponentKey const& other);
   ComponentKey(ComponentKey const& prefix, value_type tail);
-  ComponentKey(ComponentKey&& other) noexcept;
-  ComponentKey& operator=(ComponentKey const& other);
-  ComponentKey& operator=(ComponentKey&& other) noexcept;
-  ~ComponentKey();
+
+  ComponentKey(ComponentKey const&) noexcept = default;
+  ComponentKey(ComponentKey&&) noexcept = default;
+  ComponentKey& operator=(ComponentKey const&) noexcept = default;
+  ComponentKey& operator=(ComponentKey&&) noexcept = default;
+  ~ComponentKey() = default;
 
   [[nodiscard]] static ComponentKey fromScope(void const* scope);
 
-  [[nodiscard]] std::size_t size() const noexcept { return size_; }
-  [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
+  [[nodiscard]] constexpr std::size_t size() const noexcept { return size_; }
+  [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0; }
 
-  void clear() noexcept;
+  constexpr void clear() noexcept {
+    handle_ = 0;
+    size_ = 0;
+  }
   void push_back(value_type value);
   void append(ComponentKey const& suffix);
   void pop_back() noexcept;
-  void reserve(std::size_t) noexcept {}
 
   [[nodiscard]] ComponentKey prefix(std::size_t length) const;
   [[nodiscard]] bool hasPrefix(ComponentKey const& prefix) const noexcept;
-  [[nodiscard]] bool sharesPrefix(ComponentKey const& other) const noexcept;
   [[nodiscard]] value_type tail() const noexcept;
   void appendPrefixTo(std::vector<value_type>& out, std::size_t length) const;
   [[nodiscard]] std::vector<value_type> materialize() const;
 
-  friend bool operator==(ComponentKey const& lhs, ComponentKey const& rhs) noexcept;
+  friend constexpr bool operator==(ComponentKey const& lhs, ComponentKey const& rhs) noexcept {
+    return lhs.size_ == rhs.size_ && lhs.handle_ == rhs.handle_;
+  }
   friend struct ComponentKeyHash;
 
-  friend bool operator!=(ComponentKey const& lhs, ComponentKey const& rhs) noexcept {
-    return !(lhs == rhs);
-  }
-
 private:
-  template<typename It>
-  void assign(It first, It last) {
-    std::vector<value_type> values{};
-    for (It it = first; it != last; ++it) {
-      values.push_back(*it);
-    }
-    assignFromValues(values.data(), values.size());
-  }
-
   void assignFromValues(value_type const* values, std::size_t count);
-  [[nodiscard]] static ComponentKey fromHandle(std::uint32_t handle, std::uint32_t size) noexcept;
+  [[nodiscard]] static constexpr ComponentKey fromHandle(std::uint32_t handle, std::uint32_t size) noexcept {
+    ComponentKey key{};
+    key.handle_ = handle;
+    key.size_ = size;
+    return key;
+  }
 
   std::uint32_t handle_ = 0;
   std::uint32_t size_ = 0;
 };
 
 struct ComponentKeyHash {
-  std::size_t operator()(ComponentKey const& k) const noexcept;
+  constexpr std::size_t operator()(ComponentKey const& k) const noexcept {
+    return static_cast<std::size_t>(static_cast<std::uint64_t>(k.handle_) * 0x9e3779b97f4a7c15ull);
+  }
 };
-
-bool keySharesPrefix(ComponentKey const& a, ComponentKey const& b) noexcept;
 
 } // namespace lambdaui

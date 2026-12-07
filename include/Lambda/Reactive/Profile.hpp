@@ -7,8 +7,8 @@
 #endif
 
 #if LAMBDAUI_PROFILE_REACTIVE
+#include <chrono>
 #include <cstdio>
-#include <mach/mach_time.h>
 #endif
 
 namespace lambdaui::Reactive::detail::profile {
@@ -36,39 +36,26 @@ struct Counters {
 
 struct ActiveTimer {
   Bucket bucket = Bucket::SignalSet;
-  std::uint64_t startTick = 0;
-  std::uint64_t childTicks = 0;
+  std::uint64_t startNanos = 0;
+  std::uint64_t childNanos = 0;
   ActiveTimer* parent = nullptr;
 };
 
 inline thread_local Counters counters{};
 inline thread_local ActiveTimer* activeTimer = nullptr;
-inline thread_local std::uint64_t startTick = 0;
-inline thread_local std::uint64_t lastDumpTick = 0;
-inline thread_local std::uint64_t lastFrameTick = 0;
+inline thread_local std::uint64_t startNanos = 0;
+inline thread_local std::uint64_t lastDumpNanos = 0;
+inline thread_local std::uint64_t lastFrameNanos = 0;
 
-inline double nanosPerTick() {
-  static double scale = [] {
-    mach_timebase_info_data_t info{};
-    mach_timebase_info(&info);
-    return static_cast<double>(info.numer) / static_cast<double>(info.denom);
-  }();
-  return scale;
-}
-
-inline std::uint64_t nowTicks() {
-  return mach_absolute_time();
-}
-
-inline std::uint64_t ticksToNanos(std::uint64_t ticks) {
-  return static_cast<std::uint64_t>(static_cast<long double>(ticks) * nanosPerTick());
+inline std::uint64_t nowNanos() {
+  auto const now = std::chrono::steady_clock::now().time_since_epoch();
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
 }
 
 inline double percent(std::uint64_t nanos, std::uint64_t elapsedNanos) {
-  if (elapsedNanos == 0) {
-    return 0.0;
-  }
-  return (static_cast<double>(nanos) * 100.0) / static_cast<double>(elapsedNanos);
+  return elapsedNanos == 0 ? 0.0
+                           : (static_cast<double>(nanos) * 100.0) / static_cast<double>(elapsedNanos);
 }
 
 inline std::uint64_t bucketNanos(Bucket bucket) {
@@ -83,14 +70,9 @@ inline std::uint64_t reactiveTotalNanos() {
   return total;
 }
 
-inline void resetCounters() {
-  counters = Counters{};
-}
-
 inline void dumpAndReset(std::uint64_t now) {
-  std::uint64_t const elapsedNanos = ticksToNanos(now - lastDumpTick);
-  std::uint64_t const totalElapsedNanos = ticksToNanos(now - startTick);
-  double const elapsedSeconds = static_cast<double>(totalElapsedNanos) / 1'000'000'000.0;
+  std::uint64_t const elapsedNanos = now - lastDumpNanos;
+  double const elapsedSeconds = static_cast<double>(now - startNanos) / 1'000'000'000.0;
 
   std::fprintf(
       stderr,
@@ -108,8 +90,8 @@ inline void dumpAndReset(std::uint64_t now) {
       percent(counters.frameIntervalNanos, elapsedNanos));
   std::fflush(stderr);
 
-  resetCounters();
-  lastDumpTick = now;
+  counters = Counters{};
+  lastDumpNanos = now;
 }
 
 } // namespace detail
@@ -118,10 +100,9 @@ class ScopedTimer {
 public:
   explicit ScopedTimer(Bucket bucket)
       : timer_{.bucket = bucket,
-               .startTick = detail::nowTicks(),
-               .childTicks = 0,
-               .parent = detail::activeTimer}
-      , active_(true) {
+               .startNanos = detail::nowNanos(),
+               .childNanos = 0,
+               .parent = detail::activeTimer} {
     detail::activeTimer = &timer_;
   }
 
@@ -129,40 +110,35 @@ public:
   ScopedTimer& operator=(ScopedTimer const&) = delete;
 
   ~ScopedTimer() {
-    if (!active_) {
-      return;
-    }
-    std::uint64_t const elapsedTicks = detail::nowTicks() - timer_.startTick;
-    std::uint64_t const selfTicks =
-        elapsedTicks > timer_.childTicks ? elapsedTicks - timer_.childTicks : 0;
-    detail::counters.buckets[static_cast<std::uint8_t>(timer_.bucket)] +=
-        detail::ticksToNanos(selfTicks);
+    std::uint64_t const elapsedNanos = detail::nowNanos() - timer_.startNanos;
+    std::uint64_t const selfNanos =
+        elapsedNanos > timer_.childNanos ? elapsedNanos - timer_.childNanos : 0;
+    detail::counters.buckets[static_cast<std::uint8_t>(timer_.bucket)] += selfNanos;
     detail::activeTimer = timer_.parent;
     if (timer_.parent) {
-      timer_.parent->childTicks += elapsedTicks;
+      timer_.parent->childNanos += elapsedNanos;
     }
   }
 
 private:
   detail::ActiveTimer timer_;
-  bool active_ = false;
 };
 
 inline void frameBoundary() {
-  std::uint64_t const now = detail::nowTicks();
-  if (detail::startTick == 0) {
-    detail::startTick = now;
-    detail::lastDumpTick = now;
-    detail::lastFrameTick = now;
+  std::uint64_t const now = detail::nowNanos();
+  if (detail::startNanos == 0) {
+    detail::startNanos = now;
+    detail::lastDumpNanos = now;
+    detail::lastFrameNanos = now;
     detail::counters.frames = 1;
     return;
   }
 
-  detail::counters.frameIntervalNanos += detail::ticksToNanos(now - detail::lastFrameTick);
-  detail::lastFrameTick = now;
+  detail::counters.frameIntervalNanos += now - detail::lastFrameNanos;
+  detail::lastFrameNanos = now;
   ++detail::counters.frames;
 
-  if (detail::ticksToNanos(now - detail::lastDumpTick) >= detail::kDumpIntervalNanos) {
+  if (now - detail::lastDumpNanos >= detail::kDumpIntervalNanos) {
     detail::dumpAndReset(now);
   }
 }

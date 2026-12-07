@@ -2,40 +2,55 @@
 
 #include <Lambda/Debug/DebugFlags.hpp>
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <ctime>
 
 namespace lambdaui::detail {
 
 inline bool resizeTraceEnabled() {
-  static bool const enabled = [] {
-    char const* value = std::getenv("LAMBDA_RESIZE_TRACE");
-    return debug::envNonZero(value);
-  }();
+  static bool const enabled = debug::envNonZero(std::getenv("LAMBDA_RESIZE_TRACE"));
   return enabled;
 }
 
 inline std::uint64_t resizeTraceTimestampNanoseconds() {
-  timespec now{};
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  return static_cast<std::uint64_t>(now.tv_sec) * 1'000'000'000ull +
-         static_cast<std::uint64_t>(now.tv_nsec);
+  auto const now = std::chrono::steady_clock::now().time_since_epoch();
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
 }
 
 inline bool resizeTraceMirrorStderr() {
-  char const* value = std::getenv("LAMBDA_RESIZE_TRACE_STDERR");
-  return !value || debug::envNonZero(value);
+  static bool const mirror = [] {
+    char const* value = std::getenv("LAMBDA_RESIZE_TRACE_STDERR");
+    return !value || debug::envNonZero(value);
+  }();
+  return mirror;
 }
 
 inline bool resizeTraceMetadataEnabled() {
-  static bool const enabled = resizeTraceEnabled() ||
-                              debug::envNonZero(std::getenv("LAMBDA_WINDOW_MANAGER_PACING_TRACE")) ||
-                              debug::envNonZero(std::getenv("LAMBDA_WINDOW_MANAGER_CPU_TRACE")) ||
-                              debug::envNonZero(std::getenv("LWM_SNAP_TRACE"));
-  return enabled;
+  return resizeTraceEnabled();
+}
+
+inline FILE* resizeTraceLogFile() {
+  struct LogHandle {
+    FILE* fp = nullptr;
+    LogHandle() {
+      char const* path = std::getenv("LAMBDA_RESIZE_TRACE_LOG");
+      if (!path || !*path) {
+        path = "/tmp/lambda-resize-trace.log";
+      }
+      fp = std::fopen(path, "a");
+    }
+    ~LogHandle() {
+      if (fp) {
+        std::fclose(fp);
+      }
+    }
+  };
+  static LogHandle handle{};
+  return handle.fp;
 }
 
 inline void resizeTrace(char const* prefix, char const* format, ...) {
@@ -46,6 +61,7 @@ inline void resizeTrace(char const* prefix, char const* format, ...) {
   auto write = [&](FILE* file, va_list args) {
     std::fprintf(file, "resize-trace: %.3fms %s: ", static_cast<double>(now) / 1'000'000.0, prefix);
     std::vfprintf(file, format, args);
+    std::fflush(file);
   };
 
   va_list args;
@@ -56,14 +72,8 @@ inline void resizeTrace(char const* prefix, char const* format, ...) {
     write(stderr, stderrArgs);
     va_end(stderrArgs);
   }
-
-  char const* path = std::getenv("LAMBDA_RESIZE_TRACE_LOG");
-  if (!path || !*path) {
-    path = "/tmp/lambda-resize-trace.log";
-  }
-  if (FILE* file = std::fopen(path, "a")) {
+  if (FILE* file = resizeTraceLogFile()) {
     write(file, args);
-    std::fclose(file);
   }
   va_end(args);
 }

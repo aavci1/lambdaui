@@ -577,9 +577,6 @@ public:
       return;
     }
 
-    debug::perf::recordFrameOps(frame_.rectOps.size(), frame_.imageOps.size(), frame_.pathOps.size(),
-                                frame_.glyphOps.size(), frame_.opOrder.size(), frame_.pathVerts.size(),
-                                frame_.glyphVertexCount);
     std::uint32_t const uploadedRectInstances = metal_.uploadRectOps(frame_.rectOps);
     debug::perf::recordUploadBytes(debug::perf::RenderCounterKind::Rect,
                                    static_cast<std::uint64_t>(uploadedRectInstances) *
@@ -2734,9 +2731,6 @@ public:
       return;
     }
 
-    debug::perf::recordFrameOps(frame_.rectOps.size(), frame_.imageOps.size(), frame_.pathOps.size(),
-                                frame_.glyphOps.size(), frame_.opOrder.size(), frame_.pathVerts.size(),
-                                frame_.glyphVertexCount);
     std::uint32_t const uploadedRectInstances = metal_.uploadRectOps(frame_.rectOps);
     debug::perf::recordUploadBytes(debug::perf::RenderCounterKind::Rect,
                                    static_cast<std::uint64_t>(uploadedRectInstances) *
