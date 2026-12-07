@@ -17,6 +17,7 @@ struct MetalFrameRecorder : RecordedOps {
   std::vector<MetalPathOp> pathOps;
   std::vector<MetalGlyphOp> glyphOps;
   std::vector<MetalOpRef> opOrder;
+  std::vector<MetalRoundedClipStack> roundedClips;
   std::vector<PathVertex> pathVerts;
   std::vector<MetalGlyphVertex> glyphVerts;
   std::vector<MetalGlyphVertexSource> glyphVertexSources;

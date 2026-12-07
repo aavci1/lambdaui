@@ -17,13 +17,11 @@ struct MetalRectInstance {
   vector_float4 corners;
   vector_float4 fillColor;
   vector_float4 strokeColor;
-  vector_float2 strokeWidthOpacity;
-  vector_float2 viewport;
-  /// .x = rotation radians, .y = gradient stop count, .z = gradient type, .w unused.
-  vector_float4 rotationPad;
+  /// .x = strokeWidth (device px), .y = opacity, .z = rotation radians, .w = gradient type.
+  vector_float4 strokeOpacityRotType;
   /// Premultiplied shadow tint; .w is alpha scale.
   vector_float4 shadowColor;
-  /// .xy = offset (device px), .z = blur radius (device px, uniform scale), .w unused.
+  /// .xy = offset (device px), .z = blur radius (device px, uniform scale), .w = gradient stop count.
   vector_float4 shadowGeom;
   /// Extra gradient stops. `fillColor` is stop 0; these are stops 1-3.
   vector_float4 gradientColor1;
@@ -36,6 +34,7 @@ struct MetalRectInstance {
 };
 
 static_assert(std::is_trivially_copyable_v<MetalRectInstance>);
+static_assert(sizeof(MetalRectInstance) == 192);
 
 /// Per-vertex glyph payload (two triangles per glyph). Matches `GlyphVertexIn` in `CanvasShaders.metal`.
 struct MetalGlyphVertex {
@@ -63,6 +62,7 @@ struct MetalImageInstance {
 };
 
 static_assert(std::is_trivially_copyable_v<MetalImageInstance>);
+static_assert(sizeof(MetalImageInstance) == 224);
 
 inline constexpr std::size_t kMetalRoundedClipMaskCapacity = 4;
 
@@ -86,9 +86,10 @@ struct MetalRectOp {
   void* externalInstanceBuffer = nullptr;
   std::uint32_t externalInstanceIndex = 0;
   std::uint32_t arenaInstanceIndex = 0;
-  BlendMode blendMode = BlendMode::Normal;
   vector_float2 translation{};
-  MetalRoundedClipStack roundedClip{};
+  BlendMode blendMode = BlendMode::Normal;
+  /// 0 = no rounded clip; k >= 1 indexes `MetalFrameRecorder::roundedClips[k - 1]`.
+  std::uint16_t roundedClipIndex = 0;
   bool isLine = false;
   bool scissorValid = false;
   std::uint32_t scissorX = 0;
@@ -105,10 +106,11 @@ struct MetalImageOp {
   void* externalInstanceBuffer = nullptr;
   std::uint32_t externalInstanceIndex = 0;
   std::uint32_t arenaInstanceIndex = 0;
-  BlendMode blendMode = BlendMode::Normal;
-  vector_float2 translation{};
-  MetalRoundedClipStack roundedClip{};
   void* texture = nullptr;
+  vector_float2 translation{};
+  BlendMode blendMode = BlendMode::Normal;
+  /// 0 = no rounded clip; k >= 1 indexes `MetalFrameRecorder::roundedClips[k - 1]`.
+  std::uint16_t roundedClipIndex = 0;
   bool repeatSampler = false;
   bool scissorValid = false;
   std::uint32_t scissorX = 0;
@@ -122,9 +124,10 @@ struct MetalPathOp {
   std::uint32_t pathCount = 0;
   /// Non-owning MTLBuffer pointer for prepared static path vertices. Null means use the per-frame path arena.
   void* externalVertexBuffer = nullptr;
-  BlendMode blendMode = BlendMode::Normal;
   vector_float2 translation{};
-  MetalRoundedClipStack roundedClip{};
+  BlendMode blendMode = BlendMode::Normal;
+  /// 0 = no rounded clip; k >= 1 indexes `MetalFrameRecorder::roundedClips[k - 1]`.
+  std::uint16_t roundedClipIndex = 0;
   bool scissorValid = false;
   std::uint32_t scissorX = 0;
   std::uint32_t scissorY = 0;
@@ -137,9 +140,10 @@ struct MetalGlyphOp {
   std::uint32_t glyphVertexCount = 0;
   /// Non-owning MTLBuffer pointer for prepared static glyph vertices. Null means use the per-frame glyph arena.
   void* externalVertexBuffer = nullptr;
-  BlendMode blendMode = BlendMode::Normal;
   vector_float2 translation{};
-  MetalRoundedClipStack roundedClip{};
+  BlendMode blendMode = BlendMode::Normal;
+  /// 0 = no rounded clip; k >= 1 indexes `MetalFrameRecorder::roundedClips[k - 1]`.
+  std::uint16_t roundedClipIndex = 0;
   bool scissorValid = false;
   std::uint32_t scissorX = 0;
   std::uint32_t scissorY = 0;

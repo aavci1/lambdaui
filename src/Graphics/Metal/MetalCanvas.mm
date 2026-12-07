@@ -260,8 +260,26 @@ void appendBorrowedGlyphSource(MetalFrameRecorder& recorder, MetalGlyphVertex co
   recorder.glyphVertexCount += count;
 }
 
+std::uint16_t internRoundedClip(MetalFrameRecorder& recorder, MetalRoundedClipStack const& clip) {
+  if (clip.header.x <= 0.f) {
+    return 0;
+  }
+  auto const& clips = recorder.roundedClips;
+  if (!clips.empty() &&
+      sameBatchPayloadBytes(&clips.back(), &clip, sizeof(MetalRoundedClipStack))) {
+    return static_cast<std::uint16_t>(clips.size());
+  }
+  for (std::size_t i = 0; i < clips.size(); ++i) {
+    if (sameBatchPayloadBytes(&clips[i], &clip, sizeof(MetalRoundedClipStack))) {
+      return static_cast<std::uint16_t>(i + 1);
+    }
+  }
+  recorder.roundedClips.push_back(clip);
+  return static_cast<std::uint16_t>(recorder.roundedClips.size());
+}
+
 template <typename T>
-void tagOpWithClip(T& op, bool clipValid, MTLScissorRect const& clip, MetalRoundedClipStack const& roundedClip) {
+void tagOpWithClip(T& op, bool clipValid, MTLScissorRect const& clip, std::uint16_t roundedClipIndex) {
   if (clipValid) {
     op.scissorValid = true;
     op.scissorX = static_cast<std::uint32_t>(clip.x);
@@ -271,7 +289,7 @@ void tagOpWithClip(T& op, bool clipValid, MTLScissorRect const& clip, MetalRound
   } else {
     op.scissorValid = false;
   }
-  op.roundedClip = roundedClip;
+  op.roundedClipIndex = roundedClipIndex;
 }
 
 void* retainTexturePointer(void* texture) {
@@ -297,7 +315,7 @@ bool sameScissorForBatch(T const& a, T const& b) {
 
 template <typename T>
 bool sameRoundedClipForBatch(T const& a, T const& b) {
-  return sameBatchPayloadBytes(&a.roundedClip, &b.roundedClip, sizeof(MetalRoundedClipStack));
+  return a.roundedClipIndex == b.roundedClipIndex;
 }
 
 template <typename T>
@@ -323,6 +341,7 @@ struct RecorderCapacitySnapshot {
   std::size_t pathOps = 0;
   std::size_t glyphOps = 0;
   std::size_t opOrder = 0;
+  std::size_t roundedClips = 0;
   std::size_t pathVerts = 0;
   std::size_t glyphVerts = 0;
   std::size_t glyphSources = 0;
@@ -344,6 +363,7 @@ RecorderCapacitySnapshot snapshotRecorderCapacity(MetalFrameRecorder const& reco
       .pathOps = recorder.pathOps.capacity(),
       .glyphOps = recorder.glyphOps.capacity(),
       .opOrder = recorder.opOrder.capacity(),
+      .roundedClips = recorder.roundedClips.capacity(),
       .pathVerts = recorder.pathVerts.capacity(),
       .glyphVerts = recorder.glyphVerts.capacity(),
       .glyphSources = recorder.glyphVertexSources.capacity(),
@@ -359,6 +379,7 @@ void recordRecorderCapacityIncreases(RecorderCapacitySnapshot const& before, Met
   recordVectorCapacityIncrease(before.pathOps, recorder.pathOps);
   recordVectorCapacityIncrease(before.glyphOps, recorder.glyphOps);
   recordVectorCapacityIncrease(before.opOrder, recorder.opOrder);
+  recordVectorCapacityIncrease(before.roundedClips, recorder.roundedClips);
   recordVectorCapacityIncrease(before.pathVerts, recorder.pathVerts);
   recordVectorCapacityIncrease(before.glyphVerts, recorder.glyphVerts);
   recordVectorCapacityIncrease(before.glyphSources, recorder.glyphVertexSources);
@@ -573,7 +594,7 @@ public:
     metal_.uploadPathVertices(frame_.pathVerts);
     metal_.uploadGlyphVertices(frame_);
     metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u,
-                                   static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u);
+                                   static_cast<std::uint32_t>(frame_.roundedClips.size()) + 1u);
 
     if (captureNextFrame_ && metal_.layer().framebufferOnly) {
       metal_.layer().framebufferOnly = NO;
@@ -923,10 +944,8 @@ public:
     op.inst.corners = simd_make_float4(dx * inv, dy * inv, lenDevice * 0.5f, 0.f);
     op.inst.fillColor = simd_make_float4(0.f, 0.f, 0.f, 0.f);
     op.inst.strokeColor = toSimd4(stroke);
-    op.inst.strokeWidthOpacity =
-        simd_make_float2(ss.width * dpiScale_, paintOpacity);
-    op.inst.viewport = simd_make_float2(frameDrawableW_, frameDrawableH_);
-    op.inst.rotationPad = simd_make_float4(0.f, 0.f, 0.f, 0.f);
+    op.inst.strokeOpacityRotType =
+        simd_make_float4(ss.width * dpiScale_, paintOpacity, 0.f, 0.f);
     op.inst.shadowColor = simd_make_float4(0.f, 0.f, 0.f, 0.f);
     op.inst.shadowGeom = simd_make_float4(0.f, 0.f, 0.f, 0.f);
     op.blendMode = currentState().blendMode;
@@ -1324,7 +1343,7 @@ private:
     op.pathStart = firstVertex;
     op.pathCount = static_cast<std::uint32_t>(vertices.size());
     op.blendMode = currentState().blendMode;
-    tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+    tagOpWithClip(op, clipScissorValid_, clipScissor_, internRoundedClip(recorder, clipRoundedStack_));
 
     std::size_t const orderCapacity = recorder.opOrder.capacity();
     std::size_t const pathOpCapacity = recorder.pathOps.capacity();
@@ -1356,7 +1375,8 @@ private:
     if (recorder.pathOps.size() <= nOpsBefore) {
       return false;
     }
-    tagOpWithClip(recorder.pathOps.back(), clipScissorValid_, clipScissor_, clipRoundedStack_);
+    tagOpWithClip(recorder.pathOps.back(), clipScissorValid_, clipScissor_,
+                  internRoundedClip(recorder, clipRoundedStack_));
     pathCache_.insert(cacheKey, PathTessellationCache::VertexList(recorder.pathVerts.begin() + pathBegin,
                                                                   recorder.pathVerts.end()));
     return true;
@@ -1581,7 +1601,7 @@ private:
   void pushRectOp(MetalRectOp&& op) {
     MetalFrameRecorder& recorder = activeRecorder();
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(recorder);
-    tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+    tagOpWithClip(op, clipScissorValid_, clipScissor_, internRoundedClip(recorder, clipRoundedStack_));
     recorder.opOrder.push_back(MetalOpRef{
         .kind = MetalOpRef::Rect,
         .index = static_cast<std::uint32_t>(recorder.rectOps.size()),
@@ -1593,7 +1613,7 @@ private:
   void pushImageOp(MetalImageOp&& op) {
     MetalFrameRecorder& recorder = activeRecorder();
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(recorder);
-    tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+    tagOpWithClip(op, clipScissorValid_, clipScissor_, internRoundedClip(recorder, clipRoundedStack_));
     recorder.opOrder.push_back(MetalOpRef{
         .kind = MetalOpRef::Image,
         .index = static_cast<std::uint32_t>(recorder.imageOps.size()),
@@ -1605,7 +1625,7 @@ private:
   void pushGlyphOp(MetalGlyphOp&& op) {
     MetalFrameRecorder& recorder = activeRecorder();
     RecorderCapacitySnapshot const capacityBefore = snapshotRecorderCapacity(recorder);
-    tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+    tagOpWithClip(op, clipScissorValid_, clipScissor_, internRoundedClip(recorder, clipRoundedStack_));
     recorder.opOrder.push_back(MetalOpRef{
         .kind = MetalOpRef::Glyph,
         .index = static_cast<std::uint32_t>(recorder.glyphOps.size()),
@@ -1622,11 +1642,9 @@ private:
     op.inst.corners = cornersToSimd(corners);
     op.inst.fillColor = toSimd4(fill.fillColor);
     op.inst.strokeColor = toSimd4(strokeColor);
-    op.inst.strokeWidthOpacity = simd_make_float2(strokeWidth, opacity);
-    op.inst.viewport = simd_make_float2(frameDrawableW_, frameDrawableH_);
-    op.inst.rotationPad = simd_make_float4(rotationRad, fill.gradientStopCount, fill.gradientType, 0.f);
+    op.inst.strokeOpacityRotType = simd_make_float4(strokeWidth, opacity, rotationRad, fill.gradientType);
     op.inst.shadowColor = toSimd4(shadowColor);
-    op.inst.shadowGeom = simd_make_float4(shadowOffsetX, shadowOffsetY, shadowRadius, 0.f);
+    op.inst.shadowGeom = simd_make_float4(shadowOffsetX, shadowOffsetY, shadowRadius, fill.gradientStopCount);
     op.inst.gradientColor1 = toSimd4(fill.gradientColor1);
     op.inst.gradientColor2 = toSimd4(fill.gradientColor2);
     op.inst.gradientColor3 = toSimd4(fill.gradientColor3);
@@ -1644,9 +1662,7 @@ private:
     op.inst.sdf.corners = cornersToSimd(corners);
     op.inst.sdf.fillColor = simd_make_float4(1.f, 1.f, 1.f, 1.f);
     op.inst.sdf.strokeColor = simd_make_float4(0.f, 0.f, 0.f, 0.f);
-    op.inst.sdf.strokeWidthOpacity = simd_make_float2(0.f, opacity);
-    op.inst.sdf.viewport = simd_make_float2(frameDrawableW_, frameDrawableH_);
-    op.inst.sdf.rotationPad = simd_make_float4(rotationRad, 0.f, 0.f, 0.f);
+    op.inst.sdf.strokeOpacityRotType = simd_make_float4(0.f, opacity, rotationRad, 0.f);
     op.inst.sdf.shadowColor = simd_make_float4(0.f, 0.f, 0.f, 0.f);
     op.inst.sdf.shadowGeom = simd_make_float4(0.f, 0.f, 0.f, 0.f);
     op.inst.uvBounds = uvBounds;
@@ -1664,7 +1680,7 @@ private:
     metal_.uploadPathVertices(recorder.pathVerts);
     metal_.uploadGlyphVertices(recorder);
     metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(recorder.opOrder.size()) + 1u,
-                                   static_cast<std::uint32_t>(recorder.opOrder.size()) + 1u);
+                                   static_cast<std::uint32_t>(recorder.roundedClips.size()) + 1u);
   }
 
   void encodeRecorderOps(MetalFrameRecorder& recorder, id<MTLRenderCommandEncoder> enc,
@@ -1688,11 +1704,16 @@ private:
     std::uint32_t uniformIndex = encodeState ? encodeState->uniformIndex : 0;
     std::uint32_t clipIndex = encodeState ? encodeState->clipIndex : 0;
 
-    // Reserve slot 0 for the common empty rounded-clip stack (~95% of draws).
-    std::uint32_t emptyClipSlot = 0;
-    if (clipDst && clipIndex == 0) {
-      clipDst[0] = MetalRoundedClipStack{};
-      clipIndex = 1;
+    // Upload the frame's interned rounded-clip table once: slot baseClipSlot = empty clip,
+    // slots baseClipSlot + 1..N = recorder.roundedClips[0..N-1].
+    std::uint32_t const baseClipSlot = clipIndex;
+    if (clipDst) {
+      clipDst[baseClipSlot] = MetalRoundedClipStack{};
+      if (!recorder.roundedClips.empty()) {
+        std::memcpy(clipDst + baseClipSlot + 1, recorder.roundedClips.data(),
+                    recorder.roundedClips.size() * sizeof(MetalRoundedClipStack));
+      }
+      clipIndex = baseClipSlot + 1u + static_cast<std::uint32_t>(recorder.roundedClips.size());
     }
 
     // Track last bound Metal encoder state to suppress redundant driver calls & PSO map lookups.
@@ -1701,8 +1722,7 @@ private:
     id<MTLTexture> lastFragTex = nil;
     id<MTLSamplerState> lastFragSampler = nil;
     bool haveClipBound = false;
-    bool lastClipEmpty = false;
-    MetalRoundedClipStack lastClipStack{};
+    std::uint16_t lastClipIndex = 0;
     bool haveUniformAt1 = false;
     MetalDrawUniforms lastUniform1{};
     bool haveUniformAt2 = false;
@@ -1732,29 +1752,15 @@ private:
         lastFragSampler = smpl;
       }
     };
-    auto bindRoundedClip = [&](MetalRoundedClipStack const& clip) {
-      bool const isEmpty = clip.header.x <= 0.f;
-      if (isEmpty) {
-        if (haveClipBound && lastClipEmpty) {
-          return;
-        }
-        NSUInteger const off = static_cast<NSUInteger>(emptyClipSlot) * sizeof(MetalRoundedClipStack);
-        [enc setFragmentBuffer:clipBuf offset:off atIndex:0];
-        haveClipBound = true;
-        lastClipEmpty = true;
+    auto bindRoundedClip = [&](std::uint16_t idx) {
+      if (haveClipBound && lastClipIndex == idx) {
         return;
       }
-      if (haveClipBound && !lastClipEmpty &&
-          sameBatchPayloadBytes(&lastClipStack, &clip, sizeof(MetalRoundedClipStack))) {
-        return;
-      }
-      clipDst[clipIndex] = clip;
-      NSUInteger const off = static_cast<NSUInteger>(clipIndex) * sizeof(MetalRoundedClipStack);
+      NSUInteger const off =
+          static_cast<NSUInteger>(baseClipSlot + idx) * sizeof(MetalRoundedClipStack);
       [enc setFragmentBuffer:clipBuf offset:off atIndex:0];
-      ++clipIndex;
       haveClipBound = true;
-      lastClipEmpty = false;
-      lastClipStack = clip;
+      lastClipIndex = idx;
     };
     auto bindUniform = [&](MetalDrawUniforms const& u, NSUInteger bufferIndex) {
       if (bufferIndex == 1 && haveUniformAt1 &&
@@ -1810,7 +1816,7 @@ private:
         std::size_t const runLen = j - i;
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
         MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
-        bindRoundedClip(op.roundedClip);
+        bindRoundedClip(op.roundedClipIndex);
         id<MTLBuffer> instanceBuf =
             op.externalInstanceBuffer ? (__bridge id<MTLBuffer>)op.externalInstanceBuffer
                                       : metal_.instanceArenaBuffer();
@@ -1822,6 +1828,7 @@ private:
         bindQuad();
         const NSUInteger off = static_cast<NSUInteger>(instanceIndex) * sizeof(MetalRectInstance);
         [enc setVertexBuffer:instanceBuf offset:off atIndex:1];
+        [enc setFragmentBuffer:instanceBuf offset:off atIndex:1];
         haveUniformAt1 = false;
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:kQuadStripCount
                 instanceCount:static_cast<NSUInteger>(runLen)];
@@ -1850,7 +1857,7 @@ private:
           ++j;
         }
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
-        bindRoundedClip(op.roundedClip);
+        bindRoundedClip(op.roundedClipIndex);
         bindPSO(metal_.glyphPSO(op.blendMode, renderSampleCount));
         id<MTLBuffer> gbuf =
             op.externalVertexBuffer ? (__bridge id<MTLBuffer>)op.externalVertexBuffer : metal_.glyphVertexArenaBuffer();
@@ -1897,7 +1904,7 @@ private:
         }
         std::size_t const runLen = j - i;
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
-        bindRoundedClip(op.roundedClip);
+        bindRoundedClip(op.roundedClipIndex);
         bindPSO(metal_.imagePSO(op.blendMode, renderSampleCount));
         bindQuad();
         id<MTLBuffer> imageInstanceBuf =
@@ -1907,6 +1914,7 @@ private:
             op.externalInstanceBuffer ? op.externalInstanceIndex : op.arenaInstanceIndex;
         const NSUInteger off = static_cast<NSUInteger>(imageInstanceIndex) * sizeof(MetalImageInstance);
         [enc setVertexBuffer:imageInstanceBuf offset:off atIndex:1];
+        [enc setFragmentBuffer:imageInstanceBuf offset:off atIndex:1];
         haveUniformAt1 = false;
         MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
         bindUniform(uniforms, 2);
@@ -1943,7 +1951,7 @@ private:
           ++j;
         }
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
-        bindRoundedClip(op.roundedClip);
+        bindRoundedClip(op.roundedClipIndex);
         bindPSO(metal_.pathPSO(op.blendMode, renderSampleCount));
         const NSUInteger off = static_cast<NSUInteger>(runStart) * sizeof(PathVertex);
         id<MTLBuffer> effectivePathBuf =
@@ -1996,13 +2004,9 @@ private:
     };
   }
 
-  static bool roundedClipHasEntries(MetalRoundedClipStack const& clip) noexcept {
-    return clip.header.x > 0.f;
-  }
-
   template <typename Op>
   static bool opHasRecordedClip(Op const& op) noexcept {
-    return op.scissorValid || roundedClipHasEntries(op.roundedClip);
+    return op.scissorValid || op.roundedClipIndex != 0;
   }
 
   static bool recordedOpsContainClipState(MetalFrameRecorder const& recorded) noexcept {
@@ -2210,7 +2214,7 @@ public:
     metal_.uploadPathVertices(frame_.pathVerts);
     metal_.uploadGlyphVertices(frame_);
     metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u,
-                                   static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u);
+                                   static_cast<std::uint32_t>(frame_.roundedClips.size()) + 1u);
 
     id<MTLCommandBuffer> offCmdBuf = [metal_.queue() commandBuffer];
     if (!offCmdBuf) {
@@ -2387,15 +2391,26 @@ public:
                                   slice.glyphVertexCount);
       }
     }
+    auto remapClipIndex = [&](std::uint16_t idx) -> std::uint16_t {
+      if (idx == 0 || recorded.roundedClips.empty()) {
+        return 0;
+      }
+      return internRoundedClip(frame, recorded.roundedClips[idx - 1]);
+    };
     if (slice.rectCount > 0) {
       frame.rectOps.insert(frame.rectOps.end(),
                             recorded.rectOps.begin() + static_cast<std::ptrdiff_t>(slice.rectStart),
                             recorded.rectOps.begin() + static_cast<std::ptrdiff_t>(slice.rectStart + slice.rectCount));
-      if (externalRectBuffer) {
+      if (externalRectBuffer || !recorded.roundedClips.empty()) {
         for (std::uint32_t i = 0; i < slice.rectCount; ++i) {
           MetalRectOp& op = frame.rectOps[frameRectBase + static_cast<std::size_t>(i)];
-          op.externalInstanceBuffer = externalRectBuffer;
-          op.externalInstanceIndex = slice.rectStart + i;
+          if (externalRectBuffer) {
+            op.externalInstanceBuffer = externalRectBuffer;
+            op.externalInstanceIndex = slice.rectStart + i;
+          }
+          if (!recorded.roundedClips.empty()) {
+            op.roundedClipIndex = remapClipIndex(op.roundedClipIndex);
+          }
         }
       }
     }
@@ -2413,6 +2428,9 @@ public:
         if (op.texture) {
           op.texture = retainTexturePointer(op.texture);
         }
+        if (!recorded.roundedClips.empty()) {
+          op.roundedClipIndex = remapClipIndex(op.roundedClipIndex);
+        }
       }
     }
     if (slice.pathOpCount > 0) {
@@ -2426,6 +2444,9 @@ public:
         if (!externalPathBuffer) {
           op.pathStart = framePathVertexBase + (op.pathStart - slice.pathVertexStart);
         }
+        if (!recorded.roundedClips.empty()) {
+          op.roundedClipIndex = remapClipIndex(op.roundedClipIndex);
+        }
       }
     }
     if (slice.glyphOpCount > 0) {
@@ -2438,6 +2459,9 @@ public:
         op.externalVertexBuffer = externalGlyphBuffer;
         if (!op.externalVertexBuffer) {
           op.glyphStart = frameGlyphVertexBase + (op.glyphStart - slice.glyphVertexStart);
+        }
+        if (!recorded.roundedClips.empty()) {
+          op.roundedClipIndex = remapClipIndex(op.roundedClipIndex);
         }
       }
     }
@@ -2575,6 +2599,8 @@ public:
       }
     }
 
+    std::uint16_t const activeClipIdx = internRoundedClip(frame, clipRoundedStack_);
+
     if (slice.rectCount > 0) {
       std::size_t const start = static_cast<std::size_t>(slice.rectStart);
       std::size_t const count = static_cast<std::size_t>(slice.rectCount);
@@ -2590,9 +2616,9 @@ public:
           op.inst.rect.x += dx;
           op.inst.rect.y += dy;
           op.translation = simd_make_float2(0.f, 0.f);
-          op.inst.strokeWidthOpacity.y *= opacityScale;
+          op.inst.strokeOpacityRotType.y *= opacityScale;
         }
-        tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+        tagOpWithClip(op, clipScissorValid_, clipScissor_, activeClipIdx);
       }
     }
 
@@ -2611,12 +2637,12 @@ public:
           op.inst.sdf.rect.x += dx;
           op.inst.sdf.rect.y += dy;
           op.translation = simd_make_float2(0.f, 0.f);
-          op.inst.sdf.strokeWidthOpacity.y *= opacityScale;
+          op.inst.sdf.strokeOpacityRotType.y *= opacityScale;
         }
         if (op.texture) {
           op.texture = retainTexturePointer(op.texture);
         }
-        tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+        tagOpWithClip(op, clipScissorValid_, clipScissor_, activeClipIdx);
       }
     }
 
@@ -2634,7 +2660,7 @@ public:
         } else {
           op.translation = translation;
         }
-        tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+        tagOpWithClip(op, clipScissorValid_, clipScissor_, activeClipIdx);
       }
     }
 
@@ -2652,7 +2678,7 @@ public:
         } else {
           op.translation = translation;
         }
-        tagOpWithClip(op, clipScissorValid_, clipScissor_, clipRoundedStack_);
+        tagOpWithClip(op, clipScissorValid_, clipScissor_, activeClipIdx);
       }
     }
     if (slice.orderCount > 0) {
@@ -2724,7 +2750,7 @@ public:
     metal_.uploadPathVertices(frame_.pathVerts);
     metal_.uploadGlyphVertices(frame_);
     metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u,
-                                   static_cast<std::uint32_t>(frame_.opOrder.size()) + 1u);
+                                   static_cast<std::uint32_t>(frame_.roundedClips.size()) + 1u);
 
     id<MTLCommandBuffer> externalCommandBuffer = targetCommandBuffer();
     cmdBuf_ = externalCommandBuffer ? externalCommandBuffer : [metal_.queue() commandBuffer];

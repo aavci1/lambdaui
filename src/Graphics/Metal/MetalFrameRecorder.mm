@@ -14,6 +14,7 @@ MetalFrameRecorder::MetalFrameRecorder(MetalFrameRecorder&& other) noexcept
       pathOps(std::move(other.pathOps)),
       glyphOps(std::move(other.glyphOps)),
       opOrder(std::move(other.opOrder)),
+      roundedClips(std::move(other.roundedClips)),
       pathVerts(std::move(other.pathVerts)),
       glyphVerts(std::move(other.glyphVerts)),
       glyphVertexSources(std::move(other.glyphVertexSources)),
@@ -32,6 +33,7 @@ MetalFrameRecorder::MetalFrameRecorder(MetalFrameRecorder&& other) noexcept
   other.pathOps.clear();
   other.glyphOps.clear();
   other.opOrder.clear();
+  other.roundedClips.clear();
   other.pathVerts.clear();
   other.glyphVerts.clear();
   other.glyphVertexSources.clear();
@@ -57,6 +59,7 @@ MetalFrameRecorder& MetalFrameRecorder::operator=(MetalFrameRecorder&& other) no
   pathOps = std::move(other.pathOps);
   glyphOps = std::move(other.glyphOps);
   opOrder = std::move(other.opOrder);
+  roundedClips = std::move(other.roundedClips);
   pathVerts = std::move(other.pathVerts);
   glyphVerts = std::move(other.glyphVerts);
   glyphVertexSources = std::move(other.glyphVertexSources);
@@ -75,6 +78,7 @@ MetalFrameRecorder& MetalFrameRecorder::operator=(MetalFrameRecorder&& other) no
   other.pathOps.clear();
   other.glyphOps.clear();
   other.opOrder.clear();
+  other.roundedClips.clear();
   other.pathVerts.clear();
   other.glyphVerts.clear();
   other.glyphVertexSources.clear();
@@ -123,6 +127,7 @@ void MetalFrameRecorder::clear() {
   pathOps.clear();
   glyphOps.clear();
   opOrder.clear();
+  roundedClips.clear();
   pathVerts.clear();
   glyphVerts.clear();
   glyphVertexSources.clear();
