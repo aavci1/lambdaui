@@ -80,8 +80,7 @@ struct HeadlessOpacityTarget {
 
   void render(SceneGraph const& graph, Color clearColor) {
     begin(clearColor);
-    SceneRenderer renderer{canvas()};
-    renderer.render(graph);
+    scenegraph::render(canvas(), graph);
     end();
   }
 
@@ -203,15 +202,14 @@ TEST_CASE("RenderOpacity reuses static flattened Metal opacity layer") {
         lambdaui::Rect{16.f, 16.f, 32.f, 32.f}, FillStyle::solid(Colors::red)));
     root->appendChild(std::move(parent));
     SceneGraph graph{std::move(root)};
-    SceneRenderer renderer{canvas};
 
     target.begin(Colors::black);
-    renderer.render(graph);
+    scenegraph::render(canvas, graph);
     target.end();
     CHECK(parentNode->opacityLayerRasterizeCount() == 1);
 
     target.begin(Colors::black);
-    renderer.render(graph);
+    scenegraph::render(canvas, graph);
     target.end();
     CHECK(parentNode->opacityLayerRasterizeCount() == 1);
   }

@@ -1,6 +1,6 @@
 #include <Lambda/SceneGraph/RasterCacheNode.hpp>
 
-#include <Lambda/SceneGraph/Renderer.hpp>
+#include <Lambda/Graphics/Canvas.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -83,7 +83,7 @@ void RasterCacheNode::noteRasterized() const {
 #endif
 }
 
-void RasterCacheNode::render(Renderer&) const {
+void RasterCacheNode::render(Canvas&) const {
   // The renderer owns raster-cache traversal. The node itself has no direct paint op.
 }
 

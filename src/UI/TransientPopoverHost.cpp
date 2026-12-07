@@ -270,7 +270,6 @@ struct TransientPopoverHost::Impl {
   Element rootElement;
   scenegraph::SceneGraph sceneGraph;
   std::unique_ptr<MountRoot> root;
-  std::unique_ptr<scenegraph::SceneRenderer> renderer;
   Reactive::SmallFn<void()> requestRedraw;
   Reactive::SmallFn<void()> requestDismiss;
   InputState input;
@@ -327,11 +326,8 @@ void TransientPopoverHost::render(Canvas& canvas) {
   if (!d) {
     return;
   }
-  if (!d->renderer) {
-    d->renderer = std::make_unique<scenegraph::SceneRenderer>(canvas);
-  }
   canvas.clear(Colors::transparent);
-  d->renderer->render(d->sceneGraph);
+  scenegraph::render(canvas, d->sceneGraph);
 }
 
 void TransientPopoverHost::pointerDown(Point point, MouseButton button, Modifiers modifiers) {

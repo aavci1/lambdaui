@@ -11,7 +11,6 @@
 #include <Lambda/SceneGraph/PathNode.hpp>
 #include <Lambda/SceneGraph/RasterCacheNode.hpp>
 #include <Lambda/SceneGraph/RectNode.hpp>
-#include <Lambda/SceneGraph/Renderer.hpp>
 #include <Lambda/SceneGraph/SceneInteraction.hpp>
 #include <Lambda/SceneGraph/SceneGraph.hpp>
 #include <Lambda/SceneGraph/SceneRenderer.hpp>
@@ -315,7 +314,7 @@ class CountingBoundsNode final : public SceneNode {
     int* probes_ = nullptr;
 };
 
-class DpiOnlyCanvas final : public Canvas {
+class StubCanvas : public Canvas {
   public:
     struct DummyRecordedOps final : public RecordedOps {
         Backend backend() const noexcept override { return Backend::Vulkan; }
@@ -371,14 +370,14 @@ class DpiOnlyCanvas final : public Canvas {
     void clear(Color) override {}
     bool captureActive() const noexcept { return captureActive_; }
 
-  private:
+  protected:
     float dpiScale_ = 1.f;
     float opacity_ = 1.f;
     BlendMode blendMode_ = BlendMode::Normal;
     bool captureActive_ = false;
 };
 
-class RecordingRenderer final : public Renderer {
+class RecordingCanvas final : public StubCanvas {
   public:
     struct RectDraw {
         Rect rect {};
@@ -398,8 +397,8 @@ class RecordingRenderer final : public Renderer {
     };
 
     struct ImageDraw {
-        Rect rect {};
-        ImageFillMode fillMode = ImageFillMode::Cover;
+        Rect src {};
+        Rect dst {};
         Point translation {};
     };
 
@@ -412,6 +411,8 @@ class RecordingRenderer final : public Renderer {
     std::function<bool(Rect)> quickRejectHandler;
     int saveCalls = 0;
     int restoreCalls = 0;
+
+    std::unique_ptr<RecordedOps> beginRecordedOpsCapture() override { return nullptr; }
 
     void save() override {
         ++saveCalls;
@@ -436,7 +437,6 @@ class RecordingRenderer final : public Renderer {
         return quickRejectHandler ? quickRejectHandler(rect) : false;
     }
     void setOpacity(float opacity) override { opacities_.back() = opacity; }
-    void setBlendMode(BlendMode) override {}
 
     void drawRect(Rect const &rect, CornerRadius const &, FillStyle const &, StrokeStyle const &, ShadowStyle const &) override {
         rectDraws.push_back({rect, transforms_.back().apply(Point {}), opacities_.back()});
@@ -446,10 +446,12 @@ class RecordingRenderer final : public Renderer {
         pathDraws.push_back({transforms_.back().apply(Point {}), opacities_.back()});
     }
 
-    void drawTextLayout(TextLayout const &) override { textTranslations.push_back(transforms_.back().apply(Point {})); }
+    void drawTextLayout(TextLayout const &, Point origin) override {
+        textTranslations.push_back(transforms_.back().apply(origin));
+    }
 
-    void drawImage(Image const &, Rect const &rect, ImageFillMode fillMode) override {
-        imageDraws.push_back({rect, fillMode, transforms_.back().apply(Point {})});
+    void drawImage(Image const &, Rect const &src, Rect const &dst, CornerRadius const &, float) override {
+        imageDraws.push_back({src, dst, transforms_.back().apply(Point {})});
     }
 
   private:
@@ -457,22 +459,20 @@ class RecordingRenderer final : public Renderer {
     std::vector<float> opacities_ {1.f};
 };
 
-class PreparedCountingRenderer final : public Renderer {
+class PreparedCountingCanvas final : public StubCanvas {
   public:
-    explicit PreparedCountingRenderer(DpiOnlyCanvas* canvas = nullptr) : canvas_(canvas) {}
-
     struct PreparedMarker final : public PreparedRenderOps {
-        explicit PreparedMarker(PreparedCountingRenderer &owner)
+        explicit PreparedMarker(PreparedCountingCanvas &owner)
             : owner_(owner) {}
 
-        bool replay(Renderer &) const override {
+        bool replay(Canvas &) const override {
             ++owner_.replayCalls;
             owner_.replayTranslations.push_back(owner_.transforms_.back().apply(Point {}));
             return true;
         }
 
       private:
-        PreparedCountingRenderer &owner_;
+        PreparedCountingCanvas &owner_;
     };
 
     int prepareCalls = 0;
@@ -488,28 +488,19 @@ class PreparedCountingRenderer final : public Renderer {
     }
     void translate(Point offset) override { transforms_.back() = transforms_.back() * Mat3::translate(offset); }
     void transform(Mat3 const &matrix) override { transforms_.back() = transforms_.back() * matrix; }
-    void clipRect(Rect, CornerRadius const &, bool) override {}
-    bool quickReject(Rect) const override { return false; }
-    void setOpacity(float) override {}
-    void setBlendMode(BlendMode) override {}
 
     void drawRect(Rect const &, CornerRadius const &, FillStyle const &, StrokeStyle const &, ShadowStyle const &) override {
-        ++fallbackRectDraws;
+        if (!captureActive()) {
+            ++fallbackRectDraws;
+        }
     }
 
-    void drawPath(Path const &, FillStyle const &, StrokeStyle const &, ShadowStyle const &) override {}
-    void drawTextLayout(TextLayout const &) override {}
-    void drawImage(Image const &, Rect const &, ImageFillMode) override {}
-
-    std::unique_ptr<PreparedRenderOps> prepare(SceneNode const &) override {
+    std::unique_ptr<PreparedRenderOps> finalizeRecordedOps(std::unique_ptr<RecordedOps>) override {
         ++prepareCalls;
         return std::make_unique<PreparedMarker>(*this);
     }
 
-    Canvas* canvas() noexcept override { return canvas_; }
-
   private:
-    DpiOnlyCanvas* canvas_ = nullptr;
     std::vector<Mat3> transforms_ {Mat3::identity()};
 };
 
@@ -517,7 +508,7 @@ class ThrowingPreparedNode final : public SceneNode {
   public:
     ThrowingPreparedNode() : SceneNode(SceneNodeKind::Render, Rect {0.f, 0.f, 20.f, 20.f}) {}
 
-    void render(Renderer &) const override {
+    void render(Canvas &) const override {
         throw std::runtime_error("render failed");
     }
 
@@ -605,10 +596,9 @@ TEST_CASE("SceneRenderer ends recorded-ops capture when prepare render throws") 
     root->appendChild(std::make_unique<ThrowingPreparedNode>());
 
     SceneGraph graph {std::move(root)};
-    DpiOnlyCanvas canvas;
-    SceneRenderer sceneRenderer {canvas};
+    StubCanvas canvas;
 
-    CHECK_THROWS_AS(sceneRenderer.render(graph), std::runtime_error);
+    CHECK_THROWS_AS(scenegraph::render(canvas, graph), std::runtime_error);
     CHECK_FALSE(canvas.captureActive());
 
     std::unique_ptr<RecordedOps> recorded = canvas.beginRecordedOpsCapture();
@@ -624,14 +614,13 @@ TEST_CASE("SceneRenderer accumulates parent-space bounds as local translations")
     root->appendChild(std::move(panel));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.rectDraws.size() == 1);
-    CHECK(renderer.rectDraws[0].translation == Point {30.f, 51.f});
-    CHECK(renderer.rectDraws[0].rect == Rect::sharp(0.f, 0.f, 100.f, 50.f));
+    REQUIRE(canvas.rectDraws.size() == 1);
+    CHECK(canvas.rectDraws[0].translation == Point {30.f, 51.f});
+    CHECK(canvas.rectDraws[0].rect == Rect::sharp(0.f, 0.f, 100.f, 50.f));
 }
 
 TEST_CASE("SceneRenderer skips stack pushes for identity group nodes") {
@@ -641,15 +630,14 @@ TEST_CASE("SceneRenderer skips stack pushes for identity group nodes") {
     root->appendChild(std::move(panel));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    CHECK(renderer.saveCalls == 1);
-    CHECK(renderer.restoreCalls == 1);
-    REQUIRE(renderer.rectDraws.size() == 1);
-    CHECK(renderer.rectDraws[0].translation == Point {30.f, 51.f});
+    CHECK(canvas.saveCalls == 1);
+    CHECK(canvas.restoreCalls == 1);
+    REQUIRE(canvas.rectDraws.size() == 1);
+    CHECK(canvas.rectDraws[0].translation == Point {30.f, 51.f});
 }
 
 TEST_CASE("TextNode renders its stored layout in node-local space") {
@@ -660,13 +648,12 @@ TEST_CASE("TextNode renders its stored layout in node-local space") {
     root->appendChild(std::make_unique<TextNode>(Rect {12.f, 18.f, 80.f, 20.f}, layout));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.textTranslations.size() == 1);
-    CHECK(renderer.textTranslations[0] == Point {12.f, 18.f});
+    REQUIRE(canvas.textTranslations.size() == 1);
+    CHECK(canvas.textTranslations[0] == Point {12.f, 18.f});
 }
 
 TEST_CASE("TextNode prepared render ops are keyed by layout and dpi scale") {
@@ -679,27 +666,25 @@ TEST_CASE("TextNode prepared render ops are keyed by layout and dpi scale") {
     root->appendChild(std::move(text));
 
     SceneGraph graph {std::move(root)};
-    DpiOnlyCanvas canvas;
-    PreparedCountingRenderer renderer {&canvas};
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
-    int const firstPrepareCount = renderer.prepareCalls;
+    scenegraph::render(canvas, graph);
+    int const firstPrepareCount = canvas.prepareCalls;
     REQUIRE(firstPrepareCount > 0);
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == firstPrepareCount);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == firstPrepareCount);
 
     canvas.updateDpiScale(2.f, 2.f);
-    sceneRenderer.render(graph);
-    int const dpiPrepareCount = renderer.prepareCalls;
+    scenegraph::render(canvas, graph);
+    int const dpiPrepareCount = canvas.prepareCalls;
     CHECK(dpiPrepareCount > firstPrepareCount);
 
     auto nextLayout = std::make_shared<TextLayout>();
     nextLayout->measuredSize = Size {72.f, 20.f};
     textNode->setLayout(nextLayout);
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls > dpiPrepareCount);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls > dpiPrepareCount);
 }
 
 TEST_CASE("TextNode prepared render ops key survives TextLayout address reuse") {
@@ -741,17 +726,16 @@ TEST_CASE("RectNode clipping scopes child traversal to the node bounds") {
     root->appendChild(std::move(container));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.clipDraws.size() == 1);
-    CHECK(renderer.clipDraws[0].translation == Point {10.f, 20.f});
-    CHECK(renderer.clipDraws[0].rect == Rect::sharp(0.f, 0.f, 90.f, 60.f));
-    CHECK(renderer.clipDraws[0].cornerRadius == CornerRadius {6.f});
-    REQUIRE(renderer.textTranslations.size() == 1);
-    CHECK(renderer.textTranslations[0] == Point {15.f, 27.f});
+    REQUIRE(canvas.clipDraws.size() == 1);
+    CHECK(canvas.clipDraws[0].translation == Point {10.f, 20.f});
+    CHECK(canvas.clipDraws[0].rect == Rect::sharp(0.f, 0.f, 90.f, 60.f));
+    CHECK(canvas.clipDraws[0].cornerRadius == CornerRadius {6.f});
+    REQUIRE(canvas.textTranslations.size() == 1);
+    CHECK(canvas.textTranslations[0] == Point {15.f, 27.f});
 }
 
 TEST_CASE("PathNode renders through the scenegraph renderer") {
@@ -767,13 +751,12 @@ TEST_CASE("PathNode renders through the scenegraph renderer") {
         ShadowStyle::none()));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.pathDraws.size() == 1);
-    CHECK(renderer.pathDraws[0].translation == Point {18.f, 20.f});
+    REQUIRE(canvas.pathDraws.size() == 1);
+    CHECK(canvas.pathDraws[0].translation == Point {18.f, 20.f});
 }
 
 TEST_CASE("ImageNode renders through the scenegraph renderer with its fill mode") {
@@ -782,15 +765,14 @@ TEST_CASE("ImageNode renders through the scenegraph renderer with its fill mode"
     root->appendChild(std::make_unique<ImageNode>(Rect {10.f, 14.f, 64.f, 40.f}, source, ImageFillMode::Fit));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.imageDraws.size() == 1);
-    CHECK(renderer.imageDraws[0].translation == Point {18.f, 20.f});
-    CHECK(renderer.imageDraws[0].rect == Rect::sharp(0.f, 0.f, 64.f, 40.f));
-    CHECK(renderer.imageDraws[0].fillMode == ImageFillMode::Fit);
+    REQUIRE(canvas.imageDraws.size() == 1);
+    CHECK(canvas.imageDraws[0].translation == Point {18.f, 20.f});
+    CHECK(canvas.imageDraws[0].dst == Rect::sharp(0.f, 0.f, 64.f, 40.f));
+    CHECK(canvas.imageDraws[0].src == Rect::sharp(0.f, -10.f, 320.f, 200.f));
 }
 
 TEST_CASE("RectNode subtree opacity multiplies through descendants") {
@@ -803,14 +785,13 @@ TEST_CASE("RectNode subtree opacity multiplies through descendants") {
     root->appendChild(std::move(parent));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    RecordingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.rectDraws.size() == 2);
-    CHECK(renderer.rectDraws[0].opacity == doctest::Approx(0.5f));
-    CHECK(renderer.rectDraws[1].opacity == doctest::Approx(0.125f));
+    REQUIRE(canvas.rectDraws.size() == 2);
+    CHECK(canvas.rectDraws[0].opacity == doctest::Approx(0.5f));
+    CHECK(canvas.rectDraws[1].opacity == doctest::Approx(0.125f));
 }
 
 TEST_CASE("Scenegraph hit testing honors node transforms") {
@@ -911,22 +892,21 @@ TEST_CASE("SceneRenderer quick reject uses overflowing group visual bounds") {
     root->appendChild(std::move(group));
 
     SceneGraph graph {std::move(root)};
-    RecordingRenderer renderer;
+    RecordingCanvas canvas;
     auto sawSubtreeBounds = std::make_shared<bool>(false);
-    renderer.quickRejectHandler = [sawSubtreeBounds](Rect rect) {
+    canvas.quickRejectHandler = [sawSubtreeBounds](Rect rect) {
         if (rect == Rect::sharp(0.f, 0.f, 100.f, 20.f)) {
             *sawSubtreeBounds = true;
         }
         return !*sawSubtreeBounds &&
                rect.x == 0.f && rect.y == 0.f && rect.width == 20.f && rect.height == 20.f;
     };
-    SceneRenderer sceneRenderer {renderer};
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
-    REQUIRE(renderer.rectDraws.size() == 1);
-    CHECK(renderer.rectDraws[0].translation == Point {80.f, 0.f});
-    CHECK(std::any_of(renderer.quickRejects.begin(), renderer.quickRejects.end(), [](Rect rect) {
+    REQUIRE(canvas.rectDraws.size() == 1);
+    CHECK(canvas.rectDraws[0].translation == Point {80.f, 0.f});
+    CHECK(std::any_of(canvas.quickRejects.begin(), canvas.quickRejects.end(), [](Rect rect) {
         return rect == Rect::sharp(0.f, 0.f, 100.f, 20.f);
     }));
 }
@@ -960,50 +940,6 @@ TEST_CASE("subtree visual bounds are cached and invalidated by subtree mutations
           Rect::sharp(0.f, 0.f, 35.f, 10.f));
     CHECK(rootBoundsCalls == 2);
     CHECK(childBoundsCalls == 2);
-}
-
-TEST_CASE("subtree raster-cache predicate is memoized until structural mutation") {
-    auto root = std::make_unique<SceneNode>(Rect {0.f, 0.f, 100.f, 100.f});
-    auto branch = std::make_unique<SceneNode>(Rect {0.f, 0.f, 80.f, 80.f});
-    SceneNode* branchNode = branch.get();
-    auto leaf = std::make_unique<RectNode>(
-        Rect {4.f, 5.f, 20.f, 12.f}, FillStyle::solid(Colors::red));
-    RectNode* leafNode = leaf.get();
-    branch->appendChild(std::move(leaf));
-    root->appendChild(std::move(branch));
-
-    lambdaui::scenegraph::detail::resetSubtreeRasterCacheComputeCountForTesting();
-    CHECK_FALSE(lambdaui::scenegraph::detail::subtreeHasRasterCache(*root));
-    std::uint64_t const firstComputeCount =
-        lambdaui::scenegraph::detail::subtreeRasterCacheComputeCountForTesting();
-    CHECK(firstComputeCount > 0);
-
-    CHECK_FALSE(lambdaui::scenegraph::detail::subtreeHasRasterCache(*root));
-    CHECK(lambdaui::scenegraph::detail::subtreeRasterCacheComputeCountForTesting() ==
-          firstComputeCount);
-
-    leafNode->setFill(FillStyle::solid(Colors::blue));
-    CHECK_FALSE(lambdaui::scenegraph::detail::subtreeHasRasterCache(*root));
-    CHECK(lambdaui::scenegraph::detail::subtreeRasterCacheComputeCountForTesting() ==
-          firstComputeCount);
-
-    auto raster = std::make_unique<RasterCacheNode>(Rect {0.f, 0.f, 10.f, 10.f});
-    RasterCacheNode* rasterNode = raster.get();
-    branchNode->appendChild(std::move(raster));
-    CHECK(lambdaui::scenegraph::detail::subtreeHasRasterCache(*root));
-    std::uint64_t const afterAddComputeCount =
-        lambdaui::scenegraph::detail::subtreeRasterCacheComputeCountForTesting();
-    CHECK(afterAddComputeCount > firstComputeCount);
-
-    CHECK(lambdaui::scenegraph::detail::subtreeHasRasterCache(*root));
-    CHECK(lambdaui::scenegraph::detail::subtreeRasterCacheComputeCountForTesting() ==
-          afterAddComputeCount);
-
-    std::unique_ptr<SceneNode> removed = branchNode->removeChild(*rasterNode);
-    REQUIRE(removed.get() == rasterNode);
-    CHECK_FALSE(lambdaui::scenegraph::detail::subtreeHasRasterCache(*root));
-    CHECK(lambdaui::scenegraph::detail::subtreeRasterCacheComputeCountForTesting() >
-          afterAddComputeCount);
 }
 
 TEST_CASE("SceneNode setBounds position changes dirty the owning subtree") {
@@ -1111,41 +1047,40 @@ TEST_CASE("SceneRenderer reuses prepared ops for position-only changes and rebui
     root->appendChild(std::move(rect));
 
     SceneGraph graph {std::move(root)};
-    PreparedCountingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 1);
-    CHECK(renderer.replayCalls == 1);
-    CHECK(renderer.fallbackRectDraws == 0);
-    REQUIRE(renderer.replayTranslations.size() == 1);
-    CHECK(renderer.replayTranslations.back() == Point {10.f, 12.f});
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 1);
+    CHECK(canvas.replayCalls == 1);
+    CHECK(canvas.fallbackRectDraws == 0);
+    REQUIRE(canvas.replayTranslations.size() == 1);
+    CHECK(canvas.replayTranslations.back() == Point {10.f, 12.f});
 
     rectNode->setPosition(Point {40.f, 24.f});
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 1);
-    CHECK(renderer.replayCalls == 2);
-    CHECK(renderer.fallbackRectDraws == 0);
-    REQUIRE(renderer.replayTranslations.size() == 2);
-    CHECK(renderer.replayTranslations.back() == Point {40.f, 24.f});
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 1);
+    CHECK(canvas.replayCalls == 2);
+    CHECK(canvas.fallbackRectDraws == 0);
+    REQUIRE(canvas.replayTranslations.size() == 2);
+    CHECK(canvas.replayTranslations.back() == Point {40.f, 24.f});
 
     rectNode->setClipsContents(true);
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 1);
-    CHECK(renderer.replayCalls == 3);
-    CHECK(renderer.fallbackRectDraws == 0);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 1);
+    CHECK(canvas.replayCalls == 3);
+    CHECK(canvas.fallbackRectDraws == 0);
 
     rectNode->setFill(FillStyle::solid(Colors::blue));
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 2);
-    CHECK(renderer.replayCalls == 4);
-    CHECK(renderer.fallbackRectDraws == 0);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 2);
+    CHECK(canvas.replayCalls == 4);
+    CHECK(canvas.fallbackRectDraws == 0);
 
     rectNode->setSize(Size {64.f, 30.f});
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 3);
-    CHECK(renderer.replayCalls == 5);
-    CHECK(renderer.fallbackRectDraws == 0);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 3);
+    CHECK(canvas.replayCalls == 5);
+    CHECK(canvas.fallbackRectDraws == 0);
 }
 
 TEST_CASE("SceneRenderer does not reprepare parent paint for child-only content changes") {
@@ -1157,19 +1092,18 @@ TEST_CASE("SceneRenderer does not reprepare parent paint for child-only content 
     root->appendChild(std::move(panel));
 
     SceneGraph graph {std::move(root)};
-    PreparedCountingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 2);
-    CHECK(renderer.replayCalls == 2);
-    CHECK(renderer.fallbackRectDraws == 0);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 2);
+    CHECK(canvas.replayCalls == 2);
+    CHECK(canvas.fallbackRectDraws == 0);
 
     childNode->setFill(FillStyle::solid(Colors::blue));
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 3);
-    CHECK(renderer.replayCalls == 4);
-    CHECK(renderer.fallbackRectDraws == 0);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 3);
+    CHECK(canvas.replayCalls == 4);
+    CHECK(canvas.fallbackRectDraws == 0);
 }
 
 TEST_CASE("SceneGraph invalidates prepared render caches") {
@@ -1180,26 +1114,25 @@ TEST_CASE("SceneGraph invalidates prepared render caches") {
     root->appendChild(std::move(rect));
 
     SceneGraph graph {std::move(root)};
-    PreparedCountingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 1);
-    CHECK(renderer.replayCalls == 1);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 1);
+    CHECK(canvas.replayCalls == 1);
     CHECK_FALSE(graph.root().isSubtreeDirty());
     CHECK_FALSE(rectNode->isDirty());
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 1);
-    CHECK(renderer.replayCalls == 2);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 1);
+    CHECK(canvas.replayCalls == 2);
 
     graph.invalidateRenderCaches();
     CHECK(graph.root().isSubtreeDirty());
     CHECK(rectNode->isDirty());
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 2);
-    CHECK(renderer.replayCalls == 3);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 2);
+    CHECK(canvas.replayCalls == 3);
     CHECK_FALSE(graph.root().isSubtreeDirty());
     CHECK_FALSE(rectNode->isDirty());
 }
@@ -1212,13 +1145,12 @@ TEST_CASE("RasterCacheNode bypasses prepared ops for descendants") {
     root->appendChild(std::move(raster));
 
     SceneGraph graph {std::move(root)};
-    PreparedCountingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 0);
-    CHECK(renderer.replayCalls == 0);
-    CHECK(renderer.fallbackRectDraws == 1);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 0);
+    CHECK(canvas.replayCalls == 0);
+    CHECK(canvas.fallbackRectDraws == 1);
 }
 
 TEST_CASE("SceneGraph invalidates raster cache boundaries") {
@@ -1230,12 +1162,11 @@ TEST_CASE("SceneGraph invalidates raster cache boundaries") {
     root->appendChild(std::move(raster));
 
     SceneGraph graph {std::move(root)};
-    PreparedCountingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 0);
-    CHECK(renderer.fallbackRectDraws == 1);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 0);
+    CHECK(canvas.fallbackRectDraws == 1);
     CHECK_FALSE(rasterNode->isDirty());
 
     rasterNode->setCachedImage(std::make_shared<DummyImage>(Size{240.f, 160.f}),
@@ -1249,9 +1180,9 @@ TEST_CASE("SceneGraph invalidates raster cache boundaries") {
     CHECK_FALSE(rasterNode->cachedImage());
     CHECK_FALSE(rasterNode->hasValidCache(Size{120.f, 80.f}, 2.f));
 
-    sceneRenderer.render(graph);
-    CHECK(renderer.prepareCalls == 0);
-    CHECK(renderer.fallbackRectDraws == 2);
+    scenegraph::render(canvas, graph);
+    CHECK(canvas.prepareCalls == 0);
+    CHECK(canvas.fallbackRectDraws == 2);
     CHECK_FALSE(rasterNode->isDirty());
 }
 
@@ -1265,10 +1196,9 @@ TEST_CASE("RasterCacheNode prepare pass clears descendant dirty flags") {
     root->appendChild(std::move(raster));
 
     SceneGraph graph {std::move(root)};
-    PreparedCountingRenderer renderer;
-    SceneRenderer sceneRenderer {renderer};
+    PreparedCountingCanvas canvas;
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
     CHECK_FALSE(leafNode->isDirty());
     CHECK_FALSE(leafNode->isSubtreeDirty());
@@ -1277,7 +1207,7 @@ TEST_CASE("RasterCacheNode prepare pass clears descendant dirty flags") {
     REQUIRE(leafNode->isDirty());
     REQUIRE(leafNode->isSubtreeDirty());
 
-    sceneRenderer.render(graph);
+    scenegraph::render(canvas, graph);
 
     CHECK_FALSE(leafNode->isDirty());
     CHECK_FALSE(leafNode->isSubtreeDirty());

@@ -26,17 +26,10 @@ class Window;
 class Canvas;
 
 namespace scenegraph {
-class Renderer;
-
-class PreparedRenderOps;
-}
-
-namespace scenegraph {
 
 class PreparedRenderOps {
 public:
   virtual ~PreparedRenderOps() = default;
-  virtual bool replay(Renderer& renderer) const;
   virtual bool replay(Canvas& canvas) const {
     (void)canvas;
     return false;

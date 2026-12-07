@@ -27,7 +27,7 @@ class ImageNode final : public SceneNode {
     void setImage(std::shared_ptr<Image const> image);
     void setFillMode(ImageFillMode fillMode);
 
-    void render(Renderer &renderer) const override;
+    void render(Canvas &canvas) const override;
 
   private:
     std::shared_ptr<Image const> image_{};

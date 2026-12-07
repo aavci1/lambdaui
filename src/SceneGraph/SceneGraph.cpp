@@ -1,8 +1,8 @@
 #include <Lambda/SceneGraph/SceneGraph.hpp>
 
+#include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/RasterCacheNode.hpp>
 #include <Lambda/SceneGraph/RectNode.hpp>
-#include <Lambda/SceneGraph/Renderer.hpp>
 #include <Lambda/SceneGraph/SceneNode.hpp>
 
 #include "SceneGraph/SceneNodeInternal.hpp"

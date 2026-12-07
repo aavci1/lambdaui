@@ -1,5 +1,5 @@
+#include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/PathNode.hpp>
-#include <Lambda/SceneGraph/Renderer.hpp>
 
 #include <utility>
 
@@ -66,8 +66,8 @@ Rect PathNode::localBounds() const noexcept {
     return path_.getBounds();
 }
 
-void PathNode::render(Renderer& renderer) const {
-    renderer.drawPath(path_, fill_, stroke_, shadow_);
+void PathNode::render(Canvas& canvas) const {
+    canvas.drawPath(path_, fill_, stroke_, shadow_);
 }
 
 } // namespace lambdaui::scenegraph

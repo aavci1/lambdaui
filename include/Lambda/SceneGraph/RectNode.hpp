@@ -42,7 +42,7 @@ class RectNode final : public SceneNode {
     std::uint64_t opacityLayerRasterizeCount() const noexcept;
 
     Rect localBounds() const noexcept override;
-    void render(Renderer &renderer) const override;
+    void render(Canvas &canvas) const override;
     bool canPrepareRenderOps() const noexcept override;
     bool clipsChildVisualBounds() const noexcept override { return clipsContents_; }
 
@@ -54,7 +54,7 @@ class RectNode final : public SceneNode {
     bool clipsContents_ = false;
     bool flattenOpacity_ = kFlattenOpacityByDefault;
     float opacity_ = 1.f;
-    mutable RasterizedLayerCache opacityLayerCache_{};
+    mutable std::unique_ptr<RasterizedLayerCache> opacityLayerCache_{};
 };
 
 } // namespace lambdaui::scenegraph

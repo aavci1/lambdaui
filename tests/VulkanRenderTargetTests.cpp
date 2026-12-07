@@ -388,8 +388,7 @@ struct HeadlessVulkanTarget {
     canvas->updateDpiScale(dpiScale, dpiScale);
     canvas->beginFrame();
     canvas->clear(clearColor);
-    SceneRenderer renderer{*canvas};
-    renderer.render(graph);
+    scenegraph::render(*canvas, graph);
     canvas->present();
     layout = finalLayout;
   }
@@ -1123,7 +1122,7 @@ TEST_CASE("Vulkan RenderTarget renders canvas ops into an offscreen image") {
       lambdaui::Rect{16.f, 16.f, 32.f, 32.f},
       lambdaui::FillStyle::solid(lambdaui::Color{1.f, 0.f, 0.f, 1.f})));
   SceneGraph graph{std::move(root)};
-  target.renderScene(graph);
+  scenegraph::render(target.canvas(), graph);
   target.endFrame();
 
   VulkanReadbackBuffer readback{physical, device, width * height * 4u};

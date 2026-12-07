@@ -5,4 +5,4 @@
 /// Public layout measurement protocol.
 
 #include <Lambda/Layout/LayoutHints.hpp>
-#include <Lambda/SceneGraph/LayoutConstraints.hpp>
+#include <Lambda/Core/Geometry.hpp>

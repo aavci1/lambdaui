@@ -1,9 +1,8 @@
 #include <Lambda/SceneGraph/SceneNode.hpp>
 
+#include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/Interaction.hpp>
-#include <Lambda/SceneGraph/Renderer.hpp>
 
-#include "SceneGraph/LayoutDebugHooks.hpp"
 #include "SceneGraph/SceneNodeInternal.hpp"
 
 #include <algorithm>
@@ -121,19 +120,20 @@ Size SceneNode::size() const noexcept {
 }
 
 Mat3 const &SceneNode::transform() const noexcept {
-    return transform_;
+    static Mat3 const kIdentity = Mat3::identity();
+    return transform_ ? *transform_ : kIdentity;
 }
 
 bool SceneNode::isDirty() const noexcept {
-    return ownPaintingDirty_;
+    return (dirtyFlags_ & kOwnPaintingDirty) != 0;
 }
 
 bool SceneNode::isSubtreeDirty() const noexcept {
-    return subtreeDirty_;
+    return (dirtyFlags_ & kSubtreeDirty) != 0;
 }
 
 bool SceneNode::isSubtreeLayoutDirty() const noexcept {
-    return subtreeLayoutDirty_;
+    return (dirtyFlags_ & kSubtreeLayoutDirty) != 0;
 }
 
 std::uint32_t SceneNode::layoutRevision() const noexcept {
@@ -189,11 +189,20 @@ void SceneNode::setSize(Size size) {
 }
 
 void SceneNode::setTransform(Mat3 const &transformValue) {
-    if (std::equal(std::begin(transform_.m), std::end(transform_.m),
+    static Mat3 const kIdentity = Mat3::identity();
+    Mat3 const &current = transform_ ? *transform_ : kIdentity;
+    if (std::equal(std::begin(current.m), std::end(current.m),
                    std::begin(transformValue.m))) {
         return;
     }
-    transform_ = transformValue;
+    if (std::equal(std::begin(kIdentity.m), std::end(kIdentity.m),
+                   std::begin(transformValue.m))) {
+        transform_.reset();
+    } else if (transform_) {
+        *transform_ = transformValue;
+    } else {
+        transform_ = std::make_unique<Mat3>(transformValue);
+    }
     markSubtreeDirty();
 }
 
@@ -248,24 +257,20 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
     }
     bool const effectiveStoreConstraints = storeConstraints && gTransientRelayoutDepth == 0;
     if (effectiveStoreConstraints && hasLayoutConstraints_ &&
-        sameLayoutConstraints(layoutConstraints_, constraints) && !subtreeLayoutDirty_) {
+        sameLayoutConstraints(layoutConstraints_, constraints) &&
+        (dirtyFlags_ & kSubtreeLayoutDirty) == 0) {
         return true;
     }
     if (effectiveStoreConstraints) {
         setLayoutConstraints(constraints);
     }
-    bool const shouldDump = ::lambdaui::layoutDebugEnabled() && gRelayoutDepth == 0;
     {
         RelayoutDepthScope const depthScope;
         TransientRelayoutScope const transientScope{!storeConstraints};
         (*relayout_)(constraints);
     }
     if (effectiveStoreConstraints) {
-        subtreeLayoutDirty_ = false;
-    }
-    if (shouldDump && gRelayoutDepth == 0) {
-        layoutDebugDumpAttached(storeConstraints ? "scene-node-relayout"
-                                                : "scene-node-transient-relayout");
+        dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ & ~kSubtreeLayoutDirty);
     }
     return true;
 }
@@ -379,7 +384,7 @@ Rect SceneNode::localBounds() const noexcept {
     return Rect::sharp(0.f, 0.f, bounds_.width, bounds_.height);
 }
 
-void SceneNode::render(Renderer &) const {}
+void SceneNode::render(Canvas &) const {}
 
 bool SceneNode::canPrepareRenderOps() const noexcept {
     return true;
@@ -390,7 +395,7 @@ std::uint64_t SceneNode::preparedRenderOpsKey(float) const noexcept {
 }
 
 void SceneNode::markDirty() noexcept {
-    ownPaintingDirty_ = true;
+    dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ | kOwnPaintingDirty);
     markSubtreeDirty();
 }
 
@@ -398,12 +403,12 @@ void SceneNode::markSubtreeDirty() noexcept {
     for (SceneNode *node = this; node; node = node->parent_) {
         bool const hadCachedSubtreeBounds = node->cachedSubtreeVisualBounds_.has_value();
         node->cachedSubtreeVisualBounds_.reset();
-        if (node->subtreeDirty_) {
+        if ((node->dirtyFlags_ & kSubtreeDirty) != 0) {
             if (node != this && !hadCachedSubtreeBounds) {
                 break;
             }
         } else {
-            node->subtreeDirty_ = true;
+            node->dirtyFlags_ = static_cast<std::uint8_t>(node->dirtyFlags_ | kSubtreeDirty);
         }
     }
 }
@@ -411,16 +416,15 @@ void SceneNode::markSubtreeDirty() noexcept {
 void SceneNode::markSubtreeLayoutDirty() noexcept {
     for (SceneNode *node = this; node; node = node->parent_) {
         ++node->layoutRevision_;
-        node->subtreeLayoutDirty_ = true;
+        node->dirtyFlags_ = static_cast<std::uint8_t>(node->dirtyFlags_ | kSubtreeLayoutDirty);
     }
 }
 
 void SceneNode::invalidateStructuralCaches() noexcept {
     for (SceneNode *node = this; node; node = node->parent_) {
-        node->cachedSubtreeHasRasterCache_.reset();
-        node->structuralDirty_ = true;
         ++node->layoutRevision_;
-        node->subtreeLayoutDirty_ = true;
+        node->dirtyFlags_ = static_cast<std::uint8_t>(
+            node->dirtyFlags_ | kStructuralDirty | kSubtreeLayoutDirty);
     }
 }
 
@@ -433,43 +437,24 @@ void detail::SceneNodeAccess::markSubtreeDirty(SceneNode &node) noexcept {
 }
 
 void detail::SceneNodeAccess::clearDirty(SceneNode const &node) noexcept {
-    node.ownPaintingDirty_ = false;
+    node.dirtyFlags_ = static_cast<std::uint8_t>(node.dirtyFlags_ & ~SceneNode::kOwnPaintingDirty);
 }
 
 bool detail::SceneNodeAccess::ownPaintingDirty(SceneNode const &node) noexcept {
-    return node.ownPaintingDirty_;
+    return (node.dirtyFlags_ & SceneNode::kOwnPaintingDirty) != 0;
 }
 
 bool detail::SceneNodeAccess::subtreeDirty(SceneNode const &node) noexcept {
-    return node.subtreeDirty_;
+    return (node.dirtyFlags_ & SceneNode::kSubtreeDirty) != 0;
 }
 
 bool detail::SceneNodeAccess::structuralDirty(SceneNode const &node) noexcept {
-    return node.structuralDirty_;
+    return (node.dirtyFlags_ & SceneNode::kStructuralDirty) != 0;
 }
 
 void detail::SceneNodeAccess::clearSubtreeDirty(SceneNode const &node) noexcept {
-    node.subtreeDirty_ = false;
-    node.structuralDirty_ = false;
-}
-
-bool detail::SceneNodeAccess::preparedGroupCacheOnCooldown(SceneNode const &node) noexcept {
-    return node.preparedGroupCacheCooldown_ > 0;
-}
-
-void detail::SceneNodeAccess::startPreparedGroupCacheCooldown(SceneNode const &node) noexcept {
-    // Suppression is the cooldown window before a dirty animated group may be recached.
-    node.preparedGroupCacheCooldown_ = 2;
-}
-
-std::uint8_t detail::SceneNodeAccess::preparedGroupCacheCooldown(SceneNode const &node) noexcept {
-    return node.preparedGroupCacheCooldown_;
-}
-
-void detail::SceneNodeAccess::decrementPreparedGroupCacheCooldown(SceneNode const &node) noexcept {
-    if (node.preparedGroupCacheCooldown_ > 0) {
-        --node.preparedGroupCacheCooldown_;
-    }
+    node.dirtyFlags_ = static_cast<std::uint8_t>(
+        node.dirtyFlags_ & ~(SceneNode::kSubtreeDirty | SceneNode::kStructuralDirty));
 }
 
 std::uint64_t detail::SceneNodeAccess::preparedRenderOpsKey(SceneNode const &node) noexcept {

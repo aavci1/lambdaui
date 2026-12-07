@@ -27,7 +27,7 @@ public:
   void setCachedImage(std::shared_ptr<Image> image, Size logicalSize, float dpiScale) const;
   void noteRasterized() const;
 
-  void render(Renderer& renderer) const override;
+  void render(Canvas& canvas) const override;
   bool canPrepareRenderOps() const noexcept override;
 
 private:

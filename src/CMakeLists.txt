@@ -41,7 +41,6 @@ set(LAMBDA_SCENEGRAPH_SOURCES
   SceneGraph/ImageNode.cpp
   SceneGraph/PathNode.cpp
   SceneGraph/RenderNode.cpp
-  SceneGraph/RenderTargetScene.cpp
   SceneGraph/SceneGraph.cpp
   SceneGraph/SceneInteraction.cpp
   SceneGraph/SceneRenderer.cpp

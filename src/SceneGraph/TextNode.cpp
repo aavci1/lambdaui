@@ -1,4 +1,4 @@
-#include <Lambda/SceneGraph/Renderer.hpp>
+#include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/TextNode.hpp>
 
 #include <cstddef>
@@ -40,11 +40,11 @@ void TextNode::setLayout(std::shared_ptr<TextLayout const> layout) {
     markDirty();
 }
 
-void TextNode::render(Renderer &renderer) const {
+void TextNode::render(Canvas &canvas) const {
     if (!layout_) {
         return;
     }
-    renderer.drawTextLayout(*layout_);
+    canvas.drawTextLayout(*layout_, Point{});
 }
 
 bool TextNode::canPrepareRenderOps() const noexcept {

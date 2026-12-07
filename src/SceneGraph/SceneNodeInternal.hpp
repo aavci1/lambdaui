@@ -18,10 +18,6 @@ struct SceneNodeAccess {
     static bool subtreeDirty(SceneNode const &node) noexcept;
     static bool structuralDirty(SceneNode const &node) noexcept;
     static void clearSubtreeDirty(SceneNode const &node) noexcept;
-    static bool preparedGroupCacheOnCooldown(SceneNode const &node) noexcept;
-    static void startPreparedGroupCacheCooldown(SceneNode const &node) noexcept;
-    static std::uint8_t preparedGroupCacheCooldown(SceneNode const &node) noexcept;
-    static void decrementPreparedGroupCacheCooldown(SceneNode const &node) noexcept;
     static std::uint64_t preparedRenderOpsKey(SceneNode const &node) noexcept;
     static void setPreparedRenderOpsKey(SceneNode const &node, std::uint64_t key) noexcept;
     static std::unique_ptr<PreparedRenderOps>& preparedRenderOps(SceneNode const &node) noexcept;

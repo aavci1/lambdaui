@@ -28,7 +28,7 @@ class PathNode final : public SceneNode {
     void setShadow(ShadowStyle shadow);
 
     Rect localBounds() const noexcept override;
-    void render(Renderer& renderer) const override;
+    void render(Canvas& canvas) const override;
 
   private:
     Path path_{};

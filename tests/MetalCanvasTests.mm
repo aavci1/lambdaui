@@ -262,8 +262,7 @@ struct HeadlessMetalTarget {
 
   void render(SceneGraph const& graph, Color clearColor) {
     begin(clearColor);
-    SceneRenderer renderer{canvas()};
-    renderer.render(graph);
+    scenegraph::render(canvas(), graph);
     end();
   }
 
@@ -380,11 +379,10 @@ TEST_CASE("MetalCanvas can render multiple queued frames without arena aliasing 
     StressScene scene = makeStressScene(textSystem, image);
     REQUIRE(scene.animatedGroup != nullptr);
 
-    SceneRenderer renderer{canvas};
     for (int frame = 0; frame < 18; ++frame) {
       scene.animatedGroup->setPosition(lambdaui::Point{0.f, static_cast<float>(frame % 3)});
       target.begin(Color{0.08f, 0.09f, 0.11f, 1.f});
-      renderer.render(*scene.graph);
+      scenegraph::render(canvas, *scene.graph);
       target.end();
     }
 
@@ -432,7 +430,7 @@ TEST_CASE("Metal RenderTarget renders canvas ops into an offscreen texture") {
         lambdaui::Rect{16.f, 16.f, 32.f, 32.f},
         lambdaui::FillStyle::solid(lambdaui::Color{1.f, 0.f, 0.f, 1.f})));
     SceneGraph graph{std::move(root)};
-    target.renderScene(graph);
+    scenegraph::render(target.canvas(), graph);
     target.endFrame();
 
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -889,17 +887,16 @@ TEST_CASE("SceneRenderer rasterizes RasterCacheNode into a reusable Metal image"
     root->appendChild(std::move(raster));
 
     SceneGraph graph{std::move(root)};
-    SceneRenderer renderer{canvas};
 
     target.begin(Colors::black);
-    renderer.render(graph);
+    scenegraph::render(canvas, graph);
     std::shared_ptr<Image> firstCache = rasterNode->cachedImage();
     REQUIRE(firstCache);
     CHECK(firstCache->size() == lambdaui::Size{160.f, 80.f});
     target.end();
 
     target.begin(Colors::black);
-    renderer.render(graph);
+    scenegraph::render(canvas, graph);
     CHECK(rasterNode->cachedImage() == firstCache);
     target.end();
   }

@@ -1,5 +1,5 @@
+#include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/RectNode.hpp>
-#include <Lambda/SceneGraph/Renderer.hpp>
 
 #include <algorithm>
 #include <utility>
@@ -125,36 +125,44 @@ void RectNode::setFlattenOpacity(bool flatten) noexcept {
 }
 
 void RectNode::invalidateOpacityLayerCache() const {
-    opacityLayerCache_.invalidate();
+    if (opacityLayerCache_) {
+        opacityLayerCache_->invalidate();
+    }
 }
 
 bool RectNode::hasValidOpacityLayerCache(Size logicalSize, float dpiScale) const noexcept {
-    return opacityLayerCache_.hasValid(logicalSize, dpiScale);
+    return opacityLayerCache_ && opacityLayerCache_->hasValid(logicalSize, dpiScale);
 }
 
 std::shared_ptr<Image> RectNode::opacityLayerImage() const noexcept {
-    return opacityLayerCache_.image();
+    return opacityLayerCache_ ? opacityLayerCache_->image() : nullptr;
 }
 
 void RectNode::setOpacityLayerImage(std::shared_ptr<Image> image, Size logicalSize, float dpiScale) const {
-    opacityLayerCache_.setImage(std::move(image), logicalSize, dpiScale);
+    if (!opacityLayerCache_) {
+        opacityLayerCache_ = std::make_unique<RasterizedLayerCache>();
+    }
+    opacityLayerCache_->setImage(std::move(image), logicalSize, dpiScale);
 }
 
 void RectNode::noteOpacityLayerRasterized() const {
-    opacityLayerCache_.noteRasterized();
+    if (!opacityLayerCache_) {
+        opacityLayerCache_ = std::make_unique<RasterizedLayerCache>();
+    }
+    opacityLayerCache_->noteRasterized();
 }
 
 std::uint64_t RectNode::opacityLayerRasterizeCount() const noexcept {
-    return opacityLayerCache_.rasterizeCount();
+    return opacityLayerCache_ ? opacityLayerCache_->rasterizeCount() : 0;
 }
 
 Rect RectNode::localBounds() const noexcept {
     return expandForShadow(Rect::sharp(0.f, 0.f, size().width, size().height), shadow_);
 }
 
-void RectNode::render(Renderer &renderer) const {
+void RectNode::render(Canvas &canvas) const {
     Rect const bounds = Rect::sharp(0.f, 0.f, size().width, size().height);
-    renderer.drawRect(bounds, cornerRadius_, fill_, stroke_, shadow_);
+    canvas.drawRect(bounds, cornerRadius_, fill_, stroke_, shadow_);
 }
 
 bool RectNode::canPrepareRenderOps() const noexcept {

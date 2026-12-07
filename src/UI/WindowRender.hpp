@@ -12,10 +12,9 @@ class OverlayManager;
 struct WindowBackground;
 namespace scenegraph {
 class SceneGraph;
-class SceneRenderer;
 }
 
-void renderWindowFrame(scenegraph::SceneRenderer& renderer, Canvas& canvas,
+void renderWindowFrame(Canvas& canvas,
                        std::optional<scenegraph::SceneGraph> const& sceneGraph,
                        Size windowSize, OverlayManager const& overlays,
                        WindowBackground const& background);

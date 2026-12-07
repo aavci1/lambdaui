@@ -32,7 +32,7 @@ class RenderNode final : public SceneNode {
     void setPurity(Purity purity);
     void invalidate();
 
-    void render(Renderer& renderer) const override;
+    void render(Canvas& canvas) const override;
     bool canPrepareRenderOps() const noexcept override;
 
   private:

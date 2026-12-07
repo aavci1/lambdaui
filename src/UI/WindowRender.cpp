@@ -13,7 +13,7 @@
 
 namespace lambdaui {
 
-void renderWindowFrame(scenegraph::SceneRenderer& renderer, Canvas& canvas,
+void renderWindowFrame(Canvas& canvas,
                        std::optional<scenegraph::SceneGraph> const& sceneGraph,
                        Size windowSize, OverlayManager const& overlays,
                        WindowBackground const& background) {
@@ -44,7 +44,7 @@ void renderWindowFrame(scenegraph::SceneRenderer& renderer, Canvas& canvas,
     phaseStart = std::chrono::steady_clock::now();
   }
   if (sceneGraph) {
-    renderer.render(*sceneGraph);
+    scenegraph::render(canvas, *sceneGraph);
   }
   if (traceResize) {
     sceneElapsed = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -56,7 +56,7 @@ void renderWindowFrame(scenegraph::SceneRenderer& renderer, Canvas& canvas,
     OverlayEntry const& entry = *up;
     canvas.save();
     canvas.transform(Mat3::translate(Point{entry.resolvedFrame.x, entry.resolvedFrame.y}));
-    renderer.render(entry.sceneGraph);
+    scenegraph::render(canvas, entry.sceneGraph);
     canvas.restore();
   }
   if (traceResize) {

@@ -403,7 +403,6 @@ std::unique_ptr<scenegraph::SceneNode> Svg::mount(MountContext& ctx) const {
   auto renderNode = std::make_unique<scenegraph::RenderNode>(
       Rect{0.f, 0.f, size.width, size.height}, std::move(draw));
   auto* rawRenderNode = renderNode.get();
-  rawRenderNode->setPurity(scenegraph::RenderNode::Purity::Pure);
   rawRenderNode->setLayoutConstraints(ctx.constraints());
   Rect const relayoutViewBox = viewBox;
   Size const relayoutIntrinsic = intrinsicSize;
@@ -419,16 +418,8 @@ std::unique_ptr<scenegraph::SceneNode> Svg::mount(MountContext& ctx) const {
 
   auto rasterNode = std::make_unique<scenegraph::RasterCacheNode>(
       Rect{0.f, 0.f, size.width, size.height});
-  auto* rawRasterNode = rasterNode.get();
   rasterNode->setSubtree(std::move(renderNode));
-  rawRasterNode->setLayoutConstraints(ctx.constraints());
-  rawRasterNode->setRelayout([rawRasterNode](LayoutConstraints const& constraints) {
-    if (scenegraph::SceneNode* child = rawRasterNode->subtree()) {
-      child->relayout(constraints);
-      child->setPosition(Point{});
-      rawRasterNode->setSize(child->size());
-    }
-  });
+  rasterNode->setLayoutConstraints(ctx.constraints());
   return rasterNode;
 }
 

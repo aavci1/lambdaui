@@ -991,13 +991,6 @@ public:
     mutable bool atlasMismatchOnLastReplay_ = false;
   };
 
-  class CanvasUnreplayablePreparedRenderOps final : public scenegraph::PreparedRenderOps {
-  public:
-    bool replay(Canvas&) const override {
-      return false;
-    }
-  };
-
   void setResizeBoundsHint(int logicalWidth, int logicalHeight) {
     resizeBoundsHintWidth_ = std::max(0, logicalWidth);
     resizeBoundsHintHeight_ = std::max(0, logicalHeight);
@@ -1044,11 +1037,8 @@ public:
     if (!vulkanRecorded) {
       return nullptr;
     }
-    if (!prepareRecorderForReplay(vulkanRecorded)) {
-      return std::make_unique<CanvasUnreplayablePreparedRenderOps>();
-    }
-    if (recordedOpsContainClipState(*vulkanRecorded)) {
-      return std::make_unique<CanvasUnreplayablePreparedRenderOps>();
+    if (!prepareRecorderForReplay(vulkanRecorded) || recordedOpsContainClipState(*vulkanRecorded)) {
+      return nullptr;
     }
     return std::make_unique<VulkanCanvasPreparedRenderOps>(std::move(*vulkanRecorded));
   }

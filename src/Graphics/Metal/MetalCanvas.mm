@@ -2055,20 +2055,25 @@ private:
         , slice_(fullRecordedSlice(recorded_)) {}
 
     bool replay(Canvas& canvas) const override {
+      atlasMismatchOnLastReplay_ = false;
+      MetalCanvas* metalCanvas = dynamic_cast<MetalCanvas*>(&canvas);
+      if (recorded_.glyphAtlasGeneration != 0 &&
+          (!metalCanvas || !metalCanvas->recordedGlyphAtlasCurrent(recorded_, slice_))) {
+        atlasMismatchOnLastReplay_ = true;
+        return false;
+      }
       RecordedOpsReplaySlice const slice{Backend::Metal, &slice_};
       return canvas.replayRecordedLocalOps(recorded_, &slice);
+    }
+
+    bool reusableAfterReplayFailure() const override {
+      return !atlasMismatchOnLastReplay_;
     }
 
   private:
     MetalFrameRecorder recorded_;
     MetalRecorderSlice slice_{};
-  };
-
-  class CanvasUnreplayablePreparedRenderOps final : public scenegraph::PreparedRenderOps {
-  public:
-    bool replay(Canvas&) const override {
-      return false;
-    }
+    mutable bool atlasMismatchOnLastReplay_ = false;
   };
 
   static MetalRecorderSlice const* asMetalReplaySlice(RecordedOpsReplaySlice const* slice) noexcept {
@@ -2112,7 +2117,7 @@ public:
       return nullptr;
     }
     if (recordedOpsContainClipState(*metalRecorded)) {
-      return std::make_unique<CanvasUnreplayablePreparedRenderOps>();
+      return nullptr;
     }
     return std::make_unique<MetalCanvasPreparedRenderOps>(std::move(*metalRecorded));
   }

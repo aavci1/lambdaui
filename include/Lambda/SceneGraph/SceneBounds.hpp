@@ -62,15 +62,22 @@ inline Rect subtreeLocalVisualBounds(SceneNode const& node) noexcept {
       continue;
     }
     Point const pos = child->position();
-    Mat3 const& xform = child->transform();
     Rect childBounds{};
-    if (xform.isTranslationOnly()) {
-      childBounds = Rect{childVisual.x + pos.x + xform.m[6],
-                         childVisual.y + pos.y + xform.m[7],
+    if (!child->hasTransform()) {
+      childBounds = Rect{childVisual.x + pos.x,
+                         childVisual.y + pos.y,
                          childVisual.width,
                          childVisual.height};
     } else {
-      childBounds = transformBounds(Mat3::translate(pos) * xform, childVisual);
+      Mat3 const& xform = child->transform();
+      if (xform.isTranslationOnly()) {
+        childBounds = Rect{childVisual.x + pos.x + xform.m[6],
+                           childVisual.y + pos.y + xform.m[7],
+                           childVisual.width,
+                           childVisual.height};
+      } else {
+        childBounds = transformBounds(Mat3::translate(pos) * xform, childVisual);
+      }
     }
     if (clips) {
       childBounds = intersectRect(childBounds, clipBox);
@@ -82,32 +89,6 @@ inline Rect subtreeLocalVisualBounds(SceneNode const& node) noexcept {
   }
   node.cachedSubtreeVisualBounds_ = bounds;
   return bounds;
-}
-
-inline std::uint64_t& subtreeRasterCacheComputeCountForTesting() noexcept {
-  static std::uint64_t count = 0;
-  return count;
-}
-
-inline void resetSubtreeRasterCacheComputeCountForTesting() noexcept {
-  subtreeRasterCacheComputeCountForTesting() = 0;
-}
-
-inline bool subtreeHasRasterCache(SceneNode const& node) noexcept {
-  if (node.cachedSubtreeHasRasterCache_) {
-    return *node.cachedSubtreeHasRasterCache_;
-  }
-
-  ++subtreeRasterCacheComputeCountForTesting();
-  bool hasRasterCache = false;
-  for (std::unique_ptr<SceneNode> const& child : node.children()) {
-    if (child->kind() == SceneNodeKind::RasterCache || subtreeHasRasterCache(*child)) {
-      hasRasterCache = true;
-      break;
-    }
-  }
-  node.cachedSubtreeHasRasterCache_ = hasRasterCache;
-  return hasRasterCache;
 }
 
 } // namespace lambdaui::scenegraph::detail

@@ -20,7 +20,7 @@ class TextNode final : public SceneNode {
 
     void setLayout(std::shared_ptr<TextLayout const> layout);
 
-    void render(Renderer &renderer) const override;
+    void render(Canvas &canvas) const override;
     bool canPrepareRenderOps() const noexcept override;
     std::uint64_t preparedRenderOpsKey(float dpiScale) const noexcept override;
 

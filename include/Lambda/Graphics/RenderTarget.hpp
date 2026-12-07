@@ -21,10 +21,6 @@
 
 namespace lambdaui {
 
-namespace scenegraph {
-class SceneGraph;
-}
-
 #if LAMBDAUI_VULKAN
 struct VulkanRenderTargetSpec {
   VkImage image = VK_NULL_HANDLE;
@@ -87,8 +83,6 @@ public:
 
   void beginFrame();
   void endFrame();
-
-  void renderScene(scenegraph::SceneGraph const& scene);
 
 private:
   std::unique_ptr<platform::RenderTarget> impl_;

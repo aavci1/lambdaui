@@ -1,5 +1,5 @@
+#include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/ImageNode.hpp>
-#include <Lambda/SceneGraph/Renderer.hpp>
 
 #include <utility>
 
@@ -34,11 +34,11 @@ void ImageNode::setFillMode(ImageFillMode fillMode) {
     markDirty();
 }
 
-void ImageNode::render(Renderer &renderer) const {
+void ImageNode::render(Canvas &canvas) const {
     if (!image_) {
         return;
     }
-    renderer.drawImage(*image_, localBounds(), fillMode_);
+    canvas.drawImage(*image_, localBounds(), fillMode_, CornerRadius{}, 1.f);
 }
 
 } // namespace lambdaui::scenegraph

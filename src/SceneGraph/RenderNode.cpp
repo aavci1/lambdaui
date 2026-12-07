@@ -1,7 +1,5 @@
 #include <Lambda/SceneGraph/RenderNode.hpp>
 
-#include <Lambda/SceneGraph/Renderer.hpp>
-
 #include <utility>
 
 namespace lambdaui::scenegraph {
@@ -37,12 +35,11 @@ void RenderNode::invalidate() {
     markDirty();
 }
 
-void RenderNode::render(Renderer &renderer) const {
-    Canvas *canvas = renderer.canvas();
-    if (!canvas || !draw_) {
+void RenderNode::render(Canvas &canvas) const {
+    if (!draw_) {
         return;
     }
-    draw_(*canvas, localBounds());
+    draw_(canvas, localBounds());
 }
 
 bool RenderNode::canPrepareRenderOps() const noexcept {

@@ -14,7 +14,6 @@
 #include <Lambda/Reactive/Signal.hpp>
 #include <Lambda/SceneGraph/SceneGraph.hpp>
 #include <Lambda/SceneGraph/SceneNode.hpp>
-#include <Lambda/SceneGraph/SceneRenderer.hpp>
 #include <Lambda/UI/Overlay.hpp>
 #include <Lambda/UI/EnvironmentBinding.hpp>
 #include <Lambda/UI/EnvironmentKeys.hpp>
@@ -132,7 +131,6 @@ struct Window::Impl {
 
   std::unique_ptr<platform::Window> platform_;
   std::unique_ptr<Canvas> canvas_;
-  std::unique_ptr<scenegraph::SceneRenderer> sceneRenderer_;
   std::optional<scenegraph::SceneGraph> sceneGraph_;
   WindowBackground background_{WindowBackground::solid(Theme::light().windowBackgroundColor)};
   bool hasCustomBackground_ = false;
@@ -534,9 +532,6 @@ void Window::render(Canvas& canvas) {
   bool const traceResize = detail::resizeTraceEnabled();
   auto const renderStart = traceResize ? std::chrono::steady_clock::now()
                                        : std::chrono::steady_clock::time_point{};
-  if (!d->sceneRenderer_) {
-    d->sceneRenderer_ = std::make_unique<scenegraph::SceneRenderer>(canvas);
-  }
   Size const windowSize = getSize();
   if (d->runtime_) {
     d->updateNativePopoverAnchors(*this);
@@ -544,7 +539,7 @@ void Window::render(Canvas& canvas) {
   if (d->runtime_ && d->overlayMgr_.hasTrackedAnchors()) {
     d->overlayMgr_.syncTrackedAnchors(windowSize, *d->runtime_);
   }
-  renderWindowFrame(*d->sceneRenderer_, canvas, d->sceneGraph_, windowSize, d->overlayMgr_, d->background_);
+  renderWindowFrame(canvas, d->sceneGraph_, windowSize, d->overlayMgr_, d->background_);
   if (traceResize) {
     auto const elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - renderStart).count();
