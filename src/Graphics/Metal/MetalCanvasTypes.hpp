@@ -36,12 +36,19 @@ struct MetalRectInstance {
 static_assert(std::is_trivially_copyable_v<MetalRectInstance>);
 static_assert(sizeof(MetalRectInstance) == 192);
 
-/// Per-vertex glyph payload (two triangles per glyph). Matches `GlyphVertexIn` in `CanvasShaders.metal`.
-struct MetalGlyphVertex {
-  vector_float2 pos{};
-  vector_float2 uv{};
-  vector_float4 color{};
+/// Per-glyph instanced quad payload (matches `GlyphInstance` in `CanvasShaders.metal`).
+/// Supports arbitrary 2D affine transforms via `origin` + `axisX` + `axisY` (40B vs 192B for 6 vertices).
+struct MetalGlyphInstance {
+  vector_float2 origin{};
+  vector_float2 axisX{};
+  vector_float2 axisY{};
+  std::uint16_t uvTexels[4]{}; // u0, v0, u1, v1 in atlas texels
+  __fp16 color[4]{};           // premultiplied RGBA in float16
 };
+
+static_assert(std::is_trivially_copyable_v<MetalGlyphInstance>);
+static_assert(sizeof(MetalGlyphInstance) == 40);
+static_assert(alignof(MetalGlyphInstance) == 8);
 
 /// GPU instance for `image_sdf_vert` / `image_sdf_frag` (matches `ImageInstance` in `CanvasShaders.metal`).
 struct MetalImageInstance {
@@ -66,9 +73,12 @@ static_assert(std::is_trivially_copyable_v<MetalRoundedClipStack>);
 struct MetalDrawUniforms {
   vector_float2 viewport{};
   vector_float2 translation{};
+  vector_float2 atlasInvSize{};
+  vector_float2 padding{};
 };
 
 static_assert(std::is_trivially_copyable_v<MetalDrawUniforms>);
+static_assert(sizeof(MetalDrawUniforms) == 32);
 
 struct MetalRectOp {
   MetalRectInstance inst{};
@@ -131,12 +141,12 @@ struct MetalPathOp {
 
 struct MetalGlyphOp {
   std::uint32_t glyphStart = 0;
-  std::uint32_t glyphVertexCount = 0;
-  std::uint32_t ownedVertexStart = 0;
-  /// Non-owning pointer to prepared glyph vertices; null means read from `recorder.glyphVerts + ownedVertexStart`.
-  MetalGlyphVertex const* borrowedVertices = nullptr;
-  /// Non-owning MTLBuffer pointer for prepared static glyph vertices. Null means use the per-frame glyph arena.
-  void* externalVertexBuffer = nullptr;
+  std::uint32_t glyphInstanceCount = 0;
+  std::uint32_t ownedInstanceStart = 0;
+  /// Non-owning pointer to prepared glyph instances; null means read from `recorder.glyphInstances + ownedInstanceStart`.
+  MetalGlyphInstance const* borrowedInstances = nullptr;
+  /// Non-owning MTLBuffer pointer for prepared static glyph instances. Null means use the per-frame glyph arena.
+  void* externalInstanceBuffer = nullptr;
   vector_float2 translation{};
   vector_float2 bakeTranslation{};
   float bakeOpacity = 1.f;
@@ -172,8 +182,8 @@ struct MetalRecorderSlice {
   std::uint32_t glyphOpCount = 0;
   std::uint32_t pathVertexStart = 0;
   std::uint32_t pathVertexCount = 0;
-  std::uint32_t glyphVertexStart = 0;
-  std::uint32_t glyphVertexCount = 0;
+  std::uint32_t glyphInstanceStart = 0;
+  std::uint32_t glyphInstanceCount = 0;
 };
 
 static_assert(std::is_trivially_copyable_v<MetalImageOp>);

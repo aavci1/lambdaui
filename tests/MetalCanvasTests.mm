@@ -58,8 +58,8 @@ static MetalRecorderSlice fullSlice(MetalFrameRecorder const& recorded) {
       .glyphOpCount = static_cast<std::uint32_t>(recorded.glyphOps.size()),
       .pathVertexStart = 0,
       .pathVertexCount = static_cast<std::uint32_t>(recorded.pathVerts.size()),
-      .glyphVertexStart = 0,
-      .glyphVertexCount = recorded.glyphVertexCount,
+      .glyphInstanceStart = 0,
+      .glyphInstanceCount = recorded.glyphInstanceCount,
   };
 }
 
@@ -488,7 +488,7 @@ TEST_CASE("MetalCanvas rejects prepared glyph replay after atlas growth") {
     canvas.endRecordedOpsCapture();
     target.end();
 
-    REQUIRE(recorded->glyphVertexCount > 0);
+    REQUIRE(recorded->glyphInstanceCount > 0);
     REQUIRE(recorded->glyphAtlasGeneration > 0);
 
     Font largeFont = cachedFont;
@@ -542,7 +542,7 @@ TEST_CASE("MetalCanvas retries glyphs after deferred atlas growth") {
     canvas.endRecordedOpsCapture();
     target.end();
 
-    CHECK(recorded->glyphVertexCount >= 180u);
+    CHECK(recorded->glyphInstanceCount >= 30u);
   }
 #endif
 }

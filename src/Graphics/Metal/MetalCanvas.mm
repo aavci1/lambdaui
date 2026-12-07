@@ -192,41 +192,34 @@ bool pathIsMoveLineOnlyStroke(Path const& path) {
 template <typename Vec>
 void recordVectorCapacityIncrease(std::size_t previousCapacity, Vec const& vec);
 
-void appendGlyphQuad(std::vector<MetalGlyphVertex>& out, Mat3 const& M, float dpiX, float dpiY, Point tlLogical,
-                     float gw, float gh, float u0, float v0, float u1, float v1, vector_float4 premulRgba) {
+void appendGlyphInstance(std::vector<MetalGlyphInstance>& out, Mat3 const& M, float dpiX, float dpiY,
+                         Point tlLogical, float gw, float gh, std::uint16_t u0, std::uint16_t v0,
+                         std::uint16_t u1, std::uint16_t v1, __fp16 const premulRgba[4]) {
   Point const c0 = tlLogical;
   Point const c1 = {tlLogical.x + gw, tlLogical.y};
   Point const c2 = {tlLogical.x, tlLogical.y + gh};
-  Point const c3 = {tlLogical.x + gw, tlLogical.y + gh};
   Point p0 = M.apply(c0);
   Point p1 = M.apply(c1);
   Point p2 = M.apply(c2);
-  Point p3 = M.apply(c3);
   p0.x *= dpiX;
   p0.y *= dpiY;
   p1.x *= dpiX;
   p1.y *= dpiY;
   p2.x *= dpiX;
   p2.y *= dpiY;
-  p3.x *= dpiX;
-  p3.y *= dpiY;
-  vector_float2 const uv0 = simd_make_float2(u0, v0);
-  vector_float2 const uv1 = simd_make_float2(u1, v0);
-  vector_float2 const uv2 = simd_make_float2(u0, v1);
-  vector_float2 const uv3 = simd_make_float2(u1, v1);
-  auto push = [&](Point const& p, vector_float2 uv) {
-    MetalGlyphVertex gv{};
-    gv.pos = simd_make_float2(p.x, p.y);
-    gv.uv = uv;
-    gv.color = premulRgba;
-    out.push_back(gv);
-  };
-  push(p0, uv0);
-  push(p1, uv1);
-  push(p2, uv2);
-  push(p1, uv1);
-  push(p3, uv3);
-  push(p2, uv2);
+  MetalGlyphInstance inst{};
+  inst.origin = simd_make_float2(p0.x, p0.y);
+  inst.axisX = simd_make_float2(p1.x - p0.x, p1.y - p0.y);
+  inst.axisY = simd_make_float2(p2.x - p0.x, p2.y - p0.y);
+  inst.uvTexels[0] = u0;
+  inst.uvTexels[1] = v0;
+  inst.uvTexels[2] = u1;
+  inst.uvTexels[3] = v1;
+  inst.color[0] = premulRgba[0];
+  inst.color[1] = premulRgba[1];
+  inst.color[2] = premulRgba[2];
+  inst.color[3] = premulRgba[3];
+  out.push_back(inst);
 }
 
 struct MetalOpBounds {
@@ -308,23 +301,28 @@ void computePathOpBounds(MetalPathOp& op, std::vector<PathVertex> const& verts) 
   op.boundsMaxY = maxY;
 }
 
-void computeGlyphOpBounds(MetalGlyphOp& op, std::vector<MetalGlyphVertex> const& verts,
+void computeGlyphOpBounds(MetalGlyphOp& op, std::vector<MetalGlyphInstance> const& instances,
                           std::uint32_t ownedStart, std::uint32_t count) noexcept {
-  if (count == 0 || ownedStart + count > verts.size()) {
+  if (count == 0 || ownedStart + count > instances.size()) {
     op.boundsMinX = op.boundsMinY = op.boundsMaxX = op.boundsMaxY = 0.f;
     return;
   }
-  MetalGlyphVertex const& first = verts[ownedStart];
-  float minX = first.pos.x;
-  float maxX = first.pos.x;
-  float minY = first.pos.y;
-  float maxY = first.pos.y;
-  for (std::uint32_t i = 1; i < count; ++i) {
-    vector_float2 const p = verts[ownedStart + i].pos;
+  float minX = std::numeric_limits<float>::infinity();
+  float minY = std::numeric_limits<float>::infinity();
+  float maxX = -std::numeric_limits<float>::infinity();
+  float maxY = -std::numeric_limits<float>::infinity();
+  auto expand = [&](vector_float2 p) {
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.y > maxY) maxY = p.y;
+  };
+  for (std::uint32_t i = 0; i < count; ++i) {
+    MetalGlyphInstance const& inst = instances[ownedStart + i];
+    expand(inst.origin);
+    expand(inst.origin + inst.axisX);
+    expand(inst.origin + inst.axisY);
+    expand(inst.origin + inst.axisX + inst.axisY);
   }
   op.boundsMinX = minX;
   op.boundsMinY = minY;
@@ -513,7 +511,7 @@ void batchMetalRecorderOps(MetalFrameRecorder& recorder, MetalBatchScratch& scra
       k.scissorY = op.scissorY;
       k.scissorW = op.scissorW;
       k.scissorH = op.scissorH;
-      k.externalBuffer = op.externalVertexBuffer;
+      k.externalBuffer = op.externalInstanceBuffer;
       k.tx = op.translation.x;
       k.ty = op.translation.y;
       break;
@@ -786,7 +784,7 @@ struct RecorderCapacitySnapshot {
   std::size_t opOrder = 0;
   std::size_t roundedClips = 0;
   std::size_t pathVerts = 0;
-  std::size_t glyphVerts = 0;
+  std::size_t glyphInstances = 0;
 };
 
 RecorderCapacitySnapshot snapshotRecorderCapacity(MetalFrameRecorder const& recorder) {
@@ -802,7 +800,7 @@ RecorderCapacitySnapshot snapshotRecorderCapacity(MetalFrameRecorder const& reco
       .opOrder = recorder.opOrder.capacity(),
       .roundedClips = recorder.roundedClips.capacity(),
       .pathVerts = recorder.pathVerts.capacity(),
-      .glyphVerts = recorder.glyphVerts.capacity(),
+      .glyphInstances = recorder.glyphInstances.capacity(),
   };
 }
 
@@ -817,13 +815,15 @@ void recordRecorderCapacityIncreases(RecorderCapacitySnapshot const& before, Met
   recordVectorCapacityIncrease(before.opOrder, recorder.opOrder);
   recordVectorCapacityIncrease(before.roundedClips, recorder.roundedClips);
   recordVectorCapacityIncrease(before.pathVerts, recorder.pathVerts);
-  recordVectorCapacityIncrease(before.glyphVerts, recorder.glyphVerts);
+  recordVectorCapacityIncrease(before.glyphInstances, recorder.glyphInstances);
 }
 
-MetalDrawUniforms makeDrawUniforms(float viewportW, float viewportH, vector_float2 translation) {
+MetalDrawUniforms makeDrawUniforms(float viewportW, float viewportH, vector_float2 translation,
+                                   vector_float2 atlasInvSize = simd_make_float2(0.f, 0.f)) {
   MetalDrawUniforms uniforms{};
   uniforms.viewport = simd_make_float2(viewportW, viewportH);
   uniforms.translation = translation;
+  uniforms.atlasInvSize = atlasInvSize;
   return uniforms;
 }
 
@@ -878,7 +878,7 @@ public:
       , requestRedraw_(std::move(requestRedraw)) {
     glyphAtlas_ = std::make_unique<GlyphAtlas>(metal_.device(), textSystem_, metal_.queue());
     glyphAtlas_->setBeforeGrowCallback([this]() {
-      return !suppressAtlasGrow_ && frame_.glyphOps.empty() && frame_.glyphVertexCount == 0;
+      return !suppressAtlasGrow_ && frame_.glyphOps.empty() && frame_.glyphInstanceCount == 0;
     });
     frameSem_ = dispatch_semaphore_create(static_cast<int>(kFramesInFlight));
     frameSampleCount_ = chooseLiveFrameSampleCount(metal_.device());
@@ -895,7 +895,7 @@ public:
     }
     glyphAtlas_ = std::make_unique<GlyphAtlas>(metal_.device(), textSystem_, metal_.queue());
     glyphAtlas_->setBeforeGrowCallback([this]() {
-      return !suppressAtlasGrow_ && frame_.glyphOps.empty() && frame_.glyphVertexCount == 0;
+      return !suppressAtlasGrow_ && frame_.glyphOps.empty() && frame_.glyphInstanceCount == 0;
     });
     frameSem_ = dispatch_semaphore_create(static_cast<int>(kFramesInFlight));
     frameSampleCount_ = 1;
@@ -1579,12 +1579,12 @@ public:
     for (auto const& placed : layout.runs) {
       totalGlyphs += std::min(placed.run.glyphIds.size(), placed.run.positions.size());
     }
-    std::uint32_t const glyphStart = recorder.glyphVertexCount;
-    std::uint32_t const ownedGlyphStart = static_cast<std::uint32_t>(recorder.glyphVerts.size());
-    std::size_t const glyphVertsCapacity = recorder.glyphVerts.capacity();
-    if (totalGlyphs > 0 && recorder.glyphVerts.size() + totalGlyphs * 6 > recorder.glyphVerts.capacity()) {
-      recorder.glyphVerts.reserve(std::max(recorder.glyphVerts.capacity() * 2,
-                                           recorder.glyphVerts.size() + totalGlyphs * 6));
+    std::uint32_t const glyphStart = recorder.glyphInstanceCount;
+    std::uint32_t const ownedGlyphStart = static_cast<std::uint32_t>(recorder.glyphInstances.size());
+    std::size_t const glyphInstancesCapacity = recorder.glyphInstances.capacity();
+    if (totalGlyphs > 0 && recorder.glyphInstances.size() + totalGlyphs > recorder.glyphInstances.capacity()) {
+      recorder.glyphInstances.reserve(std::max(recorder.glyphInstances.capacity() * 2,
+                                               recorder.glyphInstances.size() + totalGlyphs));
     }
 
     bool emittedBackgrounds = false;
@@ -1597,16 +1597,12 @@ public:
     float boundsMaxY = -std::numeric_limits<float>::infinity();
     for (int attempt = 0; attempt < 4; ++attempt) {
       std::uint64_t const startGen = glyphAtlas_->generation();
-      float const aw = static_cast<float>(glyphAtlas_->atlasPixelWidth());
-      float const ah = static_cast<float>(glyphAtlas_->atlasPixelHeight());
-      if (aw < 1.f || ah < 1.f) {
+      if (glyphAtlas_->atlasPixelWidth() == 0 || glyphAtlas_->atlasPixelHeight() == 0) {
         return;
       }
-      float const invAw = 1.f / aw;
-      float const invAh = 1.f / ah;
       float const invDpiX = 1.f / dpiScaleX_;
       float const invDpiY = 1.f / dpiScaleY_;
-      recorder.glyphVerts.resize(ownedGlyphStart);
+      recorder.glyphInstances.resize(ownedGlyphStart);
       boundsMinX = std::numeric_limits<float>::infinity();
       boundsMinY = std::numeric_limits<float>::infinity();
       boundsMaxX = -std::numeric_limits<float>::infinity();
@@ -1628,10 +1624,12 @@ public:
         }
 
         float const effectiveAlpha = text.color.a * op;
-        vector_float4 const premul = simd_make_float4(text.color.r * effectiveAlpha,
-                                                      text.color.g * effectiveAlpha,
-                                                      text.color.b * effectiveAlpha,
-                                                      effectiveAlpha);
+        __fp16 const premul[4] = {
+            static_cast<__fp16>(text.color.r * effectiveAlpha),
+            static_cast<__fp16>(text.color.g * effectiveAlpha),
+            static_cast<__fp16>(text.color.b * effectiveAlpha),
+            static_cast<__fp16>(effectiveAlpha),
+        };
 
         float const physicalFontSize = text.fontSize * dpiScaleX_;
         unsigned const q = static_cast<unsigned>(physicalFontSize * 4.f);
@@ -1652,36 +1650,42 @@ public:
             continue;
           }
 
-          float const u0 = static_cast<float>(entry.u) * invAw;
-          float const u1 = static_cast<float>(entry.u + entry.width) * invAw;
-          float const vLo = static_cast<float>(entry.v) * invAh;
-          float const vHi = static_cast<float>(entry.v + entry.height) * invAh;
+          std::uint16_t const u0 = static_cast<std::uint16_t>(entry.u);
+          std::uint16_t const vLo = static_cast<std::uint16_t>(entry.v);
+          std::uint16_t const u1 = static_cast<std::uint16_t>(entry.u + entry.width);
+          std::uint16_t const vHi = static_cast<std::uint16_t>(entry.v + entry.height);
 
           if (translationOnly) {
             float const x0 = (x + text.positions[i].x + tx) * dpiScaleX_ - entry.bearing.x;
             float const y0 = (baselineY + text.positions[i].y + ty) * dpiScaleY_ - entry.bearing.y;
-            float const x1 = x0 + static_cast<float>(entry.width);
-            float const y1 = y0 + static_cast<float>(entry.height);
+            float const w = static_cast<float>(entry.width);
+            float const h = static_cast<float>(entry.height);
+            float const x1 = x0 + w;
+            float const y1 = y0 + h;
             if (x0 < boundsMinX) boundsMinX = x0;
             if (x1 > boundsMaxX) boundsMaxX = x1;
             if (y0 < boundsMinY) boundsMinY = y0;
             if (y1 > boundsMaxY) boundsMaxY = y1;
-            vector_float2 const uv0 = simd_make_float2(u0, vLo);
-            vector_float2 const uv1 = simd_make_float2(u1, vLo);
-            vector_float2 const uv2 = simd_make_float2(u0, vHi);
-            vector_float2 const uv3 = simd_make_float2(u1, vHi);
-            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x0, y0), uv0, premul});
-            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x1, y0), uv1, premul});
-            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x0, y1), uv2, premul});
-            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x1, y0), uv1, premul});
-            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x1, y1), uv3, premul});
-            recorder.glyphVerts.push_back(MetalGlyphVertex{simd_make_float2(x0, y1), uv2, premul});
+            MetalGlyphInstance inst{};
+            inst.origin = simd_make_float2(x0, y0);
+            inst.axisX = simd_make_float2(w, 0.f);
+            inst.axisY = simd_make_float2(0.f, h);
+            inst.uvTexels[0] = u0;
+            inst.uvTexels[1] = vLo;
+            inst.uvTexels[2] = u1;
+            inst.uvTexels[3] = vHi;
+            inst.color[0] = premul[0];
+            inst.color[1] = premul[1];
+            inst.color[2] = premul[2];
+            inst.color[3] = premul[3];
+            recorder.glyphInstances.push_back(inst);
           } else {
             Point const ink = {x + text.positions[i].x, baselineY + text.positions[i].y};
             Point const tl = {ink.x - entry.bearing.x * invDpiX, ink.y - entry.bearing.y * invDpiY};
             float const gw = static_cast<float>(entry.width) * invDpiX;
             float const gh = static_cast<float>(entry.height) * invDpiY;
-            appendGlyphQuad(recorder.glyphVerts, M, dpiScaleX_, dpiScaleY_, tl, gw, gh, u0, vLo, u1, vHi, premul);
+            appendGlyphInstance(recorder.glyphInstances, M, dpiScaleX_, dpiScaleY_, tl, gw, gh, u0, vLo, u1, vHi,
+                                premul);
           }
         }
       }
@@ -1690,16 +1694,16 @@ public:
         break;
       }
     }
-    recordVectorCapacityIncrease(glyphVertsCapacity, recorder.glyphVerts);
+    recordVectorCapacityIncrease(glyphInstancesCapacity, recorder.glyphInstances);
 
-    std::uint32_t const vertCount = static_cast<std::uint32_t>(recorder.glyphVerts.size()) - ownedGlyphStart;
-    if (vertCount > 0) {
+    std::uint32_t const instanceCount = static_cast<std::uint32_t>(recorder.glyphInstances.size()) - ownedGlyphStart;
+    if (instanceCount > 0) {
       recorder.glyphAtlasGeneration = glyphAtlas_->generation();
-      recorder.glyphVertexCount += vertCount;
+      recorder.glyphInstanceCount += instanceCount;
       MetalGlyphOp op{};
       op.glyphStart = glyphStart;
-      op.glyphVertexCount = vertCount;
-      op.ownedVertexStart = ownedGlyphStart;
+      op.glyphInstanceCount = instanceCount;
+      op.ownedInstanceStart = ownedGlyphStart;
       op.blendMode = blend;
       if (translationOnly) {
         op.boundsMinX = boundsMinX;
@@ -1707,7 +1711,7 @@ public:
         op.boundsMaxX = boundsMaxX;
         op.boundsMaxY = boundsMaxY;
       } else {
-        computeGlyphOpBounds(op, recorder.glyphVerts, ownedGlyphStart, vertCount);
+        computeGlyphOpBounds(op, recorder.glyphInstances, ownedGlyphStart, instanceCount);
       }
       pushGlyphOp(std::move(op));
     }
@@ -1942,7 +1946,7 @@ private:
 
   bool recordedGlyphAtlasCurrent(MetalFrameRecorder const& recorded,
                                  MetalRecorderSlice const& slice) const {
-    if (slice.glyphVertexCount == 0 && slice.glyphOpCount == 0) {
+    if (slice.glyphInstanceCount == 0 && slice.glyphOpCount == 0) {
       return true;
     }
     return recorded.glyphAtlasGeneration == glyphAtlas_->generation();
@@ -2146,7 +2150,7 @@ private:
     std::uint32_t const uploadedRectInstances = metal_.uploadRectOps(recorder.rectOps, recorder.opOrder);
     std::uint32_t const uploadedImageInstances = metal_.uploadImageOps(recorder.imageOps, recorder.opOrder);
     metal_.uploadPathVertices(recorder.pathVerts);
-    std::uint32_t const uploadedGlyphVerts = metal_.uploadGlyphVertices(recorder);
+    std::uint32_t const uploadedGlyphInstances = metal_.uploadGlyphInstances(recorder);
     metal_.reserveDrawStateBuffers(static_cast<std::uint32_t>(recorder.opOrder.size()) + 1u,
                                    static_cast<std::uint32_t>(recorder.roundedClips.size()) + 1u);
     if (recordPerf) {
@@ -2159,8 +2163,8 @@ private:
       debug::perf::recordUploadBytes(debug::perf::RenderCounterKind::Path,
                                      recorder.pathVerts.size() * sizeof(PathVertex));
       debug::perf::recordUploadBytes(debug::perf::RenderCounterKind::Glyph,
-                                     static_cast<std::uint64_t>(uploadedGlyphVerts) *
-                                         sizeof(MetalGlyphVertex));
+                                     static_cast<std::uint64_t>(uploadedGlyphInstances) *
+                                         sizeof(MetalGlyphInstance));
     }
   }
 
@@ -2178,6 +2182,10 @@ private:
     auto* uniformDst = uniformBuf ? static_cast<MetalDrawUniforms*>([uniformBuf contents]) : nullptr;
     auto* clipDst = clipBuf ? static_cast<MetalRoundedClipStack*>([clipBuf contents]) : nullptr;
     std::uint32_t uniformIndex = 0;
+    float const atlasW = static_cast<float>(glyphAtlas_->atlasPixelWidth());
+    float const atlasH = static_cast<float>(glyphAtlas_->atlasPixelHeight());
+    vector_float2 const atlasInvSize =
+        simd_make_float2(atlasW > 0.f ? (1.f / atlasW) : 0.f, atlasH > 0.f ? (1.f / atlasH) : 0.f);
 
     // Upload the frame's interned rounded-clip table once: slot 0 = empty clip,
     // slots 1..N = recorder.roundedClips[0..N-1].
@@ -2237,14 +2245,15 @@ private:
       lastClipIndex = idx;
     };
     auto bindUniform = [&](MetalDrawUniforms const& u, NSUInteger bufferIndex) {
-      if (bufferIndex == 1 && haveUniformAt1 &&
-          lastUniform1.viewport.x == u.viewport.x && lastUniform1.viewport.y == u.viewport.y &&
-          lastUniform1.translation.x == u.translation.x && lastUniform1.translation.y == u.translation.y) {
+      auto sameUniform = [](MetalDrawUniforms const& a, MetalDrawUniforms const& b) noexcept {
+        return a.viewport.x == b.viewport.x && a.viewport.y == b.viewport.y &&
+               a.translation.x == b.translation.x && a.translation.y == b.translation.y &&
+               a.atlasInvSize.x == b.atlasInvSize.x && a.atlasInvSize.y == b.atlasInvSize.y;
+      };
+      if (bufferIndex == 1 && haveUniformAt1 && sameUniform(lastUniform1, u)) {
         return;
       }
-      if (bufferIndex == 2 && haveUniformAt2 &&
-          lastUniform2.viewport.x == u.viewport.x && lastUniform2.viewport.y == u.viewport.y &&
-          lastUniform2.translation.x == u.translation.x && lastUniform2.translation.y == u.translation.y) {
+      if (bufferIndex == 2 && haveUniformAt2 && sameUniform(lastUniform2, u)) {
         return;
       }
       uniformDst[uniformIndex] = u;
@@ -2290,7 +2299,7 @@ private:
         }
         std::size_t const runLen = j - i;
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
-        MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
+        MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation, atlasInvSize);
         bindRoundedClip(op.roundedClipIndex);
         id<MTLBuffer> instanceBuf =
             op.externalInstanceBuffer ? (__bridge id<MTLBuffer>)op.externalInstanceBuffer
@@ -2313,37 +2322,44 @@ private:
       }
       if (ref.kind == MetalOpRef::Glyph) {
         MetalGlyphOp const& op = recorder.glyphOps[ref.index];
+        if (op.glyphInstanceCount == 0) {
+          ++i;
+          continue;
+        }
         std::size_t j = i + 1;
         std::uint32_t runStart = op.glyphStart;
-        std::uint32_t runVerts = op.glyphVertexCount;
+        std::uint32_t runInstances = op.glyphInstanceCount;
         while (j < opCount) {
           MetalOpRef const nextRef = recorder.opOrder[j];
           if (nextRef.kind != MetalOpRef::Glyph) {
             break;
           }
           MetalGlyphOp const& o2 = recorder.glyphOps[nextRef.index];
-          if (o2.externalVertexBuffer != op.externalVertexBuffer ||
+          if (o2.glyphInstanceCount == 0 || o2.externalInstanceBuffer != op.externalInstanceBuffer ||
               !sameBlendModeForBatch(op.blendMode, o2.blendMode) || !sameScissorForBatch(op, o2) ||
               !sameRoundedClipForBatch(op, o2) || !sameTranslationForBatch(op, o2) ||
-              o2.glyphStart != runStart + runVerts) {
+              o2.glyphStart != runStart + runInstances) {
             break;
           }
-          runVerts += o2.glyphVertexCount;
+          runInstances += o2.glyphInstanceCount;
           ++j;
         }
         setEncoderScissorForOp(enc, op, fullScissor, &lastScissor, &haveScissor);
         bindRoundedClip(op.roundedClipIndex);
         bindPSO(metal_.glyphPSO(op.blendMode, renderSampleCount));
+        bindQuad();
         id<MTLBuffer> gbuf =
-            op.externalVertexBuffer ? (__bridge id<MTLBuffer>)op.externalVertexBuffer : metal_.glyphVertexArenaBuffer();
-        const NSUInteger goff = static_cast<NSUInteger>(runStart) * sizeof(MetalGlyphVertex);
-        [enc setVertexBuffer:gbuf offset:goff atIndex:0];
-        quadBound = false;
-        MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
-        bindUniform(uniforms, 1);
+            op.externalInstanceBuffer ? (__bridge id<MTLBuffer>)op.externalInstanceBuffer
+                                      : metal_.glyphInstanceArenaBuffer();
+        const NSUInteger goff = static_cast<NSUInteger>(runStart) * sizeof(MetalGlyphInstance);
+        [enc setVertexBuffer:gbuf offset:goff atIndex:1];
+        haveUniformAt1 = false;
+        MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation, atlasInvSize);
+        bindUniform(uniforms, 2);
         bindFragTex(glyphAtlas_->texture());
         bindFragSampler(metal_.linearSampler());
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:static_cast<NSUInteger>(runVerts)];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:kQuadStripCount
+                instanceCount:static_cast<NSUInteger>(runInstances)];
         debug::perf::recordDrawCall(debug::perf::RenderCounterKind::Glyph);
         i = j;
         continue;
@@ -2391,7 +2407,7 @@ private:
         [enc setVertexBuffer:imageInstanceBuf offset:off atIndex:1];
         [enc setFragmentBuffer:imageInstanceBuf offset:off atIndex:1];
         haveUniformAt1 = false;
-        MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation);
+        MetalDrawUniforms const uniforms = makeDrawUniforms(viewportW, viewportH, op.translation, atlasInvSize);
         bindUniform(uniforms, 2);
         bindFragTex((__bridge id<MTLTexture>)op.texture);
         bindFragSampler(op.repeatSampler ? metal_.repeatSampler() : metal_.linearSampler());
@@ -2470,8 +2486,8 @@ private:
         .glyphOpCount = static_cast<std::uint32_t>(recorded.glyphOps.size()),
         .pathVertexStart = 0,
         .pathVertexCount = static_cast<std::uint32_t>(recorded.pathVerts.size()),
-        .glyphVertexStart = 0,
-        .glyphVertexCount = recorded.glyphVertexCount,
+        .glyphInstanceStart = 0,
+        .glyphInstanceCount = recorded.glyphInstanceCount,
     };
   }
 
@@ -2679,7 +2695,7 @@ public:
     {
       SavedCanvasState saved{*this};
       bool const prevSuppressAtlasGrow = suppressAtlasGrow_;
-      if (!saved.frame.glyphOps.empty() || saved.frame.glyphVertexCount > 0) {
+      if (!saved.frame.glyphOps.empty() || saved.frame.glyphInstanceCount > 0) {
         suppressAtlasGrow_ = true;
       }
       struct RestoreSuppressGrow {
@@ -2833,29 +2849,29 @@ public:
     return recorded.preparedPathVertexBuffer;
   }
 
-  void* preparedGlyphVertexBuffer(MetalFrameRecorder const& recorded) {
-    std::uint32_t const vertexCount = static_cast<std::uint32_t>(recorded.glyphVerts.size());
-    if (vertexCount == 0) {
+  void* preparedGlyphInstanceBuffer(MetalFrameRecorder const& recorded) {
+    std::uint32_t const instanceCount = static_cast<std::uint32_t>(recorded.glyphInstances.size());
+    if (instanceCount == 0) {
       return nullptr;
     }
-    if (recorded.preparedGlyphVertexBuffer && recorded.preparedGlyphVertexCapacity >= vertexCount) {
-      return recorded.preparedGlyphVertexBuffer;
+    if (recorded.preparedGlyphInstanceBuffer && recorded.preparedGlyphInstanceCapacity >= instanceCount) {
+      return recorded.preparedGlyphInstanceBuffer;
     }
-    if (recorded.preparedGlyphVertexBuffer) {
-      (void)(__bridge_transfer id<MTLBuffer>)recorded.preparedGlyphVertexBuffer;
-      recorded.preparedGlyphVertexBuffer = nullptr;
-      recorded.preparedGlyphVertexCapacity = 0;
+    if (recorded.preparedGlyphInstanceBuffer) {
+      (void)(__bridge_transfer id<MTLBuffer>)recorded.preparedGlyphInstanceBuffer;
+      recorded.preparedGlyphInstanceBuffer = nullptr;
+      recorded.preparedGlyphInstanceCapacity = 0;
     }
-    NSUInteger const bytes = static_cast<NSUInteger>(vertexCount * sizeof(MetalGlyphVertex));
-    id<MTLBuffer> buffer = [metal_.device() newBufferWithBytes:recorded.glyphVerts.data()
+    NSUInteger const bytes = static_cast<NSUInteger>(instanceCount * sizeof(MetalGlyphInstance));
+    id<MTLBuffer> buffer = [metal_.device() newBufferWithBytes:recorded.glyphInstances.data()
                                                         length:bytes
                                                        options:MTLResourceStorageModeShared];
     if (!buffer) {
       return nullptr;
     }
-    recorded.preparedGlyphVertexBuffer = (__bridge_retained void*)buffer;
-    recorded.preparedGlyphVertexCapacity = vertexCount;
-    return recorded.preparedGlyphVertexBuffer;
+    recorded.preparedGlyphInstanceBuffer = (__bridge_retained void*)buffer;
+    recorded.preparedGlyphInstanceCapacity = instanceCount;
+    return recorded.preparedGlyphInstanceBuffer;
   }
 
   void replayRecordedOps(MetalFrameRecorder const& recorded, MetalRecorderSlice const& slice) {
@@ -2867,9 +2883,9 @@ public:
     void* const externalRectBuffer = slice.rectCount > 0 ? preparedRectInstanceBuffer(recorded) : nullptr;
     void* const externalImageBuffer = slice.imageCount > 0 ? preparedImageInstanceBuffer(recorded) : nullptr;
     void* const externalPathBuffer = slice.pathVertexCount > 0 ? preparedPathVertexBuffer(recorded) : nullptr;
-    void* const externalGlyphBuffer = slice.glyphVertexCount > 0 ? preparedGlyphVertexBuffer(recorded) : nullptr;
+    void* const externalGlyphBuffer = slice.glyphInstanceCount > 0 ? preparedGlyphInstanceBuffer(recorded) : nullptr;
     std::uint32_t const framePathVertexBase = static_cast<std::uint32_t>(frame.pathVerts.size());
-    std::uint32_t const frameGlyphVertexBase = frame.glyphVertexCount;
+    std::uint32_t const frameGlyphInstanceBase = frame.glyphInstanceCount;
     std::uint32_t const frameRectBase = static_cast<std::uint32_t>(frame.rectOps.size());
     std::uint32_t const frameImageBase = static_cast<std::uint32_t>(frame.imageOps.size());
     std::uint32_t const framePathOpBase = static_cast<std::uint32_t>(frame.pathOps.size());
@@ -2881,8 +2897,8 @@ public:
                               recorded.pathVerts.begin() +
                                   static_cast<std::ptrdiff_t>(slice.pathVertexStart + slice.pathVertexCount));
     }
-    if (slice.glyphVertexCount > 0 && !externalGlyphBuffer) {
-      frame.glyphVertexCount += slice.glyphVertexCount;
+    if (slice.glyphInstanceCount > 0 && !externalGlyphBuffer) {
+      frame.glyphInstanceCount += slice.glyphInstanceCount;
     }
     auto remapClipIndex = [&](std::uint16_t idx) -> std::uint16_t {
       if (idx == 0 || recorded.roundedClips.empty()) {
@@ -2949,15 +2965,15 @@ public:
                                  static_cast<std::ptrdiff_t>(slice.glyphOpStart + slice.glyphOpCount));
       for (std::uint32_t i = 0; i < slice.glyphOpCount; ++i) {
         MetalGlyphOp& op = frame.glyphOps[frameGlyphOpBase + static_cast<std::size_t>(i)];
-        op.externalVertexBuffer = externalGlyphBuffer;
-        if (!op.externalVertexBuffer) {
-          op.borrowedVertices = recorded.glyphVerts.data() + op.ownedVertexStart;
+        op.externalInstanceBuffer = externalGlyphBuffer;
+        if (!op.externalInstanceBuffer) {
+          op.borrowedInstances = recorded.glyphInstances.data() + op.ownedInstanceStart;
           op.bakeTranslation = simd_make_float2(0.f, 0.f);
           op.bakeOpacity = 1.f;
-          op.glyphStart = frameGlyphVertexBase + (op.glyphStart - slice.glyphVertexStart);
+          op.glyphStart = frameGlyphInstanceBase + (op.glyphStart - slice.glyphInstanceStart);
         } else {
-          op.glyphStart = op.ownedVertexStart;
-          op.borrowedVertices = nullptr;
+          op.glyphStart = op.ownedInstanceStart;
+          op.borrowedInstances = nullptr;
         }
         if (!recorded.roundedClips.empty()) {
           op.roundedClipIndex = remapClipIndex(op.roundedClipIndex);
@@ -3028,10 +3044,10 @@ public:
     // For small per-node rect/glyph prepared slices, bake translation directly into the shared frame arena
     // instead of allocating dedicated page-aligned MTLBuffers that break instanced draw batching.
     constexpr std::uint32_t kMinPreparedRectInstances = 32;
-    constexpr std::uint32_t kMinPreparedGlyphVertices = 1024;
+    constexpr std::uint32_t kMinPreparedGlyphInstances = 256;
     void* const externalGlyphBuffer =
-        (slice.glyphVertexCount >= kMinPreparedGlyphVertices && opacityScale >= 0.9999f)
-            ? preparedGlyphVertexBuffer(recorded)
+        (slice.glyphInstanceCount >= kMinPreparedGlyphInstances && opacityScale >= 0.9999f)
+            ? preparedGlyphInstanceBuffer(recorded)
             : nullptr;
     void* const externalRectBuffer =
         (slice.rectCount >= kMinPreparedRectInstances && opacityScale >= 0.9999f)
@@ -3046,7 +3062,7 @@ public:
             ? preparedPathVertexBuffer(recorded)
             : nullptr;
     std::uint32_t const framePathVertexBase = static_cast<std::uint32_t>(frame.pathVerts.size());
-    std::uint32_t const frameGlyphVertexBase = frame.glyphVertexCount;
+    std::uint32_t const frameGlyphInstanceBase = frame.glyphInstanceCount;
     std::uint32_t const frameRectBase = static_cast<std::uint32_t>(frame.rectOps.size());
     std::uint32_t const frameImageBase = static_cast<std::uint32_t>(frame.imageOps.size());
     std::uint32_t const framePathOpBase = static_cast<std::uint32_t>(frame.pathOps.size());
@@ -3074,8 +3090,8 @@ public:
       }
     }
 
-    if (slice.glyphVertexCount > 0 && !externalGlyphBuffer) {
-      frame.glyphVertexCount += slice.glyphVertexCount;
+    if (slice.glyphInstanceCount > 0 && !externalGlyphBuffer) {
+      frame.glyphInstanceCount += slice.glyphInstanceCount;
     }
 
     std::uint16_t const activeClipIdx = internRoundedClip(frame, clipRoundedStack_);
@@ -3154,20 +3170,20 @@ public:
                             recorded.glyphOps.begin() + static_cast<std::ptrdiff_t>(start + count));
       for (std::size_t i = 0; i < count; ++i) {
         MetalGlyphOp& op = frame.glyphOps[static_cast<std::size_t>(frameGlyphOpBase) + i];
-        op.externalVertexBuffer = externalGlyphBuffer;
+        op.externalInstanceBuffer = externalGlyphBuffer;
         if (!externalGlyphBuffer) {
-          op.borrowedVertices = recorded.glyphVerts.data() + op.ownedVertexStart;
+          op.borrowedInstances = recorded.glyphInstances.data() + op.ownedInstanceStart;
           op.bakeTranslation = bakeGlyphTranslation ? translation : simd_make_float2(0.f, 0.f);
           op.bakeOpacity = opacityScale;
-          op.glyphStart = frameGlyphVertexBase + (op.glyphStart - slice.glyphVertexStart);
+          op.glyphStart = frameGlyphInstanceBase + (op.glyphStart - slice.glyphInstanceStart);
           op.translation = simd_make_float2(0.f, 0.f);
           op.boundsMinX += dx;
           op.boundsMaxX += dx;
           op.boundsMinY += dy;
           op.boundsMaxY += dy;
         } else {
-          op.glyphStart = op.ownedVertexStart;
-          op.borrowedVertices = nullptr;
+          op.glyphStart = op.ownedInstanceStart;
+          op.borrowedInstances = nullptr;
           op.translation = translation;
         }
         tagOpWithClip(op, clipScissorValid_, clipScissor_, activeClipIdx);

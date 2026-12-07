@@ -19,16 +19,16 @@ struct MetalFrameRecorder : RecordedOps {
   std::vector<MetalOpRef> opOrder;
   std::vector<MetalRoundedClipStack> roundedClips;
   std::vector<PathVertex> pathVerts;
-  std::vector<MetalGlyphVertex> glyphVerts;
-  std::uint32_t glyphVertexCount = 0;
+  std::vector<MetalGlyphInstance> glyphInstances;
+  std::uint32_t glyphInstanceCount = 0;
   mutable void* preparedRectInstanceBuffer = nullptr;
   mutable std::uint32_t preparedRectInstanceCapacity = 0;
   mutable void* preparedImageInstanceBuffer = nullptr;
   mutable std::uint32_t preparedImageInstanceCapacity = 0;
   mutable void* preparedPathVertexBuffer = nullptr;
   mutable std::uint32_t preparedPathVertexCapacity = 0;
-  mutable void* preparedGlyphVertexBuffer = nullptr;
-  mutable std::uint32_t preparedGlyphVertexCapacity = 0;
+  mutable void* preparedGlyphInstanceBuffer = nullptr;
+  mutable std::uint32_t preparedGlyphInstanceCapacity = 0;
   std::uint64_t glyphAtlasGeneration = 0;
 
   MetalFrameRecorder() = default;

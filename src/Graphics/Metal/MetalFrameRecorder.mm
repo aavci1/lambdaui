@@ -16,16 +16,16 @@ MetalFrameRecorder::MetalFrameRecorder(MetalFrameRecorder&& other) noexcept
       opOrder(std::move(other.opOrder)),
       roundedClips(std::move(other.roundedClips)),
       pathVerts(std::move(other.pathVerts)),
-      glyphVerts(std::move(other.glyphVerts)),
-      glyphVertexCount(other.glyphVertexCount),
+      glyphInstances(std::move(other.glyphInstances)),
+      glyphInstanceCount(other.glyphInstanceCount),
       preparedRectInstanceBuffer(other.preparedRectInstanceBuffer),
       preparedRectInstanceCapacity(other.preparedRectInstanceCapacity),
       preparedImageInstanceBuffer(other.preparedImageInstanceBuffer),
       preparedImageInstanceCapacity(other.preparedImageInstanceCapacity),
       preparedPathVertexBuffer(other.preparedPathVertexBuffer),
       preparedPathVertexCapacity(other.preparedPathVertexCapacity),
-      preparedGlyphVertexBuffer(other.preparedGlyphVertexBuffer),
-      preparedGlyphVertexCapacity(other.preparedGlyphVertexCapacity),
+      preparedGlyphInstanceBuffer(other.preparedGlyphInstanceBuffer),
+      preparedGlyphInstanceCapacity(other.preparedGlyphInstanceCapacity),
       glyphAtlasGeneration(other.glyphAtlasGeneration) {
   other.rectOps.clear();
   other.imageOps.clear();
@@ -34,16 +34,16 @@ MetalFrameRecorder::MetalFrameRecorder(MetalFrameRecorder&& other) noexcept
   other.opOrder.clear();
   other.roundedClips.clear();
   other.pathVerts.clear();
-  other.glyphVerts.clear();
-  other.glyphVertexCount = 0;
+  other.glyphInstances.clear();
+  other.glyphInstanceCount = 0;
   other.preparedRectInstanceBuffer = nullptr;
   other.preparedRectInstanceCapacity = 0;
   other.preparedImageInstanceBuffer = nullptr;
   other.preparedImageInstanceCapacity = 0;
   other.preparedPathVertexBuffer = nullptr;
   other.preparedPathVertexCapacity = 0;
-  other.preparedGlyphVertexBuffer = nullptr;
-  other.preparedGlyphVertexCapacity = 0;
+  other.preparedGlyphInstanceBuffer = nullptr;
+  other.preparedGlyphInstanceCapacity = 0;
   other.glyphAtlasGeneration = 0;
 }
 
@@ -59,16 +59,16 @@ MetalFrameRecorder& MetalFrameRecorder::operator=(MetalFrameRecorder&& other) no
   opOrder = std::move(other.opOrder);
   roundedClips = std::move(other.roundedClips);
   pathVerts = std::move(other.pathVerts);
-  glyphVerts = std::move(other.glyphVerts);
-  glyphVertexCount = other.glyphVertexCount;
+  glyphInstances = std::move(other.glyphInstances);
+  glyphInstanceCount = other.glyphInstanceCount;
   preparedRectInstanceBuffer = other.preparedRectInstanceBuffer;
   preparedRectInstanceCapacity = other.preparedRectInstanceCapacity;
   preparedImageInstanceBuffer = other.preparedImageInstanceBuffer;
   preparedImageInstanceCapacity = other.preparedImageInstanceCapacity;
   preparedPathVertexBuffer = other.preparedPathVertexBuffer;
   preparedPathVertexCapacity = other.preparedPathVertexCapacity;
-  preparedGlyphVertexBuffer = other.preparedGlyphVertexBuffer;
-  preparedGlyphVertexCapacity = other.preparedGlyphVertexCapacity;
+  preparedGlyphInstanceBuffer = other.preparedGlyphInstanceBuffer;
+  preparedGlyphInstanceCapacity = other.preparedGlyphInstanceCapacity;
   glyphAtlasGeneration = other.glyphAtlasGeneration;
   other.rectOps.clear();
   other.imageOps.clear();
@@ -77,16 +77,16 @@ MetalFrameRecorder& MetalFrameRecorder::operator=(MetalFrameRecorder&& other) no
   other.opOrder.clear();
   other.roundedClips.clear();
   other.pathVerts.clear();
-  other.glyphVerts.clear();
-  other.glyphVertexCount = 0;
+  other.glyphInstances.clear();
+  other.glyphInstanceCount = 0;
   other.preparedRectInstanceBuffer = nullptr;
   other.preparedRectInstanceCapacity = 0;
   other.preparedImageInstanceBuffer = nullptr;
   other.preparedImageInstanceCapacity = 0;
   other.preparedPathVertexBuffer = nullptr;
   other.preparedPathVertexCapacity = 0;
-  other.preparedGlyphVertexBuffer = nullptr;
-  other.preparedGlyphVertexCapacity = 0;
+  other.preparedGlyphInstanceBuffer = nullptr;
+  other.preparedGlyphInstanceCapacity = 0;
   other.glyphAtlasGeneration = 0;
   return *this;
 }
@@ -98,10 +98,10 @@ void MetalFrameRecorder::clear() {
     }
     op.texture = nullptr;
   }
-  if (preparedGlyphVertexBuffer) {
-    (void)(__bridge_transfer id<MTLBuffer>)preparedGlyphVertexBuffer;
-    preparedGlyphVertexBuffer = nullptr;
-    preparedGlyphVertexCapacity = 0;
+  if (preparedGlyphInstanceBuffer) {
+    (void)(__bridge_transfer id<MTLBuffer>)preparedGlyphInstanceBuffer;
+    preparedGlyphInstanceBuffer = nullptr;
+    preparedGlyphInstanceCapacity = 0;
   }
   if (preparedPathVertexBuffer) {
     (void)(__bridge_transfer id<MTLBuffer>)preparedPathVertexBuffer;
@@ -125,8 +125,8 @@ void MetalFrameRecorder::clear() {
   opOrder.clear();
   roundedClips.clear();
   pathVerts.clear();
-  glyphVerts.clear();
-  glyphVertexCount = 0;
+  glyphInstances.clear();
+  glyphInstanceCount = 0;
   glyphAtlasGeneration = 0;
 }
 

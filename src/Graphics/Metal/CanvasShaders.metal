@@ -34,6 +34,8 @@ struct RoundedClipStack {
 struct DrawUniforms {
   float2 viewport;
   float2 translation;
+  float2 atlasInvSize;
+  float2 _pad;
 };
 
 struct RectVertexOut {
@@ -382,28 +384,36 @@ fragment float4 path_frag(PathVertexOut in [[stage_in]], constant RoundedClipSta
 // Glyph atlas (R8 coverage × premultiplied run color)
 // -----------------------------------------------------------------------------
 
-struct GlyphVertexIn {
-  float2 pos [[attribute(0)]];
-  float2 uv [[attribute(1)]];
-  float4 color [[attribute(2)]];
+struct GlyphInstance {
+  float2 origin;
+  float2 axisX;
+  float2 axisY;
+  ushort4 uvTexels;
+  half4 color;
 };
 
 struct GlyphVertexOut {
   float4 clip [[position]];
   float2 fragPixelPos;
   float2 uv;
-  float4 color;
+  half4 color;
 };
 
-vertex GlyphVertexOut glyph_vert(GlyphVertexIn in [[stage_in]], constant DrawUniforms* uniforms [[buffer(1)]]) {
-  float2 pixelPos = in.pos + uniforms[0].translation;
+vertex GlyphVertexOut glyph_vert(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                 constant float2* quad [[buffer(0)]],
+                                 constant GlyphInstance* instances [[buffer(1)]],
+                                 constant DrawUniforms* uniforms [[buffer(2)]]) {
+  GlyphInstance inst = instances[iid];
+  float2 t = quad[vid] * 0.5f + 0.5f;
+  float2 pixelPos = inst.origin + inst.axisX * t.x + inst.axisY * t.y + uniforms[0].translation;
   float2 ndc = (pixelPos / uniforms[0].viewport) * 2.0f - 1.0f;
   ndc.y = -ndc.y;
+  float2 uvTex = mix(float2(inst.uvTexels.xy), float2(inst.uvTexels.zw), t);
   GlyphVertexOut out;
   out.clip = float4(ndc, 0.0f, 1.0f);
   out.fragPixelPos = pixelPos;
-  out.uv = in.uv;
-  out.color = in.color;
+  out.uv = uvTex * uniforms[0].atlasInvSize;
+  out.color = inst.color;
   return out;
 }
 
@@ -417,5 +427,6 @@ fragment float4 glyph_frag(GlyphVertexOut in [[stage_in]], constant RoundedClipS
   float cov = atlas.sample(atlasSmpl, in.uv).r;
   if (cov < 0.001f)
     discard_fragment();
-  return float4(in.color.rgb * cov * clipCoverage, in.color.a * cov * clipCoverage);
+  float4 c = float4(in.color);
+  return float4(c.rgb * cov * clipCoverage, c.a * cov * clipCoverage);
 }

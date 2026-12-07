@@ -55,13 +55,13 @@ public:
   /// Copy path vertices into the path arena (no-op if empty).
   void uploadPathVertices(const std::vector<PathVertex>& pathVerts);
 
-  std::uint32_t uploadGlyphVertices(MetalFrameRecorder& recorder);
+  std::uint32_t uploadGlyphInstances(MetalFrameRecorder& recorder);
   void reserveDrawStateBuffers(std::uint32_t uniformCount, std::uint32_t roundedClipCount);
 
   id<MTLBuffer> instanceArenaBuffer() const { return instanceArena_.buffer(currentFrameIndex_); }
   id<MTLBuffer> imageInstanceArenaBuffer() const { return imageInstanceArena_.buffer(currentFrameIndex_); }
   id<MTLBuffer> pathVertexArenaBuffer() const { return pathVertexArena_.buffer(currentFrameIndex_); }
-  id<MTLBuffer> glyphVertexArenaBuffer() const { return glyphVertexArena_.buffer(currentFrameIndex_); }
+  id<MTLBuffer> glyphInstanceArenaBuffer() const { return glyphInstanceArena_.buffer(currentFrameIndex_); }
   id<MTLBuffer> drawUniformArenaBuffer() const { return drawUniformArena_.buffer(currentFrameIndex_); }
   id<MTLBuffer> roundedClipArenaBuffer() const { return roundedClipArena_.buffer(currentFrameIndex_); }
   std::size_t currentFrameIndex() const noexcept { return currentFrameIndex_; }
@@ -94,7 +94,7 @@ private:
   MetalRingArena instanceArena_;
   MetalRingArena imageInstanceArena_;
   MetalRingArena pathVertexArena_;
-  MetalRingArena glyphVertexArena_;
+  MetalRingArena glyphInstanceArena_;
   MetalRingArena drawUniformArena_;
   MetalRingArena roundedClipArena_;
   std::size_t currentFrameIndex_ = kFramesInFlight - 1;

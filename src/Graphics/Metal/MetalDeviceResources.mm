@@ -183,43 +183,6 @@ id<MTLRenderPipelineState> makePathPipeline(id<MTLDevice> device, id<MTLLibrary>
   return pso;
 }
 
-id<MTLRenderPipelineState> makeGlyphPipeline(id<MTLDevice> device, id<MTLLibrary> lib, MTLPixelFormat colorFormat, BlendMode blendMode,
-                                             std::uint32_t sampleCount) {
-  id<MTLFunction> vf = [lib newFunctionWithName:@"glyph_vert"];
-  id<MTLFunction> ff = [lib newFunctionWithName:@"glyph_frag"];
-  if (!vf || !ff) {
-    return nil;
-  }
-  MTLVertexDescriptor* vd = [[MTLVertexDescriptor alloc] init];
-  vd.attributes[0].format = MTLVertexFormatFloat2;
-  vd.attributes[0].offset = 0;
-  vd.attributes[0].bufferIndex = 0;
-  vd.attributes[1].format = MTLVertexFormatFloat2;
-  vd.attributes[1].offset = 8;
-  vd.attributes[1].bufferIndex = 0;
-  vd.attributes[2].format = MTLVertexFormatFloat4;
-  vd.attributes[2].offset = 16;
-  vd.attributes[2].bufferIndex = 0;
-  // Must match `sizeof(MetalGlyphVertex)` (pos + uv + premul color).
-  vd.layouts[0].stride = sizeof(MetalGlyphVertex);
-  vd.layouts[0].stepRate = 1;
-  vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
-
-  MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
-  d.vertexFunction = vf;
-  d.fragmentFunction = ff;
-  d.vertexDescriptor = vd;
-  setPipelineSampleCount(d, sampleCount);
-  d.colorAttachments[0].pixelFormat = colorFormat;
-  applyBlendModeToAttachment(d.colorAttachments[0], blendMode);
-  NSError* err = nil;
-  id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:d error:&err];
-  if (!pso && err) {
-    NSLog(@"Lambda MetalDeviceResources: glyph pipeline error: %@", err);
-  }
-  return pso;
-}
-
 template <typename Factory>
 id<MTLRenderPipelineState> cachedPSO(
     std::unordered_map<std::uint32_t, id<MTLRenderPipelineState>>& cache,
@@ -298,7 +261,8 @@ id<MTLRenderPipelineState> MetalDeviceResources::glyphPSO(BlendMode mode, std::u
   sampleCount = normalizedSampleCount(sampleCount);
   return cachedPSO(glyphPSOCache_, pipelineKey(mode, sampleCount, 0x47595049u),
                    "MetalDeviceResources: glyph pipeline creation failed", [&] {
-                     return makeGlyphPipeline(device_, lib_, pixelFormat_, mode, sampleCount);
+                     return makePipeline(device_, lib_, @"glyph_vert", @"glyph_frag",
+                                         pixelFormat_, mode, sampleCount);
                    });
 }
 
@@ -388,56 +352,59 @@ void MetalDeviceResources::uploadPathVertices(const std::vector<PathVertex>& pat
   std::memcpy([pathVertexArena_.buffer(currentFrameIndex_) contents], pathVerts.data(), pathVertBytes);
 }
 
-std::uint32_t MetalDeviceResources::uploadGlyphVertices(MetalFrameRecorder& recorder) {
-  std::uint32_t uploadVerts = 0;
+std::uint32_t MetalDeviceResources::uploadGlyphInstances(MetalFrameRecorder& recorder) {
+  std::uint32_t uploadInstances = 0;
   for (MetalGlyphOp const& op : recorder.glyphOps) {
-    if (!op.externalVertexBuffer) {
-      uploadVerts += op.glyphVertexCount;
+    if (!op.externalInstanceBuffer) {
+      uploadInstances += op.glyphInstanceCount;
     }
   }
-  const std::size_t bytes = static_cast<std::size_t>(uploadVerts) * sizeof(MetalGlyphVertex);
-  glyphVertexArena_.ensureCapacity(device_, currentFrameIndex_, bytes);
+  const std::size_t bytes = static_cast<std::size_t>(uploadInstances) * sizeof(MetalGlyphInstance);
+  glyphInstanceArena_.ensureCapacity(device_, currentFrameIndex_, bytes);
   if (bytes == 0) {
     return 0;
   }
-  auto* dst = static_cast<MetalGlyphVertex*>([glyphVertexArena_.buffer(currentFrameIndex_) contents]);
+  auto* dst = static_cast<MetalGlyphInstance*>([glyphInstanceArena_.buffer(currentFrameIndex_) contents]);
   std::uint32_t cursor = 0;
   for (MetalOpRef const& ref : recorder.opOrder) {
     if (ref.kind != MetalOpRef::Glyph) {
       continue;
     }
     MetalGlyphOp& op = recorder.glyphOps[ref.index];
-    if (op.externalVertexBuffer || op.glyphVertexCount == 0) {
+    if (op.externalInstanceBuffer || op.glyphInstanceCount == 0) {
       continue;
     }
-    MetalGlyphVertex const* src =
-        op.borrowedVertices ? op.borrowedVertices : (recorder.glyphVerts.data() + op.ownedVertexStart);
+    MetalGlyphInstance const* src =
+        op.borrowedInstances ? op.borrowedInstances : (recorder.glyphInstances.data() + op.ownedInstanceStart);
     assert(src != nullptr);
     op.glyphStart = cursor;
     bool const hasTranslation = op.bakeTranslation.x != 0.f || op.bakeTranslation.y != 0.f;
     bool const hasOpacity = op.bakeOpacity < 0.9999f;
     if (!hasTranslation && !hasOpacity) {
-      std::memcpy(dst + cursor, src, static_cast<std::size_t>(op.glyphVertexCount) * sizeof(MetalGlyphVertex));
+      std::memcpy(dst + cursor, src, static_cast<std::size_t>(op.glyphInstanceCount) * sizeof(MetalGlyphInstance));
     } else if (!hasOpacity) {
       vector_float2 const t = op.bakeTranslation;
-      MetalGlyphVertex* out = dst + cursor;
-      for (std::uint32_t i = 0; i < op.glyphVertexCount; ++i) {
-        MetalGlyphVertex v = src[i];
-        v.pos += t;
-        out[i] = v;
+      MetalGlyphInstance* out = dst + cursor;
+      for (std::uint32_t i = 0; i < op.glyphInstanceCount; ++i) {
+        MetalGlyphInstance inst = src[i];
+        inst.origin += t;
+        out[i] = inst;
       }
     } else {
       vector_float2 const t = op.bakeTranslation;
       float const opacity = op.bakeOpacity;
-      MetalGlyphVertex* out = dst + cursor;
-      for (std::uint32_t i = 0; i < op.glyphVertexCount; ++i) {
-        MetalGlyphVertex v = src[i];
-        v.pos += t;
-        v.color *= opacity;
-        out[i] = v;
+      MetalGlyphInstance* out = dst + cursor;
+      for (std::uint32_t i = 0; i < op.glyphInstanceCount; ++i) {
+        MetalGlyphInstance inst = src[i];
+        inst.origin += t;
+        inst.color[0] = static_cast<__fp16>(static_cast<float>(inst.color[0]) * opacity);
+        inst.color[1] = static_cast<__fp16>(static_cast<float>(inst.color[1]) * opacity);
+        inst.color[2] = static_cast<__fp16>(static_cast<float>(inst.color[2]) * opacity);
+        inst.color[3] = static_cast<__fp16>(static_cast<float>(inst.color[3]) * opacity);
+        out[i] = inst;
       }
     }
-    cursor += op.glyphVertexCount;
+    cursor += op.glyphInstanceCount;
   }
   return cursor;
 }
