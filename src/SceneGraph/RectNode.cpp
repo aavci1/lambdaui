@@ -9,7 +9,10 @@ namespace lambdaui::scenegraph {
 namespace {
 
 Rect expandForShadow(Rect rect, ShadowStyle const &shadow) noexcept {
-    float const blur = shadow.isNone() ? 0.f : shadow.radius;
+    if (shadow.isNone()) {
+        return rect;
+    }
+    float const blur = std::max(0.f, shadow.radius);
     float const left = std::max(0.f, blur - shadow.offset.x);
     float const right = std::max(0.f, blur + shadow.offset.x);
     float const top = std::max(0.f, blur - shadow.offset.y);

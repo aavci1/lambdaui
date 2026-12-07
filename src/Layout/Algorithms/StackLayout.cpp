@@ -3,17 +3,22 @@
 #include "Layout/LayoutHelpers.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace lambdaui::layout {
 
 namespace {
+
+float safeNonNegative(float v) noexcept {
+  return std::isfinite(v) ? std::max(0.f, v) : 0.f;
+}
 
 float resolveSafeCenterOffset(float freeSpace) {
   return freeSpace < 0.f ? 0.f : freeSpace * 0.5f;
 }
 
 float stackFlexBaseSize(StackMainAxisChild const& child) {
-  return std::max(0.f, child.flexBasis.value_or(child.naturalMainSize));
+  return safeNonNegative(child.flexBasis.value_or(child.naturalMainSize));
 }
 
 } // namespace
@@ -21,13 +26,15 @@ float stackFlexBaseSize(StackMainAxisChild const& child) {
 StackMainAxisLayout layoutStackMainAxis(std::span<StackMainAxisChild const> children, float spacing,
                                         float assignedMainSize, bool hasAssignedMainSize,
                                         JustifyContent justifyContent) {
+  spacing = safeNonNegative(spacing);
+  assignedMainSize = safeNonNegative(assignedMainSize);
   StackMainAxisLayout result{};
   result.mainSizes.reserve(children.size());
   result.constrained = hasAssignedMainSize;
   result.itemSpacing = spacing;
 
   for (StackMainAxisChild const& child : children) {
-    result.mainSizes.push_back(std::max(stackFlexBaseSize(child), child.minMainSize));
+    result.mainSizes.push_back(std::max(stackFlexBaseSize(child), safeNonNegative(child.minMainSize)));
   }
 
   if (result.constrained && !result.mainSizes.empty()) {
@@ -42,11 +49,13 @@ StackMainAxisLayout layoutStackMainAxis(std::span<StackMainAxisChild const> chil
     if (extra > kFlexEpsilon) {
       float totalGrow = 0.f;
       for (StackMainAxisChild const& child : children) {
-        totalGrow += child.flexGrow;
+        if (std::isfinite(child.flexGrow) && child.flexGrow > 0.f) {
+          totalGrow += child.flexGrow;
+        }
       }
       if (totalGrow > kFlexEpsilon) {
         for (std::size_t i = 0; i < children.size(); ++i) {
-          if (children[i].flexGrow > 0.f) {
+          if (std::isfinite(children[i].flexGrow) && children[i].flexGrow > 0.f) {
             result.mainSizes[i] += extra * (children[i].flexGrow / totalGrow);
           }
         }

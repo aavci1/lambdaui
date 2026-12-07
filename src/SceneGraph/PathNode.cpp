@@ -1,6 +1,7 @@
 #include <Lambda/Graphics/Canvas.hpp>
 #include <Lambda/SceneGraph/PathNode.hpp>
 
+#include <algorithm>
 #include <utility>
 
 namespace lambdaui::scenegraph {
@@ -63,7 +64,29 @@ void PathNode::setShadow(ShadowStyle shadowValue) {
 }
 
 Rect PathNode::localBounds() const noexcept {
-    return path_.getBounds();
+    Rect bounds = path_.getBounds();
+    if (bounds.width <= 0.f && bounds.height <= 0.f && path_.isEmpty()) {
+        return bounds;
+    }
+    float const halfStroke = !stroke_.isNone() && stroke_.width > 0.f ? stroke_.width * 0.5f : 0.f;
+    if (halfStroke > 0.f) {
+        bounds.x -= halfStroke;
+        bounds.y -= halfStroke;
+        bounds.width += halfStroke * 2.f;
+        bounds.height += halfStroke * 2.f;
+    }
+    if (!shadow_.isNone()) {
+        float const blur = std::max(0.f, shadow_.radius);
+        float const left = std::max(0.f, blur - shadow_.offset.x);
+        float const right = std::max(0.f, blur + shadow_.offset.x);
+        float const top = std::max(0.f, blur - shadow_.offset.y);
+        float const bottom = std::max(0.f, blur + shadow_.offset.y);
+        bounds.x -= left;
+        bounds.y -= top;
+        bounds.width += left + right;
+        bounds.height += top + bottom;
+    }
+    return bounds;
 }
 
 void PathNode::render(Canvas& canvas) const {

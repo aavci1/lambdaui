@@ -271,6 +271,10 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
     }
     if (effectiveStoreConstraints) {
         dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ & ~kSubtreeLayoutDirty);
+    } else {
+        // Transient relayout mutated this node without updating stored constraints; mark it dirty
+        // locally so the subsequent final relayout never falsely early-outs on sameLayoutConstraints.
+        dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ | kSubtreeLayoutDirty);
     }
     return true;
 }

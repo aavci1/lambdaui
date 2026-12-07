@@ -8,7 +8,7 @@
 namespace lambdaui::scenegraph::detail {
 
 inline bool rectEmpty(Rect const& rect) noexcept {
-  return rect.width == 0.f && rect.height == 0.f;
+  return rect.width <= 0.f || rect.height <= 0.f;
 }
 
 inline Rect unionRect(Rect lhs, Rect rhs) noexcept {
@@ -92,13 +92,26 @@ inline Rect subtreeLocalVisualBounds(SceneNode const& node) noexcept {
 }
 
 inline Rect sceneNodeRootRect(SceneNode const& node, Point rootOrigin = {}) noexcept {
-  Point origin = rootOrigin;
-  for (SceneNode const* current = &node; current; current = current->parent()) {
-    origin.x += current->position().x;
-    origin.y += current->position().y;
-  }
   Size const size = node.size();
-  return Rect{origin.x, origin.y, std::max(0.f, size.width), std::max(0.f, size.height)};
+  Rect rect{0.f, 0.f, std::max(0.f, size.width), std::max(0.f, size.height)};
+  for (SceneNode const* current = &node; current; current = current->parent()) {
+    Point const pos = current->position();
+    if (!current->hasTransform()) {
+      rect.x += pos.x;
+      rect.y += pos.y;
+    } else {
+      Mat3 const& xform = current->transform();
+      if (xform.isTranslationOnly()) {
+        rect.x += pos.x + xform.m[6];
+        rect.y += pos.y + xform.m[7];
+      } else {
+        rect = transformBounds(Mat3::translate(pos) * xform, rect);
+      }
+    }
+  }
+  rect.x += rootOrigin.x;
+  rect.y += rootOrigin.y;
+  return rect;
 }
 
 } // namespace lambdaui::scenegraph::detail

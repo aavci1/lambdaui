@@ -131,7 +131,7 @@ void relayoutToFixedSizeIfNeeded(scenegraph::SceneNode& node, Size const& size) 
     node.setLayoutConstraints(constraints);
     return;
   }
-  (void)node.relayout(constraints, false);
+  (void)node.relayout(constraints, true);
   node.setLayoutConstraints(constraints);
 }
 
@@ -483,6 +483,11 @@ void layoutMountedVStack(scenegraph::SceneNode& group,
   applyMountedStackGeometry(group, mountedChildren, sizes, geometry,
                             scenegraph::LayoutFlow::VerticalStack,
                             layout::StackAxis::Vertical, spacing);
+  Size const clamped = group.size();
+  group.setSize(Size{
+      std::max(clamped.width, finiteOrZero(constraints.minWidth)),
+      std::max(clamped.height, finiteOrZero(constraints.minHeight)),
+  });
 }
 
 void layoutMountedHStack(scenegraph::SceneNode& group,
@@ -565,6 +570,11 @@ void layoutMountedHStack(scenegraph::SceneNode& group,
   applyMountedStackGeometry(group, mountedChildren, initialSizes, geometry,
                             scenegraph::LayoutFlow::HorizontalStack,
                             layout::StackAxis::Horizontal, spacing);
+  Size const clamped = group.size();
+  group.setSize(Size{
+      std::max(clamped.width, finiteOrZero(constraints.minWidth)),
+      std::max(clamped.height, finiteOrZero(constraints.minHeight)),
+  });
 }
 
 void layoutMountedZStack(scenegraph::SceneNode& group,
@@ -613,7 +623,10 @@ void layoutMountedZStack(scenegraph::SceneNode& group,
       });
     }
   }
-  group.setSize(Size{finiteOrZero(width), finiteOrZero(height)});
+  group.setSize(Size{
+      std::max(finiteOrZero(width), finiteOrZero(constraints.minWidth)),
+      std::max(finiteOrZero(height), finiteOrZero(constraints.minHeight)),
+  });
 }
 
 } // namespace
@@ -720,8 +733,11 @@ std::unique_ptr<scenegraph::SceneNode> VStack::mount(MountContext& ctx) const {
                             layout::StackAxis::Vertical, alignment, assignedWidth, widthAssigned);
 
   auto group = std::make_unique<scenegraph::SceneNode>(
-      Rect{0.f, 0.f, finiteOrZero(geometry.stackLayout.containerSize.width),
-           finiteOrZero(geometry.stackLayout.containerSize.height)});
+      Rect{0.f, 0.f,
+           std::max(finiteOrZero(geometry.stackLayout.containerSize.width),
+                    finiteOrZero(ctx.constraints().minWidth)),
+           std::max(finiteOrZero(geometry.stackLayout.containerSize.height),
+                    finiteOrZero(ctx.constraints().minHeight))});
   auto mountedChildren = std::make_shared<std::vector<MountedLayoutChild>>();
   mountStackChildren(*group, children, sizes, geometry, ctx, childConstraints, childHints,
                      widthAssigned, false, scenegraph::LayoutFlow::VerticalStack,
@@ -810,7 +826,6 @@ Size HStack::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
       if (std::fabs(assignedChildWidth - initialSizes[childIndex].width) <= layout::kFlexEpsilon) {
         rowSizes.push_back(initialSizes[childIndex]);
         rowInnerHeight = std::max(rowInnerHeight, initialSizes[childIndex].height);
-        ctx.advanceChildSlot();
         continue;
       }
       LayoutConstraints childMeasure = stackChildConstraints(constraints);
@@ -818,6 +833,7 @@ Size HStack::measure(MeasureContext& ctx, LayoutConstraints const& constraints,
       childMeasure.maxHeight = stretchCrossAxis ? assignedHeight
                                                 : std::numeric_limits<float>::infinity();
       layout::clampLayoutMinToMax(childMeasure);
+      ctx.setChildIndex(childIndex);
       Size const size = measureChild(children[childIndex], ctx, childMeasure, rowHints, textSystem,
                                      true, stretchCrossAxis);
       rowSizes.push_back(size);
@@ -931,8 +947,11 @@ std::unique_ptr<scenegraph::SceneNode> HStack::mount(MountContext& ctx) const {
                             rowCrossSize, heightConstrained);
 
   auto group = std::make_unique<scenegraph::SceneNode>(
-      Rect{0.f, 0.f, finiteOrZero(geometry.stackLayout.containerSize.width),
-           finiteOrZero(geometry.stackLayout.containerSize.height)});
+      Rect{0.f, 0.f,
+           std::max(finiteOrZero(geometry.stackLayout.containerSize.width),
+                    finiteOrZero(ctx.constraints().minWidth)),
+           std::max(finiteOrZero(geometry.stackLayout.containerSize.height),
+                    finiteOrZero(ctx.constraints().minHeight))});
   auto mountedChildren = std::make_shared<std::vector<MountedLayoutChild>>();
   mountStackChildren(*group, children, initialSizes, geometry, ctx, initialConstraints, rowHints,
                      false, stretchCrossAxis, scenegraph::LayoutFlow::HorizontalStack,
@@ -1020,7 +1039,9 @@ std::unique_ptr<scenegraph::SceneNode> ZStack::mount(MountContext& ctx) const {
   }
 
   auto group = std::make_unique<scenegraph::SceneNode>(
-      Rect{0.f, 0.f, finiteOrZero(width), finiteOrZero(height)});
+      Rect{0.f, 0.f,
+           std::max(finiteOrZero(width), finiteOrZero(ctx.constraints().minWidth)),
+           std::max(finiteOrZero(height), finiteOrZero(ctx.constraints().minHeight))});
   auto mountedChildren = std::make_shared<std::vector<MountedLayoutChild>>();
   mountedChildren->reserve(children.size());
 

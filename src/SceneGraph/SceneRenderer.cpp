@@ -54,11 +54,20 @@ bool canReplayPreparedLeaf(SceneNode const& node) {
            !static_cast<RectNode const&>(node).clipsContents();
 }
 
-void clearSubtreeDirtyRecursive(SceneNode const& node) noexcept {
+void invalidateSubtreeCachesAndClearDirty(SceneNode const& node) noexcept {
+    if (node.kind() == SceneNodeKind::RasterCache) {
+        const_cast<RasterCacheNode&>(static_cast<RasterCacheNode const&>(node)).invalidateCache();
+    } else if (node.kind() == SceneNodeKind::Rect) {
+        static_cast<RectNode const&>(node).invalidateOpacityLayerCache();
+    }
+    if (node.kind() != SceneNodeKind::Group) {
+        detail::SceneNodeAccess::preparedRenderOps(node).reset();
+        detail::SceneNodeAccess::setPreparedRenderOpsKey(node, 0);
+    }
     detail::SceneNodeAccess::clearDirty(node);
     detail::SceneNodeAccess::clearSubtreeDirty(node);
     for (std::unique_ptr<SceneNode> const& child : node.children()) {
-        clearSubtreeDirtyRecursive(*child);
+        invalidateSubtreeCachesAndClearDirty(*child);
     }
 }
 
@@ -105,10 +114,22 @@ void prepareNodeCache(Canvas& canvas, SceneNode const& node) {
         return;
     }
     if (node.kind() == SceneNodeKind::RasterCache) {
-        const_cast<RasterCacheNode&>(static_cast<RasterCacheNode const&>(node)).invalidateCache();
-        detail::SceneNodeAccess::preparedRenderOps(node).reset();
-        detail::SceneNodeAccess::setPreparedRenderOpsKey(node, 0);
-        clearSubtreeDirtyRecursive(node);
+        bool contentChanged =
+            detail::SceneNodeAccess::ownPaintingDirty(node) ||
+            detail::SceneNodeAccess::structuralDirty(node);
+        if (!contentChanged) {
+            for (std::unique_ptr<SceneNode> const& child : node.children()) {
+                if (detail::SceneNodeAccess::subtreeDirty(*child)) {
+                    contentChanged = true;
+                    break;
+                }
+            }
+        }
+        if (contentChanged) {
+            invalidateSubtreeCachesAndClearDirty(node);
+        } else {
+            detail::SceneNodeAccess::clearSubtreeDirty(node);
+        }
         return;
     }
     if (node.kind() == SceneNodeKind::Rect) {
@@ -167,12 +188,20 @@ bool replayPreparedWithState(Canvas& canvas,
         return false;
     }
     bool const hasNonIdentityTransform = transform && !isIdentityTransform(*transform);
+    bool const translationOnlyTransform =
+        hasNonIdentityTransform && transform->isTranslationOnly();
     if (collectCounters) {
         debug::perf::recordPreparedReplayCall();
     }
     bool replayed = false;
     if (!hasNonIdentityTransform) {
         replayed = prepared->replayTranslated(canvas, translation, opacity);
+    } else if (translationOnlyTransform) {
+        Point const combinedTranslation{
+            translation.x + transform->m[6],
+            translation.y + transform->m[7],
+        };
+        replayed = prepared->replayTranslated(canvas, combinedTranslation, opacity);
     } else {
         canvas.save();
         if (!isZeroOffset(translation)) {
@@ -262,6 +291,9 @@ void renderNode(Canvas& canvas,
     float nodeOpacity = inheritedOpacity;
     if (node.kind() == SceneNodeKind::Rect) {
         nodeOpacity *= static_cast<RectNode const&>(node).opacity();
+    }
+    if (nodeOpacity <= 0.f) {
+        return;
     }
 
     Rect const bounds = node.bounds();

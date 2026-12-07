@@ -79,7 +79,7 @@ inline bool roundedRectContains(Rect const& rect, CornerRadius cornerRadius, Poi
 
 } // namespace detail
 
-inline Point pointInChildSpace(SceneNode const& child, Point point) {
+inline std::optional<Point> tryPointInChildSpace(SceneNode const& child, Point point) {
   Mat3 const& transform = child.transform();
   if (transform.isTranslationOnly()) {
     Point const position = child.position();
@@ -87,7 +87,14 @@ inline Point pointInChildSpace(SceneNode const& child, Point point) {
                  point.y - position.y - transform.m[7]};
   }
   Mat3 const childToParent = Mat3::translate(child.position()) * child.transform();
+  if (std::abs(childToParent.affineDeterminant()) < 1e-12f) {
+    return std::nullopt;
+  }
   return childToParent.inverse().apply(point);
+}
+
+inline Point pointInChildSpace(SceneNode const& child, Point point) {
+  return tryPointInChildSpace(child, point).value_or(point);
 }
 
 template<typename Visitor>
@@ -115,7 +122,11 @@ std::optional<std::pair<SceneNode const*, Point>> hitTestNode(SceneNode const& n
   }
 
   for (auto it = node.children().rbegin(); it != node.children().rend(); ++it) {
-    Point const childPoint = pointInChildSpace(**it, point);
+    std::optional<Point> const maybeChildPoint = tryPointInChildSpace(**it, point);
+    if (!maybeChildPoint) {
+      continue;
+    }
+    Point const childPoint = *maybeChildPoint;
     Rect const childVisualBounds = detail::subtreeLocalVisualBounds(**it);
     if (childVisualBounds.width > 0.f && childVisualBounds.height > 0.f &&
         !childVisualBounds.contains(childPoint)) {
@@ -150,7 +161,11 @@ inline std::optional<Point> localPointForNode(SceneNode const& node, Point point
     return std::nullopt;
   }
   for (std::size_t i = path.size(); i > 0; --i) {
-    point = pointInChildSpace(*path[i - 1], point);
+    std::optional<Point> const next = tryPointInChildSpace(*path[i - 1], point);
+    if (!next) {
+      return std::nullopt;
+    }
+    point = *next;
   }
   return point;
 }

@@ -1,6 +1,7 @@
 #include <Lambda/UI/Views/ScrollView.hpp>
 
 #include <Lambda/Reactive/Animation.hpp>
+#include <Lambda/Reactive/Detail/Core.hpp>
 #include <Lambda/Reactive/Effect.hpp>
 #include <Lambda/SceneGraph/SceneNode.hpp>
 #include <Lambda/UI/InteractionData.hpp>
@@ -24,15 +25,6 @@ namespace lambdaui {
 namespace {
 
 constexpr float kScrollIndicatorIdleBeforeFadeOutSeconds = 0.85f;
-
-LayoutConstraints fixedConstraints(Size size) {
-  return LayoutConstraints{
-      .maxWidth = std::max(0.f, size.width),
-      .maxHeight = std::max(0.f, size.height),
-      .minWidth = std::max(0.f, size.width),
-      .minHeight = std::max(0.f, size.height),
-  };
-}
 
 Size viewportFromConstraints(ScrollAxis axis, Size contentSize, LayoutConstraints const& constraints) {
   return layout::resolveMeasuredScrollViewSize(axis, contentSize, constraints);
@@ -153,10 +145,9 @@ ScrollIndicatorPair makeIndicators(ScrollAxis axis, Point offset, Size viewport,
   if (canScrollHorizontal) {
     out.horizontal = layout::makeHorizontalIndicator(offset, viewport, content,
                                                      out.vertical.visible());
-  }
-  if (canScrollVertical) {
-    out.vertical = layout::makeVerticalIndicator(offset, viewport, content,
-                                                 out.horizontal.visible());
+    if (canScrollVertical && out.horizontal.visible()) {
+      out.vertical = layout::makeVerticalIndicator(offset, viewport, content, true);
+    }
   }
   return out;
 }
@@ -215,18 +206,22 @@ void layoutMountedScrollContent(scenegraph::SceneNode& contentGroup,
   }
   layout::ScrollContentLayout const contentLayout =
       layout::layoutScrollContent(scrollAxis, viewportState.peek(), offsetState.peek(), childSizes);
-  layout::ScrollContentLayout const childLayout =
-      layout::layoutScrollContent(scrollAxis, viewportState.peek(), Point{}, childSizes);
-  for (std::size_t i = 0; i < mountedChildren.size() && i < childLayout.slots.size(); ++i) {
+  for (std::size_t i = 0; i < mountedChildren.size() && i < contentLayout.slots.size(); ++i) {
     if (mountedChildren[i]) {
-      mountedChildren[i]->setPosition(childLayout.slots[i].origin);
+      mountedChildren[i]->setPosition(Point{
+          contentLayout.slots[i].origin.x + contentLayout.clampedOffset.x,
+          contentLayout.slots[i].origin.y + contentLayout.clampedOffset.y,
+      });
     }
   }
   contentGroup.setSize(contentLayout.contentSize);
   contentGroup.setPosition(Point{-contentLayout.clampedOffset.x,
                                  -contentLayout.clampedOffset.y});
-  contentState = contentLayout.contentSize;
-  offsetState = contentLayout.clampedOffset;
+  {
+    Reactive::detail::BatchGuard batch;
+    contentState = contentLayout.contentSize;
+    offsetState = contentLayout.clampedOffset;
+  }
   ScrollIndicatorPair const indicators =
       makeIndicators(scrollAxis, contentLayout.clampedOffset, viewportState.peek(),
                      contentLayout.contentSize);
@@ -255,7 +250,7 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
   auto mountedChildren = contentGroup.children();
   ScrollViewPlan plan{};
   plan.viewport =
-      scrollViewportHintForConstraints(scrollAxis, constraints, viewportState.peek());
+      scrollViewportHintForConstraints(scrollAxis, constraints, Size{});
   LayoutConstraints premeasureConstraints =
       layout::scrollChildConstraints(scrollAxis, constraints, plan.viewport);
   childSizes.clear();
@@ -279,11 +274,12 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
   }
   plan.contentLayout =
       layout::layoutScrollContent(scrollAxis, plan.viewport, offsetState.peek(), childSizes);
-  layout::ScrollContentLayout const childLayout =
-      layout::layoutScrollContent(scrollAxis, plan.viewport, Point{}, childSizes);
-  for (std::size_t i = 0; i < mountedChildren.size() && i < childLayout.slots.size(); ++i) {
+  for (std::size_t i = 0; i < mountedChildren.size() && i < plan.contentLayout.slots.size(); ++i) {
     if (mountedChildren[i]) {
-      mountedChildren[i]->setPosition(childLayout.slots[i].origin);
+      mountedChildren[i]->setPosition(Point{
+          plan.contentLayout.slots[i].origin.x + plan.contentLayout.clampedOffset.x,
+          plan.contentLayout.slots[i].origin.y + plan.contentLayout.clampedOffset.y,
+      });
     }
   }
   viewportNode.setSize(plan.viewport);
@@ -302,9 +298,12 @@ void layoutMountedScrollViewport(scenegraph::SceneNode& viewportNode,
   if (horizontalIndicator) {
     setIndicatorBounds(*horizontalIndicator, indicators.horizontal);
   }
-  viewportState = plan.viewport;
-  contentState = plan.contentLayout.contentSize;
-  offsetState = plan.contentLayout.clampedOffset;
+  {
+    Reactive::detail::BatchGuard batch;
+    viewportState = plan.viewport;
+    contentState = plan.contentLayout.contentSize;
+    offsetState = plan.contentLayout.clampedOffset;
+  }
 }
 
 } // namespace
@@ -325,6 +324,7 @@ Size ScrollView::measure(MeasureContext& ctx, LayoutConstraints const& constrain
 }
 
 std::unique_ptr<scenegraph::SceneNode> ScrollView::mount(MountContext& ctx) const {
+  ContainerMeasureScope scope(ctx.measureContext());
   ScrollViewPlan const plan =
       planScrollViewLayout(*this, ctx.constraints(), Size{}, *scrollOffset,
                            [&](Element const& child, LayoutConstraints const& childConstraints) {
@@ -332,9 +332,12 @@ std::unique_ptr<scenegraph::SceneNode> ScrollView::mount(MountContext& ctx) cons
                            });
   Size const viewport = plan.viewport;
   Size const content = plan.contentLayout.contentSize;
-  viewportSize = viewport;
-  contentSize = content;
-  scrollOffset = plan.contentLayout.clampedOffset;
+  {
+    Reactive::detail::BatchGuard batch;
+    viewportSize = viewport;
+    contentSize = content;
+    scrollOffset = plan.contentLayout.clampedOffset;
+  }
 
   auto viewportNode = std::make_unique<scenegraph::RectNode>(Rect{0.f, 0.f, viewport.width, viewport.height});
   viewportNode->setClipsContents(true);
@@ -342,13 +345,15 @@ std::unique_ptr<scenegraph::SceneNode> ScrollView::mount(MountContext& ctx) cons
   auto contentGroup = std::make_unique<scenegraph::SceneNode>(
       Rect{0.f, 0.f, std::max(0.f, content.width), std::max(0.f, content.height)});
 
-  layout::ScrollContentLayout initialLayout =
-      layout::layoutScrollContent(axis, viewport, Point{}, plan.childSizes);
   for (std::size_t index = 0; index < children.size(); ++index) {
-    MountContext childCtx = ctx.childWithSharedScope(fixedConstraints(initialLayout.slots[index].assignedSize), {});
+    ctx.measureContext().setChildIndex(index);
+    MountContext childCtx = ctx.childWithSharedScope(plan.childConstraints, {});
     auto childNode = children[index].mount(childCtx);
     if (childNode) {
-      detail::setLayoutPosition(*childNode, initialLayout.slots[index].origin);
+      detail::setLayoutPosition(*childNode, Point{
+          plan.contentLayout.slots[index].origin.x + plan.contentLayout.clampedOffset.x,
+          plan.contentLayout.slots[index].origin.y + plan.contentLayout.clampedOffset.y,
+      });
       contentGroup->appendChild(std::move(childNode));
     }
   }

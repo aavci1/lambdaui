@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Lambda/Core/Geometry.hpp>
+#include <Lambda/Detail/SmallVector.hpp>
 #include <Lambda/Layout/LayoutEngine.hpp>
 #include <Lambda/UI/Views/ScrollView.hpp>
 
 #include <span>
-#include <vector>
 
 namespace lambdaui::layout {
 
@@ -26,7 +26,7 @@ struct ScrollChildSlot {
 struct ScrollContentLayout {
   Size contentSize{};
   Point clampedOffset{};
-  std::vector<ScrollChildSlot> slots{};
+  lambdaui::detail::SmallVector<ScrollChildSlot, 4> slots{};
 };
 
 LayoutConstraints scrollChildConstraints(ScrollAxis axis, LayoutConstraints constraints, Size viewport);
