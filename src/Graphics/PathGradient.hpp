@@ -4,8 +4,51 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <vector>
 
 namespace lambdaui {
+
+inline bool representativeFillColor(FillStyle const& fill, Color* out) noexcept {
+  if (fill.solidColor(out)) {
+    return true;
+  }
+  LinearGradient linear{};
+  if (fill.linearGradient(&linear) && linear.stopCount > 0) {
+    *out = linear.stops[0].color;
+    return true;
+  }
+  RadialGradient radial{};
+  if (fill.radialGradient(&radial) && radial.stopCount > 0) {
+    *out = radial.stops[0].color;
+    return true;
+  }
+  ConicalGradient conical{};
+  if (fill.conicalGradient(&conical) && conical.stopCount > 0) {
+    *out = conical.stops[0].color;
+    return true;
+  }
+  return false;
+}
+
+inline Rect boundsOfSubpaths(std::vector<std::vector<Point>> const& subpaths) noexcept {
+  float minX = std::numeric_limits<float>::infinity();
+  float minY = std::numeric_limits<float>::infinity();
+  float maxX = -std::numeric_limits<float>::infinity();
+  float maxY = -std::numeric_limits<float>::infinity();
+  for (auto const& subpath : subpaths) {
+    for (Point const& point : subpath) {
+      minX = std::min(minX, point.x);
+      minY = std::min(minY, point.y);
+      maxX = std::max(maxX, point.x);
+      maxY = std::max(maxY, point.y);
+    }
+  }
+  if (!std::isfinite(minX) || maxX <= minX || maxY <= minY) {
+    return Rect::sharp(0.f, 0.f, 1.f, 1.f);
+  }
+  return Rect::sharp(minX, minY, maxX - minX, maxY - minY);
+}
 
 inline Point pathGradientUnitPoint(Point point, Rect bounds) noexcept {
   float const invW = 1.f / std::max(bounds.width, 1e-4f);

@@ -22,58 +22,13 @@ void recordCapacityIncrease(std::size_t previousCapacity, Vec const& vec) {
       static_cast<std::uint64_t>((vec.capacity() - previousCapacity) * sizeof(Value)));
 }
 
-bool representativeFillColor(FillStyle const& fill, Color* out) {
-  if (fill.solidColor(out)) {
-    return true;
-  }
-  LinearGradient gradient{};
-  if (fill.linearGradient(&gradient) && gradient.stopCount > 0) {
-    *out = gradient.stops[0].color;
-    return true;
-  }
-  RadialGradient radial{};
-  if (fill.radialGradient(&radial) && radial.stopCount > 0) {
-    *out = radial.stops[0].color;
-    return true;
-  }
-  ConicalGradient conical{};
-  if (fill.conicalGradient(&conical) && conical.stopCount > 0) {
-    *out = conical.stops[0].color;
-    return true;
-  }
-  return false;
-}
-
-Rect boundsOfSubpaths(std::vector<std::vector<Point>> const& subpaths) {
-  float minX = std::numeric_limits<float>::infinity();
-  float minY = std::numeric_limits<float>::infinity();
-  float maxX = -std::numeric_limits<float>::infinity();
-  float maxY = -std::numeric_limits<float>::infinity();
-  for (auto const& subpath : subpaths) {
-    for (Point const& point : subpath) {
-      minX = std::min(minX, point.x);
-      minY = std::min(minY, point.y);
-      maxX = std::max(maxX, point.x);
-      maxY = std::max(maxY, point.y);
-    }
-  }
-  if (!std::isfinite(minX) || maxX <= minX || maxY <= minY) {
-    return Rect::sharp(0.f, 0.f, 1.f, 1.f);
-  }
-  return Rect::sharp(minX, minY, maxX - minX, maxY - minY);
-}
-
-void applyGradientFill(TessellatedPath& tessellated, FillStyle const& fill, Rect bounds, float opacity) {
-  (void)applyPathGradientFill(tessellated, fill, bounds, opacity);
-}
-
 } // namespace
 
 void metalPathRasterizeToMesh(Path const& path, FillStyle const& fs, StrokeStyle const& ss, Mat3 const& transform,
-                              float dpiScaleX, float dpiScaleY, float opacity, float viewportW, float viewportH,
+                              float dpiScaleX, float dpiScaleY, float opacity,
                               std::vector<PathVertex>& pathVerts, std::vector<MetalPathOp>& pathOps,
                               std::vector<MetalOpRef>& opOrder, BlendMode blendMode) {
-  if (path.isEmpty() || viewportW < 1.f || viewportH < 1.f) {
+  if (path.isEmpty()) {
     return;
   }
 
@@ -99,7 +54,7 @@ void metalPathRasterizeToMesh(Path const& path, FillStyle const& fs, StrokeStyle
   };
 
   auto appendFillVerts = [&appendVerts, &fs, fillBounds, opacity](TessellatedPath&& t) {
-    applyGradientFill(t, fs, fillBounds, opacity);
+    (void)applyPathGradientFill(t, fs, fillBounds, opacity);
     appendVerts(std::move(t));
   };
 
@@ -110,19 +65,19 @@ void metalPathRasterizeToMesh(Path const& path, FillStyle const& fs, StrokeStyle
       if (subpaths.size() > 1) {
         std::vector<std::vector<Point>> nonempty;
         nonempty.reserve(subpaths.size());
-        for (const auto& s : subpaths) {
-          if (s.size() >= 3) {
-            nonempty.push_back(s);
+        for (const auto& sp : subpaths) {
+          if (sp.size() >= 3) {
+            nonempty.push_back(sp);
           }
         }
         if (!nonempty.empty()) {
           appendFillVerts(PathFlattener::tessellateFillContours(
-              nonempty, fc, viewportW, viewportH, PathFlattener::tessWindingFromFillRule(fs.fillRule)));
+              nonempty, fc, PathFlattener::tessWindingFromFillRule(fs.fillRule)));
         }
       } else {
-        for (auto& s : subpaths) {
-          if (s.size() >= 3) {
-            appendFillVerts(PathFlattener::tessellateFill(s, fc, viewportW, viewportH));
+        for (auto& sp : subpaths) {
+          if (sp.size() >= 3) {
+            appendFillVerts(PathFlattener::tessellateFill(sp, fc));
           }
         }
       }
@@ -136,7 +91,7 @@ void metalPathRasterizeToMesh(Path const& path, FillStyle const& fs, StrokeStyle
       const float sw = ss.width * s;
       for (const auto& sp : subpaths) {
         if (sp.size() >= 2) {
-          appendVerts(PathFlattener::tessellateStroke(sp, sw, sc, viewportW, viewportH, ss.join, ss.cap));
+          appendVerts(PathFlattener::tessellateStroke(sp, sw, sc, ss.join, ss.cap));
         }
       }
     }

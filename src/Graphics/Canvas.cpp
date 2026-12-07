@@ -63,6 +63,18 @@ Rect imageSourceRect(Size imageSize, Rect const& dst, ImageFillMode mode) {
 
 Canvas::~Canvas() = default;
 
+void Canvas::translate(Point offset) { transform(Mat3::translate(offset)); }
+void Canvas::translate(float x, float y) { translate(Point{x, y}); }
+void Canvas::scale(float sx, float sy) { transform(Mat3::scale(sx, sy)); }
+void Canvas::scale(float s) { scale(s, s); }
+void Canvas::rotate(float radians) { transform(Mat3::rotate(radians)); }
+void Canvas::rotate(float radians, Point pivot) { transform(Mat3::rotate(radians, pivot)); }
+
+void Canvas::drawCircle(Point center, float radius, FillStyle const& fill, StrokeStyle const& stroke) {
+  Rect const r{center.x - radius, center.y - radius, radius * 2.f, radius * 2.f};
+  drawRect(r, CornerRadius::pill(r), fill, stroke, ShadowStyle::none());
+}
+
 void Canvas::drawImage(Image const& image, Rect const& dst, ImageFillMode fillMode,
                        CornerRadius const& corners, float opacity) {
   if (fillMode == ImageFillMode::Tile) {

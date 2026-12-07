@@ -17,7 +17,7 @@ namespace lambdaui {
  */
 void metalPathRasterizeToMesh(Path const& path, FillStyle const& fill, StrokeStyle const& stroke,
                               Mat3 const& transform, float dpiScaleX, float dpiScaleY, float opacity,
-                              float viewportW, float viewportH, std::vector<PathVertex>& pathVerts,
+                              std::vector<PathVertex>& pathVerts,
                               std::vector<MetalPathOp>& pathOps, std::vector<MetalOpRef>& opOrder,
                               BlendMode blendMode);
 

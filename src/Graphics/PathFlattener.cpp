@@ -230,7 +230,7 @@ bool isSimpleConvexPolygon(std::vector<Point> const& polyline, size_t& outCount)
 }
 
 TessellatedPath emitConvexFan(std::vector<Point> const& polyline, size_t n,
-                              Color const& color, float vpW, float vpH) {
+                              Color const& color) {
     TessellatedPath result;
     result.vertices.reserve((n - 2) * 3);
     auto makeVert = [&](Point const& p) {
@@ -241,8 +241,6 @@ TessellatedPath emitConvexFan(std::vector<Point> const& polyline, size_t n,
         v.color[1] = color.g;
         v.color[2] = color.b;
         v.color[3] = color.a;
-        v.viewport[0] = vpW;
-        v.viewport[1] = vpH;
         return v;
     };
     PathVertex const v0 = makeVert(polyline[0]);
@@ -526,7 +524,7 @@ void miterOffset(const Point& pPrev, const Point& p, const Point& pNext, float h
 }
 
 TessellatedPath tessellateStrokeClosedRing(const std::vector<Point>& pts, float hw,
-                                           const Color& color, float vpW, float vpH) {
+                                           const Color& color) {
     TessellatedPath result;
     const size_t n = pts.size();
     if (n < 3) return result;
@@ -543,7 +541,7 @@ TessellatedPath tessellateStrokeClosedRing(const std::vector<Point>& pts, float 
     }
     expanded[n * 2] = expanded[0];
 
-    return PathFlattener::tessellateFill(expanded, color, vpW, vpH);
+    return PathFlattener::tessellateFill(expanded, color);
 }
 
 void perpLUnit(float dx, float dy, float& nx, float& ny) {
@@ -596,7 +594,7 @@ float innerRoundJoinHint(float nInx, float nIny, float nOutx, float nOuty, float
 }
 
 TessellatedPath tessellateStrokeRoundJoinRoundCap(const std::vector<Point>& pl, float hw,
-                                                  const Color& color, float vpW, float vpH) {
+                                                  const Color& color) {
     TessellatedPath result;
     const size_t n = pl.size();
     if (n < 2) return result;
@@ -615,7 +613,7 @@ TessellatedPath tessellateStrokeRoundJoinRoundCap(const std::vector<Point>& pl, 
         ring.push_back({pl[0].x - nlx * hw, pl[0].y - nly * hw});
         appendArcSamples(ring, pl[0].x, pl[0].y, hw, a0 + kPi, kPi);
         ring.push_back(ring.front());
-        return PathFlattener::tessellateFill(ring, color, vpW, vpH);
+        return PathFlattener::tessellateFill(ring, color);
     }
 
     float e0x = pl[1].x - pl[0].x, e0y = pl[1].y - pl[0].y;
@@ -674,7 +672,7 @@ TessellatedPath tessellateStrokeRoundJoinRoundCap(const std::vector<Point>& pl, 
     appendArcSamples(ring, pl[0].x, pl[0].y, hw, std::atan2(-nl0y, -nl0x), kPi);
     ring.push_back(ring.front());
 
-    return PathFlattener::tessellateFill(ring, color, vpW, vpH);
+    return PathFlattener::tessellateFill(ring, color);
 }
 
 } // namespace
@@ -897,14 +895,13 @@ void PathFlattener::flattenQuad(std::vector<Point>& out, float x0, float y0, flo
     flattenQuad(out, xm, ym, xc1, yc1, x1, y1, tol, depth + 1);
 }
 
-TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline, const Color& color,
-                                              float vpW, float vpH) {
+TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline, const Color& color) {
     TessellatedPath result;
     if (polyline.size() < 3) return result;
 
     size_t convexCount = 0;
     if (isSimpleConvexPolygon(polyline, convexCount)) {
-        return emitConvexFan(polyline, convexCount, color, vpW, vpH);
+        return emitConvexFan(polyline, convexCount, color);
     }
 
     auto& arena = threadTessArena();
@@ -939,8 +936,6 @@ TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline
             v.color[1] = color.g;
             v.color[2] = color.b;
             v.color[3] = color.a;
-            v.viewport[0] = vpW;
-            v.viewport[1] = vpH;
             result.vertices.push_back(v);
         }
     }
@@ -951,7 +946,6 @@ TessellatedPath PathFlattener::tessellateFill(const std::vector<Point>& polyline
 
 TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vector<Point>>& contours,
                                                       const Color& color,
-                                                      float vpW, float vpH,
                                                       int tessWindingRule) {
     TessellatedPath result;
     if (contours.empty()) return result;
@@ -959,7 +953,7 @@ TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vec
     if (contours.size() == 1) {
         size_t convexCount = 0;
         if (isSimpleConvexPolygon(contours[0], convexCount)) {
-            return emitConvexFan(contours[0], convexCount, color, vpW, vpH);
+            return emitConvexFan(contours[0], convexCount, color);
         }
     }
 
@@ -998,8 +992,6 @@ TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vec
             v.color[1] = color.g;
             v.color[2] = color.b;
             v.color[3] = color.a;
-            v.viewport[0] = vpW;
-            v.viewport[1] = vpH;
             result.vertices.push_back(v);
         }
     }
@@ -1009,7 +1001,7 @@ TessellatedPath PathFlattener::tessellateFillContours(const std::vector<std::vec
 }
 
 TessellatedPath PathFlattener::tessellateStroke(const std::vector<Point>& polyline, float strokeWidth,
-                                                const Color& color, float vpW, float vpH,
+                                                const Color& color,
                                                 StrokeJoin join, StrokeCap cap) {
     TessellatedPath result;
     if (polyline.size() < 2) return result;
@@ -1023,10 +1015,10 @@ TessellatedPath PathFlattener::tessellateStroke(const std::vector<Point>& polyli
         closed = true;
     }
     if (closed && pts.size() >= 3)
-        return tessellateStrokeClosedRing(pts, hw, color, vpW, vpH);
+        return tessellateStrokeClosedRing(pts, hw, color);
 
     if (join == StrokeJoin::Round && cap == StrokeCap::Round)
-        return tessellateStrokeRoundJoinRoundCap(pts, hw, color, vpW, vpH);
+        return tessellateStrokeRoundJoinRoundCap(pts, hw, color);
 
     std::vector<Point> const& pl = pts;
     size_t const n = pl.size();
@@ -1051,7 +1043,7 @@ TessellatedPath PathFlattener::tessellateStroke(const std::vector<Point>& polyli
     }
     expanded[n * 2] = expanded[0];
 
-    return tessellateFill(expanded, color, vpW, vpH);
+    return tessellateFill(expanded, color);
 }
 
 int PathFlattener::tessWindingFromFillRule(FillRule rule) {

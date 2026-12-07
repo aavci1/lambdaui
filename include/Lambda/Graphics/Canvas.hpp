@@ -83,12 +83,12 @@ public:
 
   virtual void setTransform(Mat3 const& m) = 0;
   virtual void transform(Mat3 const& m) = 0;
-  virtual void translate(Point offset) = 0;
-  virtual void translate(float x, float y) = 0;
-  virtual void scale(float sx, float sy) = 0;
-  virtual void scale(float s) = 0;
-  virtual void rotate(float radians) = 0;
-  virtual void rotate(float radians, Point pivot) = 0;
+  virtual void translate(Point offset);
+  virtual void translate(float x, float y);
+  virtual void scale(float sx, float sy);
+  virtual void scale(float s);
+  virtual void rotate(float radians);
+  virtual void rotate(float radians, Point pivot);
   virtual Mat3 currentTransform() const = 0;
 
   // -------------------------------------------------------------------------
@@ -118,7 +118,7 @@ public:
   virtual void drawLine(Point from, Point to, StrokeStyle const& stroke) = 0;
   virtual void drawPath(Path const& path, FillStyle const& fill, StrokeStyle const& stroke,
                         ShadowStyle const& shadow = ShadowStyle::none()) = 0;
-  virtual void drawCircle(Point center, float radius, FillStyle const& fill, StrokeStyle const& stroke) = 0;
+  virtual void drawCircle(Point center, float radius, FillStyle const& fill, StrokeStyle const& stroke);
 
   /// Draw laid-out text. `origin` is the layout box top-left (`TextLayout::measuredSize`).
   virtual void drawTextLayout(TextLayout const& layout, Point origin) = 0;

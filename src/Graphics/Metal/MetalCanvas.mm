@@ -17,6 +17,7 @@
 #include "Graphics/Metal/MetalDeviceResources.hpp"
 #include "Graphics/Metal/MetalFrameRecorder.hpp"
 #include "Graphics/Metal/MetalPathRasterizer.hpp"
+#include "Graphics/PathGradient.hpp"
 #include "Graphics/PathTessellationCache.hpp"
 #include <Lambda/Debug/PerfCounters.hpp>
 
@@ -128,28 +129,6 @@ EncodedFillStyle encodeFillStyle(FillStyle const& fs) {
     encoded.gradientType = kGradientTypeConical;
   }
   return encoded;
-}
-
-bool representativeFillColor(FillStyle const& fs, Color* out) {
-  if (fs.solidColor(out)) {
-    return true;
-  }
-  LinearGradient gradient{};
-  if (fs.linearGradient(&gradient) && gradient.stopCount > 0) {
-    *out = gradient.stops[0].color;
-    return true;
-  }
-  RadialGradient radial{};
-  if (fs.radialGradient(&radial) && radial.stopCount > 0) {
-    *out = radial.stops[0].color;
-    return true;
-  }
-  ConicalGradient conical{};
-  if (fs.conicalGradient(&conical) && conical.stopCount > 0) {
-    *out = conical.stops[0].color;
-    return true;
-  }
-  return false;
 }
 
 bool intersects(Rect const& a, Rect const& b) { return a.intersects(b); }
@@ -755,18 +734,6 @@ public:
     updateClipScissor();
   }
 
-  void translate(Point offset) override { transform(Mat3::translate(offset)); }
-
-  void translate(float x, float y) override { translate(Point{x, y}); }
-
-  void scale(float sx, float sy) override { transform(Mat3::scale(sx, sy)); }
-
-  void scale(float s) override { scale(s, s); }
-
-  void rotate(float radians) override { transform(Mat3::rotate(radians)); }
-
-  void rotate(float radians, Point pivot) override { transform(Mat3::rotate(radians, pivot)); }
-
   Mat3 currentTransform() const override { return currentState().transform; }
 
   void clipRect(Rect rect, CornerRadius const& cornerRadius, bool /*antiAlias*/) override {
@@ -1033,11 +1000,6 @@ public:
     }
 
     appendPathMesh(path, fs, ss);
-  }
-
-  void drawCircle(Point center, float radius, FillStyle const& fs, StrokeStyle const& ss) override {
-    Rect r{center.x - radius, center.y - radius, radius * 2.f, radius * 2.f};
-    drawRect(r, CornerRadius::pill(r), fs, ss, ShadowStyle::none());
   }
 
   void drawImage(Image const& image, Rect const& src, Rect const& dst, CornerRadius const& corners,
@@ -1338,12 +1300,14 @@ private:
 
   PathTessellationCacheKey pathMeshCacheKey(Path const& path, FillStyle const& fill,
                                             StrokeStyle const& stroke) const {
+    // Metal's path vertex shader applies viewport & translation via DrawUniforms,
+    // so cached tessellated meshes are viewport-independent and survive window resizes.
     return PathTessellationCacheKey{
         .pathHash = path.contentHash(),
         .styleHash = pathTessellationStyleHash(fill, stroke, currentState().transform, effectiveOpacity(),
                                                pathTessellationScaleHash(dpiScaleX_, dpiScaleY_)),
-        .viewportW = static_cast<int>(std::lround(frameDrawableW_)),
-        .viewportH = static_cast<int>(std::lround(frameDrawableH_)),
+        .viewportW = 0,
+        .viewportH = 0,
     };
   }
 
@@ -1387,7 +1351,7 @@ private:
     std::size_t const pathBegin = recorder.pathVerts.size();
     std::size_t const nOpsBefore = recorder.pathOps.size();
     metalPathRasterizeToMesh(path, fill, stroke, currentState().transform, dpiScaleX_, dpiScaleY_,
-                             effectiveOpacity(), frameDrawableW_, frameDrawableH_, recorder.pathVerts,
+                             effectiveOpacity(), recorder.pathVerts,
                              recorder.pathOps, recorder.opOrder, currentState().blendMode);
     if (recorder.pathOps.size() <= nOpsBefore) {
       return false;

@@ -621,46 +621,6 @@ CornerRadius clampRadii(CornerRadius r, float w, float h) {
   return r;
 }
 
-bool representativeFillColor(FillStyle const &fill, Color *out) {
-  if (fill.solidColor(out))
-    return true;
-  LinearGradient linear{};
-  if (fill.linearGradient(&linear) && linear.stopCount > 0) {
-    *out = linear.stops[0].color;
-    return true;
-  }
-  RadialGradient radial{};
-  if (fill.radialGradient(&radial) && radial.stopCount > 0) {
-    *out = radial.stops[0].color;
-    return true;
-  }
-  ConicalGradient conical{};
-  if (fill.conicalGradient(&conical) && conical.stopCount > 0) {
-    *out = conical.stops[0].color;
-    return true;
-  }
-  return false;
-}
-
-Rect boundsOfSubpaths(std::vector<std::vector<Point>> const &subpaths) {
-  float minX = std::numeric_limits<float>::infinity();
-  float minY = std::numeric_limits<float>::infinity();
-  float maxX = -std::numeric_limits<float>::infinity();
-  float maxY = -std::numeric_limits<float>::infinity();
-  for (auto const &subpath : subpaths) {
-    for (Point const &point : subpath) {
-      minX = std::min(minX, point.x);
-      minY = std::min(minY, point.y);
-      maxX = std::max(maxX, point.x);
-      maxY = std::max(maxY, point.y);
-    }
-  }
-  if (!std::isfinite(minX) || maxX <= minX || maxY <= minY) {
-    return Rect::sharp(0.f, 0.f, 1.f, 1.f);
-  }
-  return Rect::sharp(minX, minY, maxX - minX, maxY - minY);
-}
-
 void putPathGradient(VulkanPathVertex &out, FillStyle const &fill, Point local) {
   out.local[0] = local.x;
   out.local[1] = local.y;
@@ -699,12 +659,14 @@ void putPathGradient(VulkanPathVertex &out, FillStyle const &fill, Point local) 
   }
 }
 
-VulkanPathVertex makeVulkanPathVertex(PathVertex const &src, FillStyle const *fill, Rect bounds, float opacity) {
+VulkanPathVertex makeVulkanPathVertex(PathVertex const &src, FillStyle const *fill, Rect bounds,
+                                      float opacity, float viewportW, float viewportH) {
   VulkanPathVertex out{};
   out.x = src.x;
   out.y = src.y;
   std::copy(std::begin(src.color), std::end(src.color), std::begin(out.color));
-  std::copy(std::begin(src.viewport), std::end(src.viewport), std::begin(out.viewport));
+  out.viewport[0] = viewportW;
+  out.viewport[1] = viewportH;
   Point const local = pathGradientUnitPoint(Point{src.x, src.y}, bounds);
   out.local[0] = local.x;
   out.local[1] = local.y;
@@ -1614,12 +1576,6 @@ public:
   }
   void setTransform(Mat3 const &m) override { state_.transform = m; }
   void transform(Mat3 const &m) override { state_.transform = state_.transform * m; }
-  void translate(Point p) override { transform(Mat3::translate(p)); }
-  void translate(float x, float y) override { translate({x, y}); }
-  void scale(float sx, float sy) override { transform(Mat3::scale(sx, sy)); }
-  void scale(float s) override { scale(s, s); }
-  void rotate(float r) override { transform(Mat3::rotate(r)); }
-  void rotate(float r, Point p) override { transform(Mat3::rotate(r, p)); }
   Mat3 currentTransform() const override { return state_.transform; }
 
   void clipRect(Rect rect, CornerRadius const &cornerRadius, bool) override {
@@ -1767,10 +1723,6 @@ public:
       state_ = saved;
     }
     appendPath(path, fill, stroke);
-  }
-  void drawCircle(Point center, float radius, FillStyle const &fill, StrokeStyle const &stroke) override {
-    Rect r{center.x - radius, center.y - radius, radius * 2.f, radius * 2.f};
-    drawRect(r, CornerRadius::pill(r), fill, stroke, ShadowStyle::none());
   }
 
   void drawTextLayout(TextLayout const &layout, Point origin) override {
@@ -2905,16 +2857,19 @@ private:
         p = state_.transform.apply(p);
     }
     Rect const bounds = boundsOfSubpaths(subpaths);
+    float const vpW = static_cast<float>(width_);
+    float const vpH = static_cast<float>(height_);
     auto append = [&](TessellatedPath &&tess, FillStyle const *gradientSource = nullptr) {
       if (gradientSource) {
         for (PathVertex const &vertex : tess.vertices) {
-          VulkanPathVertex out = makeVulkanPathVertex(vertex, gradientSource, bounds, state_.opacity);
+          VulkanPathVertex out =
+              makeVulkanPathVertex(vertex, gradientSource, bounds, state_.opacity, vpW, vpH);
           applyCurrentRoundedClip(out);
           target.pathVerts.push_back(out);
         }
       } else {
         for (PathVertex const &vertex : tess.vertices) {
-          VulkanPathVertex out = makeVulkanPathVertex(vertex, nullptr, bounds, 1.f);
+          VulkanPathVertex out = makeVulkanPathVertex(vertex, nullptr, bounds, 1.f, vpW, vpH);
           applyCurrentRoundedClip(out);
           target.pathVerts.push_back(out);
         }
@@ -2930,9 +2885,8 @@ private:
             nonempty.push_back(sp);
         }
         if (!nonempty.empty()) {
-          append(PathFlattener::tessellateFillContours(nonempty, fc, static_cast<float>(width_),
-                                                       static_cast<float>(height_),
-                                                       PathFlattener::tessWindingFromFillRule(fill.fillRule)),
+          append(PathFlattener::tessellateFillContours(
+                     nonempty, fc, PathFlattener::tessWindingFromFillRule(fill.fillRule)),
                  &fill);
         }
       }
@@ -2946,8 +2900,7 @@ private:
         float const s = (sx > 0.f || sy > 0.f) ? (sx + sy) * 0.5f : 1.f;
         for (auto const &sp : subpaths) {
           if (sp.size() >= 2) {
-            append(PathFlattener::tessellateStroke(sp, stroke.width * s, sc, static_cast<float>(width_),
-                                                   static_cast<float>(height_), stroke.join, stroke.cap));
+            append(PathFlattener::tessellateStroke(sp, stroke.width * s, sc, stroke.join, stroke.cap));
           }
         }
       }

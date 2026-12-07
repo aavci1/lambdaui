@@ -14,9 +14,8 @@ namespace lambdaui {
 struct PathVertex {
   float x, y;
   float color[4];
-  float viewport[2];
 };
-static_assert(sizeof(PathVertex) == 32);
+static_assert(sizeof(PathVertex) == 24);
 
 struct TessellatedPath {
   std::vector<PathVertex> vertices;
@@ -33,18 +32,17 @@ public:
   /** One polyline per subpath (each moveTo starts a new subpath). */
   static std::vector<std::vector<Point>> flattenSubpaths(const Path& path, float tolerance = 0.5f);
 
-  static TessellatedPath tessellateFill(const std::vector<Point>& polyline, const Color& color, float vpW,
-                                        float vpH);
+  static TessellatedPath tessellateFill(const std::vector<Point>& polyline, const Color& color);
 
   /**
    * Tessellate multiple closed contours as one fill (holes, even-odd compound paths).
    * @param tessWindingRule libtess2 rule, e.g. TESS_WINDING_ODD or TESS_WINDING_NONZERO.
    */
   static TessellatedPath tessellateFillContours(const std::vector<std::vector<Point>>& contours,
-                                                const Color& color, float vpW, float vpH, int tessWindingRule);
+                                                const Color& color, int tessWindingRule);
 
   static TessellatedPath tessellateStroke(const std::vector<Point>& polyline, float strokeWidth,
-                                          const Color& color, float vpW, float vpH,
+                                          const Color& color,
                                           StrokeJoin join = StrokeJoin::Miter,
                                           StrokeCap cap = StrokeCap::Butt);
 

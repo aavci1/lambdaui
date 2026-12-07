@@ -462,7 +462,6 @@ fragment float4 line_sdf_frag(RectFragmentIn in [[stage_in]], float4 fragCoord [
 struct PathVertexIn {
   float2 pos [[attribute(0)]];
   float4 color [[attribute(1)]];
-  float2 viewport [[attribute(2)]];
 };
 
 struct PathVertexOut {

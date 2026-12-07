@@ -21,6 +21,8 @@
 
 namespace lambdaui {
 
+class TextSystem;
+
 #if LAMBDAUI_VULKAN
 struct VulkanRenderTargetSpec {
   VkImage image = VK_NULL_HANDLE;
@@ -43,6 +45,9 @@ struct VulkanRenderTargetSpec {
   /// Optional fence signaled when external command-buffer work has completed.
   /// Readback users such as compositor screenshots wait on this before mapping staging buffers.
   VkFence completionFence = VK_NULL_HANDLE;
+
+  /// Optional TextSystem to share (falls back to a lazy backend default when null).
+  TextSystem* textSystem = nullptr;
 };
 #endif
 
@@ -56,12 +61,11 @@ struct MetalRenderTargetSpec {
   void* commandBuffer = nullptr; ///< id<MTLCommandBuffer>; optional.
   void* sharedEvent = nullptr;   ///< id<MTLSharedEvent>; optional.
   std::uint64_t signalValue = 0;
+
+  /// Optional TextSystem to share (falls back to a lazy backend default when null).
+  TextSystem* textSystem = nullptr;
 };
 #endif
-
-namespace platform {
-class RenderTarget;
-}
 
 class RenderTarget {
 public:
@@ -85,7 +89,7 @@ public:
   void endFrame();
 
 private:
-  std::unique_ptr<platform::RenderTarget> impl_;
+  std::unique_ptr<Canvas> canvas_;
 };
 
 } // namespace lambdaui

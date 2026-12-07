@@ -154,7 +154,6 @@ if(LAMBDAUI_PLATFORM_MACOS)
     Graphics/Metal/MetalFrameRecorder.mm
     Graphics/Metal/GlyphAtlas.mm
     Graphics/Metal/MetalImage.mm
-    Graphics/Metal/MetalRenderTarget.mm
     Graphics/Metal/MetalPathRasterizer.cpp
     Graphics/Metal/MetalShaderLibrary.mm
     Graphics/Metal/MetalDeviceResources.mm
@@ -209,7 +208,6 @@ elseif(LAMBDAUI_PLATFORM_LINUX_WAYLAND)
     Graphics/Vulkan/VulkanGpuCanvas.cpp
     Graphics/Vulkan/VulkanImage.cpp
     Graphics/Vulkan/VulkanPipelines.cpp
-    Graphics/Vulkan/VulkanRenderTarget.cpp
     Graphics/Vulkan/VulkanSwapchain.cpp
     Platform/Linux/Common/XkbState.cpp
     Platform/Linux/WaylandApplication.cpp
