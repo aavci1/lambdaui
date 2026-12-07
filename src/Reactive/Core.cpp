@@ -1,6 +1,7 @@
 #include <Lambda/Reactive/Detail/Core.hpp>
 
 #include <algorithm>
+#include <array>
 #if LAMBDAUI_PROFILE_REACTIVE
 #include <atomic>
 #endif
@@ -48,12 +49,72 @@ std::size_t effectFlushIterationLimit() noexcept {
   return kDefaultMaxEffectFlushIterations;
 }
 
+struct LinkSlabPool {
+  static constexpr std::size_t kChunkLinks = 256;
+
+  struct Chunk {
+    std::array<Link, kChunkLinks> slots{};
+    Chunk* next = nullptr;
+  };
+
+  Chunk* chunks = nullptr;
+  Link* freeList = nullptr;
+  std::size_t bumpIndex = kChunkLinks;
+  std::size_t liveCount = 0;
+  bool destroyed = false;
+
+  ~LinkSlabPool() {
+    destroyed = true;
+    if (liveCount != 0) {
+      return;
+    }
+    Chunk* cur = chunks;
+    while (cur) {
+      Chunk* next = cur->next;
+      delete cur;
+      cur = next;
+    }
+    chunks = nullptr;
+    freeList = nullptr;
+  }
+
+  Link* allocate() {
+    Link* link = nullptr;
+    if (freeList) {
+      link = freeList;
+      freeList = link->nextSource;
+      *link = Link{};
+    } else {
+      if (bumpIndex == kChunkLinks) {
+        Chunk* nextChunk = new Chunk{};
+        nextChunk->next = chunks;
+        chunks = nextChunk;
+        bumpIndex = 0;
+      }
+      link = &chunks->slots[bumpIndex++];
+    }
+    ++liveCount;
+    return link;
+  }
+
+  void deallocate(Link* link) noexcept {
+    if (!link || destroyed) {
+      return;
+    }
+    link->nextSource = freeList;
+    freeList = link;
+    --liveCount;
+  }
+};
+
+thread_local LinkSlabPool sLinkPool;
+
 Link* allocateLink() {
 #if LAMBDAUI_PROFILE_REACTIVE
   gLiveLinks.fetch_add(1, std::memory_order_relaxed);
   gTotalLinks.fetch_add(1, std::memory_order_relaxed);
 #endif
-  return new Link();
+  return sLinkPool.allocate();
 }
 
 void freeLink(Link* link) {
@@ -63,7 +124,7 @@ void freeLink(Link* link) {
 #if LAMBDAUI_PROFILE_REACTIVE
   gLiveLinks.fetch_sub(1, std::memory_order_relaxed);
 #endif
-  delete link;
+  sLinkPool.deallocate(link);
 }
 
 void unlinkFromSourceList(Link* link) noexcept {
