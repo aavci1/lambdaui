@@ -70,23 +70,6 @@ Size scrollViewportHintForConstraints(ScrollAxis axis, LayoutConstraints const& 
   return viewportHint;
 }
 
-bool sameLayoutScalar(float a, float b) noexcept {
-  if (a == b) {
-    return true;
-  }
-  if (!std::isfinite(a) || !std::isfinite(b)) {
-    return false;
-  }
-  return std::fabs(a - b) <= 0.01f;
-}
-
-bool sameLayoutConstraints(LayoutConstraints const& a, LayoutConstraints const& b) noexcept {
-  return sameLayoutScalar(a.maxWidth, b.maxWidth) &&
-         sameLayoutScalar(a.maxHeight, b.maxHeight) &&
-         sameLayoutScalar(a.minWidth, b.minWidth) &&
-         sameLayoutScalar(a.minHeight, b.minHeight);
-}
-
 Size resolvedScrollContentSize(ScrollAxis axis, Size contentFromState,
                               std::vector<Size> const& measuredChildSizes) {
   Size const measured = layout::scrollContentSize(axis, measuredChildSizes);

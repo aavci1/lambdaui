@@ -15,15 +15,6 @@ namespace lambdaui {
 
 namespace {
 
-LayoutConstraints fixedConstraints(Size size) {
-  return LayoutConstraints{
-      .maxWidth = std::max(0.f, size.width),
-      .maxHeight = std::max(0.f, size.height),
-      .minWidth = std::max(0.f, size.width),
-      .minHeight = std::max(0.f, size.height),
-  };
-}
-
 Size measureContent(Element const& content, MeasureContext& ctx,
                     LayoutConstraints const& constraints, LayoutHints const& hints,
                     TextSystem& textSystem) {
@@ -69,7 +60,7 @@ std::unique_ptr<scenegraph::SceneNode> PopoverCalloutShape::mount(MountContext& 
   scenegraph::PathNode* rawChrome = chrome.get();
   group->appendChild(std::move(chrome));
 
-  MountContext contentCtx = ctx.childWithSharedScope(fixedConstraints(layout.contentSize), {});
+  MountContext contentCtx = ctx.childWithSharedScope(fixedLayoutConstraints(layout.contentSize), {});
   std::unique_ptr<scenegraph::SceneNode> contentNode = content.mount(contentCtx);
   scenegraph::SceneNode* rawContent = contentNode.get();
   if (contentNode) {
@@ -99,7 +90,7 @@ std::unique_ptr<scenegraph::SceneNode> PopoverCalloutShape::mount(MountContext& 
     }
     if (rawContent) {
       if (rawContent->size() != nextLayout.contentSize) {
-        rawContent->relayout(fixedConstraints(nextLayout.contentSize), true);
+        rawContent->relayout(fixedLayoutConstraints(nextLayout.contentSize), true);
       }
       rawContent->setPosition(nextLayout.contentOrigin);
     }

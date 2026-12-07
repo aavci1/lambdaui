@@ -14,7 +14,6 @@
 #include <Lambda/UI/IconName.hpp>
 #include <Lambda/UI/Theme.hpp>
 
-#include <functional>
 #include <string>
 
 namespace lambdaui {

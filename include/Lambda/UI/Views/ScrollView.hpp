@@ -13,7 +13,6 @@
 #include <Lambda/UI/Views/ZStack.hpp>
 
 #include <optional>
-#include <functional>
 #include <vector>
 
 namespace lambdaui {

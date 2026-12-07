@@ -8,7 +8,6 @@
 
 #include <Lambda/UI/MenuItem.hpp>
 
-#include <functional>
 
 namespace lambdaui {
 

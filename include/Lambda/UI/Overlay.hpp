@@ -12,7 +12,6 @@
 #include <Lambda/UI/Views/PopoverPlacement.hpp>
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -89,7 +88,6 @@ public:
 
   void rebuild(Size windowSize, Runtime& runtime);
   void syncTrackedAnchors(Size windowSize, Runtime& runtime);
-  void remountEntry(OverlayId id, Runtime& runtime);
   OverlayId push(Element content, OverlayConfig config, Runtime* runtime);
   void remove(OverlayId id, Runtime* runtime);
   void clear(Runtime* runtime, bool invokeDismissCallbacks = true);

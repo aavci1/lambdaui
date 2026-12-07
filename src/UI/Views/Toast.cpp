@@ -242,20 +242,6 @@ OverlayConfig overlayConfigForToast(Toast const& toast, Window& window, std::siz
 
 } // namespace
 
-Element ToastOverlay::body() const {
-  auto theme = useEnvironment<ThemeKey>();
-  std::vector<Element> cards;
-  cards.reserve(toasts.size());
-  for (Toast const& toast : toasts) {
-    cards.push_back(ToastCard {.toast = toast, .dismiss = onDismiss});
-  }
-  return VStack {
-      .spacing = theme().space2,
-      .alignment = Alignment::Stretch,
-      .children = std::move(cards),
-  };
-}
-
 std::tuple<Reactive::SmallFn<std::uint64_t(Toast)>, Reactive::SmallFn<void(std::uint64_t)>, Reactive::SmallFn<void()>, Reactive::Signal<bool>>
 useToast() {
   Runtime* runtime = Runtime::current();

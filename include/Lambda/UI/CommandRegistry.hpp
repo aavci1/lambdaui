@@ -11,7 +11,6 @@
 #include <Lambda/Core/Identity.hpp>
 #include <Lambda/UI/Input.hpp>
 
-#include <functional>
 #include <cstdint>
 #include <span>
 #include <string>

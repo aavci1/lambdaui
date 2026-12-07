@@ -338,16 +338,6 @@ void OverlayManager::syncTrackedAnchors(Size windowSize, Runtime& runtime) {
   }
 }
 
-void OverlayManager::remountEntry(OverlayId id, Runtime& runtime) {
-  OverlayEntry* entry = find(id);
-  if (!entry) {
-    return;
-  }
-  mountOverlay(*entry, runtime.window().getSize(), runtime,
-               overlayConstraints(runtime.window().getSize(), entry->config));
-  runtime.window().requestRedraw();
-}
-
 OverlayId OverlayManager::push(Element content, OverlayConfig config, Runtime* runtime) {
   auto entry = std::make_unique<OverlayEntry>();
   entry->id = OverlayId{nextId_++};

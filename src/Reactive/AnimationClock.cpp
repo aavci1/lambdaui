@@ -45,14 +45,6 @@ void AnimationClock::setFrameDriver(Reactive::SmallFn<void()> requestFrame,
   }
 }
 
-void AnimationClock::clearFrameDriver() {
-  assertOwnerThread();
-  requestFrame_ = {};
-  requestRedraw_ = {};
-  running_ = false;
-  framePending_ = false;
-}
-
 void AnimationClock::notifyFrame(std::int64_t deadlineNanos) {
   assertOwnerThread();
   framePending_ = false;

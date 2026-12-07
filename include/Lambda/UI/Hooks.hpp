@@ -98,11 +98,6 @@ inline std::vector<ComponentKey const*>& interactionScopeKeyMountStack() {
   return stack;
 }
 
-inline InteractionSignalBundle const* currentInteractionSignals() {
-  auto& stack = interactionSignalMountStack();
-  return stack.empty() ? nullptr : stack.back();
-}
-
 inline std::vector<InteractionSignalBundle const*> currentInteractionSignalChain() {
   std::vector<InteractionSignalBundle const*> chain;
   for (InteractionSignalBundle const* signals : interactionSignalMountStack()) {

@@ -96,15 +96,6 @@ Size resolveModifierOuterSize(Size size, LayoutConstraints const& constraints,
   return Size{positive(size.width), positive(size.height)};
 }
 
-LayoutConstraints fixedConstraints(Size size) {
-  return LayoutConstraints{
-      .maxWidth = std::max(0.f, size.width),
-      .maxHeight = std::max(0.f, size.height),
-      .minWidth = std::max(0.f, size.width),
-      .minHeight = std::max(0.f, size.height),
-  };
-}
-
 Theme const& activeTheme(EnvironmentBinding const& environment) {
   return environment.valueRef<ThemeKey>();
 }
@@ -802,7 +793,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     auto children = wrapperNode->children();
     for (std::size_t i = 1; i < children.size(); ++i) {
       if (children[i]) {
-        children[i]->relayout(fixedConstraints(wrapperNode->size()), false);
+        children[i]->relayout(fixedLayoutConstraints(wrapperNode->size()), false);
       }
     }
   };

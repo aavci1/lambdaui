@@ -37,23 +37,6 @@ float directTextMaxWidth(TextLayoutOptions const& options, Rect const& box) noex
   return options.wrapping == TextWrapping::NoWrap ? 0.f : box.width;
 }
 
-bool sameLayoutScalar(float a, float b) noexcept {
-  if (a == b) {
-    return true;
-  }
-  if (!std::isfinite(a) || !std::isfinite(b)) {
-    return false;
-  }
-  return std::fabs(a - b) <= 0.01f;
-}
-
-bool sameLayoutConstraints(LayoutConstraints const& a, LayoutConstraints const& b) noexcept {
-  return sameLayoutScalar(a.maxWidth, b.maxWidth) &&
-         sameLayoutScalar(a.maxHeight, b.maxHeight) &&
-         sameLayoutScalar(a.minWidth, b.minWidth) &&
-         sameLayoutScalar(a.minHeight, b.minHeight);
-}
-
 bool sameTextBox(Rect const& a, Rect const& b) noexcept {
   return sameLayoutScalar(a.x, b.x) && sameLayoutScalar(a.y, b.y) &&
          sameLayoutScalar(a.width, b.width) && sameLayoutScalar(a.height, b.height);

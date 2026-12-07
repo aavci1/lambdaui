@@ -19,7 +19,6 @@
 #include <Lambda/UI/Environment.hpp>
 
 #include <cstddef>
-#include <functional>
 #include <string>
 
 namespace lambdaui {

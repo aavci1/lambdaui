@@ -32,9 +32,6 @@ public:
   void flushUploads(id<MTLCommandBuffer> commandBuffer);
   std::uint64_t generation() const noexcept { return generation_; }
 
-  /// Deferred growth is handled after present so frame begin never blocks on atlas copy work.
-  void prepareForFrameBegin();
-
   /// Tier B: grow after a presented frame when utilization is still high, giving headroom for the next frame.
   void afterPresent();
 

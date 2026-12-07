@@ -1337,10 +1337,6 @@ struct CoreTextSystem::Impl {
     std::uint64_t keyLo = 0;
     ContentHash contentHash{};
     std::uint32_t contentWidthQ1 = 0;
-    /// Pointer identity of the last AttributedString::utf8 data — if the same string object
-    /// (same data pointer + same size) is re-used, skip the full content hash recomputation.
-    char const* utf8Ptr = nullptr;
-    std::size_t utf8Size = 0;
     std::shared_ptr<TextLayout const> layout;
 
     // --- Incremental split/assembly state ---
@@ -1733,19 +1729,6 @@ struct CoreTextSystem::Impl {
     NSDictionary* paraAttrs = @{ (id)kCTParagraphStyleAttributeName : (__bridge id)ps };
     [mas addAttributes:paraAttrs range:NSMakeRange(0, [mas length])];
     return (__bridge_retained CFAttributedStringRef)mas;
-  }
-
-  CFAttributedStringRef createCFAttributedPlain(CoreTextSystem& sys, std::string_view utf8, Font const& font,
-                                                Color const& color, TextLayoutOptions const& options) {
-    AttributedString as;
-    as.utf8 = std::string(utf8);
-    as.runs.push_back({.start = 0,
-                       .end = static_cast<std::uint32_t>(utf8.size()),
-                       .font = font,
-                       .color = color});
-    lambdaui::detail::SmallVector<ResolvedStyle, 4> resolved;
-    accumulateInheritance(resolved, as);
-    return createCFAttributed(sys, as, {resolved.data(), resolved.size()}, options);
   }
 
   void releaseFramesetterEntry(FramesetterEntry& e) {
@@ -3147,20 +3130,20 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(std::string_view utf8, 
   return result;
 }
 
+static bool sameLayoutOptions(TextLayoutOptions const& a, TextLayoutOptions const& b) noexcept {
+  return a.horizontalAlignment == b.horizontalAlignment &&
+         a.verticalAlignment == b.verticalAlignment &&
+         a.wrapping == b.wrapping &&
+         a.lineHeight == b.lineHeight &&
+         a.lineHeightMultiple == b.lineHeightMultiple &&
+         a.maxLines == b.maxLines &&
+         a.firstBaselineOffset == b.firstBaselineOffset;
+}
+
 std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const& text, float maxWidth,
                                                          TextLayoutOptions const& options) {
   debug::perf::recordTextLayoutCall();
   std::uint32_t const wq = quantizeWidth(maxWidth);
-
-  auto sameLayoutOptions = [](TextLayoutOptions const& a, TextLayoutOptions const& b) {
-    return a.horizontalAlignment == b.horizontalAlignment &&
-           a.verticalAlignment == b.verticalAlignment &&
-           a.wrapping == b.wrapping &&
-           a.lineHeight == b.lineHeight &&
-           a.lineHeightMultiple == b.lineHeightMultiple &&
-           a.maxLines == b.maxLines &&
-           a.firstBaselineOffset == b.firstBaselineOffset;
-  };
 
   // --- Tier 0: verified exact-repeat memo ---
   if (d->lastLayout_.layout && wq == d->lastLayout_.contentWidthQ1 &&
@@ -3189,8 +3172,6 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
     if (chComputed) {
       d->lastLayout_.contentHash = ch;
     }
-    d->lastLayout_.utf8Ptr  = text.utf8.data();
-    d->lastLayout_.utf8Size = text.utf8.size();
     d->lastLayout_.prevOptions = options;
     d->lastLayout_.prevUtf8 = text.utf8;
     d->lastLayout_.prevRuns.assign(text.runs.begin(), text.runs.end());
@@ -3229,9 +3210,6 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
     if (ch == d->lastLayout_.contentHash) {
       if (!options.suppressCacheStats) ++d->memoStats_.hits;
       debug::perf::recordTextLayoutCacheHit();
-      // Update pointer identity for future Tier-0 hits.
-      d->lastLayout_.utf8Ptr  = text.utf8.data();
-      d->lastLayout_.utf8Size = text.utf8.size();
       return d->lastLayout_.layout;
     }
     // Cache miss at same width.
@@ -3259,16 +3237,6 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layout(AttributedString const&
   }
   debug::perf::recordTextLayoutCacheMiss();
   return layoutUnboxed(text, options, maxWidth, false, 0, 0);
-}
-
-static bool sameBoxLayoutOptions(TextLayoutOptions const& a, TextLayoutOptions const& b) noexcept {
-  return a.horizontalAlignment == b.horizontalAlignment &&
-         a.verticalAlignment == b.verticalAlignment &&
-         a.wrapping == b.wrapping &&
-         a.lineHeight == b.lineHeight &&
-         a.lineHeightMultiple == b.lineHeightMultiple &&
-         a.maxLines == b.maxLines &&
-         a.firstBaselineOffset == b.firstBaselineOffset;
 }
 
 std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedPlainImpl(std::string_view utf8, Font const& font,
@@ -3341,7 +3309,7 @@ std::shared_ptr<TextLayout const> CoreTextSystem::layoutBoxedImpl(AttributedStri
   debug::perf::recordTextLayoutCall();
   if (d->lastBoxed_.layout &&
       d->lastBoxed_.box.width == box.width && d->lastBoxed_.box.height == box.height &&
-      sameBoxLayoutOptions(options, d->lastBoxed_.prevOptions) &&
+      sameLayoutOptions(options, d->lastBoxed_.prevOptions) &&
       text.utf8.size() == d->lastBoxed_.prevUtf8.size() &&
       text.runs == d->lastBoxed_.prevRuns &&
       text.utf8 == d->lastBoxed_.prevUtf8) {

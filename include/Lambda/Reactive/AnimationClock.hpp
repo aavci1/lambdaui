@@ -45,7 +45,6 @@ public:
   /// Framework integration: UI installs callbacks that arm the native frame pump and request redraws.
   void setFrameDriver(Reactive::SmallFn<void()> requestFrame,
                       Reactive::SmallFn<void()> requestRedraw);
-  void clearFrameDriver();
   /// Called by the owning platform/UI layer when a frame boundary is reached.
   void notifyFrame(std::int64_t deadlineNanos);
   void shutdown();

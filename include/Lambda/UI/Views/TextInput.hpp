@@ -19,7 +19,6 @@
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/Views/TextEditUtils.hpp>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>

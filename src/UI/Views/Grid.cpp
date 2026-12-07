@@ -41,15 +41,6 @@ std::size_t rowSpanFor(Grid const& grid, std::size_t index) {
   return 1;
 }
 
-LayoutConstraints fixedConstraints(Size size) {
-  return LayoutConstraints{
-      .maxWidth = std::max(0.f, size.width),
-      .maxHeight = std::max(0.f, size.height),
-      .minWidth = std::max(0.f, size.width),
-      .minHeight = std::max(0.f, size.height),
-  };
-}
-
 Size measureChild(Element const& child, MeasureContext& ctx, LayoutConstraints const& constraints,
                   TextSystem& textSystem) {
   ctx.pushConstraints(constraints, LayoutHints{});
@@ -425,7 +416,7 @@ void layoutMountedGrid(scenegraph::SceneNode& group,
     if (!sameGridScalar(currentSize.width, slot.width) ||
         !sameGridScalar(currentSize.height, slot.height) ||
         child.node->isSubtreeLayoutDirty()) {
-      child.node->relayout(fixedConstraints(Size{slot.width, slot.height}), true);
+      child.node->relayout(fixedLayoutConstraints(Size{slot.width, slot.height}), true);
     }
     Rect const bounds = child.node->bounds();
     Point const current = child.node->position();
@@ -507,7 +498,7 @@ std::unique_ptr<scenegraph::SceneNode> Grid::mount(MountContext& ctx) const {
   for (std::size_t i = 0; i < children.size(); ++i) {
     Rect const slot = plan.slots[i];
     ctx.measureContext().setChildIndex(i);
-    MountContext childCtx = ctx.childWithSharedScope(fixedConstraints(Size{slot.width, slot.height}), {});
+    MountContext childCtx = ctx.childWithSharedScope(fixedLayoutConstraints(Size{slot.width, slot.height}), {});
     auto childNode = children[i].mount(childCtx);
     if (childNode) {
       Rect const bounds = childNode->bounds();

@@ -12,7 +12,6 @@
 #include <Lambda/UI/Hooks.hpp>
 #include <Lambda/UI/Theme.hpp>
 
-#include <functional>
 #include <string>
 #include <vector>
 

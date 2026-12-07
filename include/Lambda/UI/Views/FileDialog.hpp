@@ -10,7 +10,6 @@
 #include <Lambda/UI/ViewModifiers.hpp>
 
 #include <filesystem>
-#include <functional>
 #include <string>
 
 namespace lambdaui {

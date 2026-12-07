@@ -182,12 +182,4 @@ static_assert(std::is_trivially_copyable_v<MetalGlyphOp>);
 static_assert(std::is_trivially_copyable_v<MetalOpRef>);
 static_assert(std::is_trivially_copyable_v<MetalRecorderSlice>);
 
-struct MetalScissorState {
-  bool scissorValid = false;
-  std::uint32_t scissorX = 0;
-  std::uint32_t scissorY = 0;
-  std::uint32_t scissorW = 0;
-  std::uint32_t scissorH = 0;
-};
-
 } // namespace lambdaui

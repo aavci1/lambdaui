@@ -17,7 +17,6 @@
 #include <Lambda/UI/MeasureContext.hpp>
 
 #include <cstddef>
-#include <functional>
 #include <cstdint>
 #include <cstring>
 #include <memory>

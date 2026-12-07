@@ -11,7 +11,6 @@
 #include <Lambda/Layout/LayoutEngine.hpp>
 #include <Lambda/UI/ViewModifiers.hpp>
 
-#include <functional>
 #include <memory>
 
 namespace lambdaui {

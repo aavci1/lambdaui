@@ -17,7 +17,6 @@
 #include <Lambda/UI/Views/PopoverPlacement.hpp>
 #include <Lambda/UI/Views/Rectangle.hpp>
 
-#include <functional>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -124,7 +123,5 @@ PopoverPlacement resolvePopoverPlacement(PopoverPlacement preferred, std::option
 /// Resolves preferred placement using the measured total popover bounds (including card padding and arrow).
 PopoverPlacement resolveMeasuredPopoverPlacement(PopoverPlacement preferred, std::optional<Rect> const& anchor,
                                                  Size popoverSize, float gap, Size win);
-
-Vec2 popoverOverlayGapOffset(PopoverPlacement resolved, float gap);
 
 } // namespace lambdaui

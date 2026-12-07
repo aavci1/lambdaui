@@ -60,10 +60,9 @@ public:
     return appName_.empty() ? "lambda" : appName_;
   }
 
-  void setMenuBar(MenuBar const& menu, platform::MenuActionDispatcher dispatcher) override {
+  void setMenuBar(MenuBar const& menu, platform::MenuActionDispatcher) override {
     claimedShortcuts_.clear();
     collectShortcuts(menu);
-    dispatcher_ = std::move(dispatcher);
   }
 
   void setTerminateHandler(Reactive::SmallFn<void()> handler) override {
@@ -135,7 +134,6 @@ private:
     }
   }
 
-  platform::MenuActionDispatcher dispatcher_;
   Reactive::SmallFn<void()> terminateHandler_;
   std::unordered_set<Shortcut, ShortcutHash> claimedShortcuts_;
   std::string appName_ = "lambda";

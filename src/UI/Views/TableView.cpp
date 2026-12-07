@@ -69,6 +69,8 @@ struct RenderedTableRow {
     }
 };
 
+namespace {
+
 TableRow::Style resolveRowStyle(TableRow::Style const &style, Theme const &theme) {
     return TableRow::Style {
         .paddingH = resolveFloat(style.paddingH, theme.space4),
@@ -291,6 +293,8 @@ std::vector<RenderedTableRow> buildRenderedRows(std::vector<TableView::Item> con
     }
     return rendered;
 }
+
+} // namespace
 
 Element TableCell::body() const {
     auto table = useEnvironment<TableLayoutContextKey>();

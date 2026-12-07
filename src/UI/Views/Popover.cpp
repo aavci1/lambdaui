@@ -190,8 +190,4 @@ PopoverPlacement resolveMeasuredPopoverPlacement(PopoverPlacement preferred,
   return layout::resolveAutoFlipPlacement(preferred, anchor, popoverSize, gap, window);
 }
 
-Vec2 popoverOverlayGapOffset(PopoverPlacement resolved, float gap) {
-  return layout::placementGapOffset(resolved, gap);
-}
-
 } // namespace lambdaui

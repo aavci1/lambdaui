@@ -13,8 +13,8 @@ float safeNonNegative(float v) noexcept {
   return std::isfinite(v) ? std::max(0.f, v) : 0.f;
 }
 
-float resolveSafeCenterOffset(float freeSpace) {
-  return freeSpace < 0.f ? 0.f : freeSpace * 0.5f;
+float resolveSafeCenterOffset(float freeSpace) noexcept {
+  return std::max(0.f, freeSpace) * 0.5f;
 }
 
 float stackFlexBaseSize(StackMainAxisChild const& child) {

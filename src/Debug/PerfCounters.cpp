@@ -58,18 +58,28 @@ double perFrameMillis(std::uint64_t totalNs, std::uint64_t frames) {
   return frames == 0 ? 0.0 : nanosToMillis(totalNs) / static_cast<double>(frames);
 }
 
-double frameBudgetPercentileMillis(IntervalCounters const& interval, double percentile) {
+struct FrameBudgetPercentiles {
+  double p50Ms = 0.0;
+  double p99Ms = 0.0;
+};
+
+FrameBudgetPercentiles computeFrameBudgetPercentiles(IntervalCounters& interval) {
   if (interval.frameBudgetSampleCount == 0) {
-    return perFrameMillis(interval.durationsNs[static_cast<std::size_t>(TimedMetric::DisplayLinkToPresent)],
-                          interval.frames);
+    double const fallback = perFrameMillis(
+        interval.durationsNs[static_cast<std::size_t>(TimedMetric::DisplayLinkToPresent)],
+        interval.frames);
+    return FrameBudgetPercentiles{.p50Ms = fallback, .p99Ms = fallback};
   }
-  auto samples = interval.frameBudgetSamplesNs;
   std::size_t const count = interval.frameBudgetSampleCount;
-  std::sort(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(count));
-  double const clamped = std::clamp(percentile, 0.0, 1.0);
-  std::size_t const index =
-      std::min(count - 1, static_cast<std::size_t>(std::round(clamped * (count - 1))));
-  return nanosToMillis(samples[index]);
+  auto const end = interval.frameBudgetSamplesNs.begin() + static_cast<std::ptrdiff_t>(count);
+  std::sort(interval.frameBudgetSamplesNs.begin(), end);
+  auto pick = [&](double percentile) {
+    double const clamped = std::clamp(percentile, 0.0, 1.0);
+    std::size_t const index =
+        std::min(count - 1, static_cast<std::size_t>(std::round(clamped * (count - 1))));
+    return nanosToMillis(interval.frameBudgetSamplesNs[index]);
+  };
+  return FrameBudgetPercentiles{.p50Ms = pick(0.50), .p99Ms = pick(0.99)};
 }
 
 double uploadKilobytesPerFrame(IntervalCounters const& interval, std::uint64_t frames) {
@@ -89,11 +99,12 @@ void printCompactCount(FILE* out, double value) {
   }
 }
 
-void printSummaryLine(IntervalCounters const& interval, double seconds) {
+void printSummaryLine(IntervalCounters const& interval, FrameBudgetPercentiles const& budget,
+                      double seconds) {
   double const fps = seconds > 0.0 ? static_cast<double>(interval.frames) / seconds : 0.0;
   std::fprintf(stderr, "[lambda:perf] %.0ffps  budget %.2fms  render %.2fms  draw",
                fps,
-               frameBudgetPercentileMillis(interval, 0.50),
+               budget.p50Ms,
                perFrameMillis(interval.durationsNs[static_cast<std::size_t>(TimedMetric::SceneRender)],
                               interval.frames));
   auto const printKind = [&](char label, RenderCounterKind kind) {
@@ -117,7 +128,8 @@ void printSummaryLine(IntervalCounters const& interval, double seconds) {
                static_cast<unsigned long long>(interval.textLayoutCacheMisses));
 }
 
-void printVerboseLine(IntervalCounters const& interval, double seconds) {
+void printVerboseLine(IntervalCounters const& interval, FrameBudgetPercentiles const& budget,
+                      double seconds) {
   std::fprintf(
       stderr,
       "[lambda:perf:detail] %.2fs frames=%llu "
@@ -133,8 +145,8 @@ void printVerboseLine(IntervalCounters const& interval, double seconds) {
       perFrameMillis(interval.durationsNs[static_cast<std::size_t>(TimedMetric::CanvasPresent)], interval.frames),
       perFrameMillis(interval.durationsNs[static_cast<std::size_t>(TimedMetric::CanvasDrawableWait)],
                      interval.frames),
-      frameBudgetPercentileMillis(interval, 0.50),
-      frameBudgetPercentileMillis(interval, 0.99),
+      budget.p50Ms,
+      budget.p99Ms,
       static_cast<unsigned long long>(interval.preparedPrepareCalls),
       perFrame(interval.preparedPrepareCalls, interval.frames),
       static_cast<unsigned long long>(interval.preparedReplayCalls),
@@ -152,7 +164,8 @@ void printVerboseLine(IntervalCounters const& interval, double seconds) {
       static_cast<unsigned long long>(interval.textLayoutCacheMisses));
 }
 
-bool shouldPrintAnomalyLine(IntervalCounters const& interval, std::uint64_t completedWindows) {
+bool shouldPrintAnomalyLine(IntervalCounters const& interval, FrameBudgetPercentiles const& budget,
+                            std::uint64_t completedWindows) {
   constexpr std::uint64_t kWarmupWindows = 3;
   constexpr std::uint64_t kTextMissThreshold = 8;
   constexpr double kFrameBudgetP99TargetMs = 16.67;
@@ -160,7 +173,7 @@ bool shouldPrintAnomalyLine(IntervalCounters const& interval, std::uint64_t comp
          interval.preparedReplayFailures > 0 ||
          interval.recorderCapacityGrowths > 0 ||
          interval.textLayoutCacheMisses > kTextMissThreshold ||
-         frameBudgetPercentileMillis(interval, 0.99) > kFrameBudgetP99TargetMs;
+         budget.p99Ms > kFrameBudgetP99TargetMs;
 }
 
 void logIfReady() {
@@ -172,10 +185,11 @@ void logIfReady() {
     return;
   }
   double const seconds = std::chrono::duration_cast<std::chrono::duration<double>>(elapsed).count();
-  if (!perfAnomalyOnly() || shouldPrintAnomalyLine(interval, completedWindows)) {
-    printSummaryLine(interval, seconds);
+  FrameBudgetPercentiles const budget = computeFrameBudgetPercentiles(interval);
+  if (!perfAnomalyOnly() || shouldPrintAnomalyLine(interval, budget, completedWindows)) {
+    printSummaryLine(interval, budget, seconds);
     if (perfVerbose()) {
-      printVerboseLine(interval, seconds);
+      printVerboseLine(interval, budget, seconds);
     }
   }
   ++completedWindows;

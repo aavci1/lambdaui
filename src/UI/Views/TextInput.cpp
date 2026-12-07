@@ -76,16 +76,6 @@ TextLayoutOptions textInputLayoutOptions(TextInput const& input,
   return options;
 }
 
-bool sameLayoutScalar(float a, float b) noexcept {
-  if (a == b) {
-    return true;
-  }
-  if (!std::isfinite(a) || !std::isfinite(b)) {
-    return false;
-  }
-  return std::fabs(a - b) <= 0.01f;
-}
-
 bool sameTextInputLayoutBox(bool multiline, Rect const& a, Rect const& b) noexcept {
   if (!sameLayoutScalar(a.x, b.x) || !sameLayoutScalar(a.y, b.y)) {
     return false;

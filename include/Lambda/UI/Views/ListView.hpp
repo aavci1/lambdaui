@@ -12,7 +12,6 @@
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/Reactive/Bindable.hpp>
 
-#include <functional>
 #include <vector>
 
 namespace lambdaui {

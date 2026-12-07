@@ -18,23 +18,6 @@ namespace {
 thread_local int gTransientRelayoutDepth = 0;
 thread_local int gRelayoutDepth = 0;
 
-bool sameLayoutScalar(float a, float b) noexcept {
-    if (a == b) {
-        return true;
-    }
-    if (!std::isfinite(a) || !std::isfinite(b)) {
-        return false;
-    }
-    return std::fabs(a - b) <= 0.01f;
-}
-
-bool sameLayoutConstraints(LayoutConstraints const& a, LayoutConstraints const& b) noexcept {
-    return sameLayoutScalar(a.maxWidth, b.maxWidth) &&
-           sameLayoutScalar(a.maxHeight, b.maxHeight) &&
-           sameLayoutScalar(a.minWidth, b.minWidth) &&
-           sameLayoutScalar(a.minHeight, b.minHeight);
-}
-
 struct TransientRelayoutScope {
     explicit TransientRelayoutScope(bool enabled) noexcept : enabled_(enabled) {
         if (enabled_) {

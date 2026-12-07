@@ -789,11 +789,6 @@ struct RecorderCapacitySnapshot {
   std::size_t glyphVerts = 0;
 };
 
-struct MetalRecorderEncodeState {
-  std::uint32_t uniformIndex = 0;
-  std::uint32_t clipIndex = 0;
-};
-
 RecorderCapacitySnapshot snapshotRecorderCapacity(MetalFrameRecorder const& recorder) {
   if (!debug::perf::enabled()) {
     return {};
@@ -859,32 +854,16 @@ public:
     if (!enabled_) {
       return;
     }
-    auto elapsed = std::chrono::steady_clock::now() - startedAt_;
-    if (elapsed > drawableWait_) {
-      elapsed -= drawableWait_;
-    } else {
-      elapsed = std::chrono::steady_clock::duration::zero();
-    }
+    auto const elapsed = std::chrono::steady_clock::now() - startedAt_;
     debug::perf::recordDuration(debug::perf::TimedMetric::CanvasPresent,
                                 std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed));
   }
 
   bool enabled() const { return enabled_; }
 
-  void recordDrawableWaitSince(std::chrono::steady_clock::time_point startedAt) {
-    if (!enabled_) {
-      return;
-    }
-    auto const elapsed = std::chrono::steady_clock::now() - startedAt;
-    drawableWait_ += elapsed;
-    debug::perf::recordDuration(debug::perf::TimedMetric::CanvasDrawableWait,
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed));
-  }
-
 private:
   bool enabled_ = false;
   std::chrono::steady_clock::time_point startedAt_{};
-  std::chrono::steady_clock::duration drawableWait_{};
 };
 
 } // namespace
@@ -979,7 +958,6 @@ public:
       logicalW_ = static_cast<int>(std::lround(static_cast<double>(ds.width) / static_cast<double>(cs)));
       logicalH_ = static_cast<int>(std::lround(static_cast<double>(ds.height) / static_cast<double>(cs)));
     }
-    glyphAtlas_->prepareForFrameBegin();
   }
 
   void clear(Color color) override { clearColor_ = color; }
@@ -1076,7 +1054,7 @@ public:
       MTLViewport vp = {0, 0, frameDrawableSize_.width, frameDrawableSize_.height, 0.0, 1.0};
       [enc setViewport:vp];
       encodeRecorderOps(frame_, enc, frameDrawableW_, frameDrawableH_, frameDrawablePixelsW_,
-                        frameDrawablePixelsH_, nil, nil, renderSampleCount);
+                        frameDrawablePixelsH_, renderSampleCount);
       [enc endEncoding];
     }
 
@@ -2176,34 +2154,27 @@ private:
   void encodeRecorderOps(MetalFrameRecorder& recorder, id<MTLRenderCommandEncoder> enc,
                          float viewportW, float viewportH,
                          NSUInteger viewportPixelsW, NSUInteger viewportPixelsH,
-                         id<MTLBuffer> uniformBufferOverride = nil,
-                         id<MTLBuffer> clipBufferOverride = nil,
-                         std::uint32_t renderSampleCount = 1,
-                         std::size_t orderStart = 0,
-                         std::size_t orderEnd = std::numeric_limits<std::size_t>::max(),
-                         MetalRecorderEncodeState* encodeState = nullptr) {
+                         std::uint32_t renderSampleCount = 1) {
     MTLScissorRect const fullScissor = {0, 0, viewportPixelsW, viewportPixelsH};
     MTLScissorRect lastScissor = {0, 0, 0, 0};
     bool haveScissor = false;
 
     id<MTLBuffer> pathBuf = metal_.pathVertexArenaBuffer();
-    id<MTLBuffer> uniformBuf = uniformBufferOverride ? uniformBufferOverride : metal_.drawUniformArenaBuffer();
-    id<MTLBuffer> clipBuf = clipBufferOverride ? clipBufferOverride : metal_.roundedClipArenaBuffer();
+    id<MTLBuffer> uniformBuf = metal_.drawUniformArenaBuffer();
+    id<MTLBuffer> clipBuf = metal_.roundedClipArenaBuffer();
     auto* uniformDst = uniformBuf ? static_cast<MetalDrawUniforms*>([uniformBuf contents]) : nullptr;
     auto* clipDst = clipBuf ? static_cast<MetalRoundedClipStack*>([clipBuf contents]) : nullptr;
-    std::uint32_t uniformIndex = encodeState ? encodeState->uniformIndex : 0;
-    std::uint32_t clipIndex = encodeState ? encodeState->clipIndex : 0;
+    std::uint32_t uniformIndex = 0;
 
-    // Upload the frame's interned rounded-clip table once: slot baseClipSlot = empty clip,
-    // slots baseClipSlot + 1..N = recorder.roundedClips[0..N-1].
-    std::uint32_t const baseClipSlot = clipIndex;
+    // Upload the frame's interned rounded-clip table once: slot 0 = empty clip,
+    // slots 1..N = recorder.roundedClips[0..N-1].
+    constexpr std::uint32_t baseClipSlot = 0;
     if (clipDst) {
       clipDst[baseClipSlot] = MetalRoundedClipStack{};
       if (!recorder.roundedClips.empty()) {
         std::memcpy(clipDst + baseClipSlot + 1, recorder.roundedClips.data(),
                     recorder.roundedClips.size() * sizeof(MetalRoundedClipStack));
       }
-      clipIndex = baseClipSlot + 1u + static_cast<std::uint32_t>(recorder.roundedClips.size());
     }
 
     // Track last bound Metal encoder state to suppress redundant driver calls & PSO map lookups.
@@ -2276,8 +2247,8 @@ private:
       }
     };
 
-    std::size_t const opCount = std::min(orderEnd, recorder.opOrder.size());
-    std::size_t i = std::min(orderStart, opCount);
+    std::size_t const opCount = recorder.opOrder.size();
+    std::size_t i = 0;
     while (i < opCount) {
       MetalOpRef const ref = recorder.opOrder[i];
       if (ref.kind == MetalOpRef::Rect) {
@@ -2457,10 +2428,6 @@ private:
         continue;
       }
       assert(false && "unsupported Metal op ref kind");
-    }
-    if (encodeState) {
-      encodeState->uniformIndex = uniformIndex;
-      encodeState->clipIndex = clipIndex;
     }
   }
 

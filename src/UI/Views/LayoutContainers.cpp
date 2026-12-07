@@ -43,23 +43,6 @@ float finiteSpan(float value) noexcept {
   return positiveFinite(value) ? value : 0.f;
 }
 
-bool sameLayoutScalar(float a, float b) noexcept {
-  if (a == b) {
-    return true;
-  }
-  if (!std::isfinite(a) || !std::isfinite(b)) {
-    return false;
-  }
-  return std::fabs(a - b) <= 0.01f;
-}
-
-bool sameLayoutConstraints(LayoutConstraints const& a, LayoutConstraints const& b) noexcept {
-  return sameLayoutScalar(a.maxWidth, b.maxWidth) &&
-         sameLayoutScalar(a.maxHeight, b.maxHeight) &&
-         sameLayoutScalar(a.minWidth, b.minWidth) &&
-         sameLayoutScalar(a.minHeight, b.minHeight);
-}
-
 bool axisStretches(std::optional<Alignment> const& alignment) noexcept {
   return alignment.has_value() && *alignment == Alignment::Stretch;
 }
@@ -104,15 +87,6 @@ LayoutConstraints stackChildConstraints(LayoutConstraints constraints) noexcept 
   return constraints;
 }
 
-LayoutConstraints fixedConstraints(Size size) noexcept {
-  return LayoutConstraints{
-      .maxWidth = std::max(0.f, size.width),
-      .maxHeight = std::max(0.f, size.height),
-      .minWidth = std::max(0.f, size.width),
-      .minHeight = std::max(0.f, size.height),
-  };
-}
-
 Size measureChild(Element const& child, MeasureContext& ctx, LayoutConstraints constraints,
                   LayoutHints hints, TextSystem& textSystem,
                   bool hasAssignedWidth = false, bool hasAssignedHeight = false) {
@@ -123,7 +97,7 @@ Size measureChild(Element const& child, MeasureContext& ctx, LayoutConstraints c
 }
 
 void relayoutToFixedSizeIfNeeded(scenegraph::SceneNode& node, Size const& size) {
-  LayoutConstraints const constraints = fixedConstraints(size);
+  LayoutConstraints const constraints = fixedLayoutConstraints(size);
   Size const currentSize = node.size();
   if (sameLayoutScalar(currentSize.width, size.width) &&
       sameLayoutScalar(currentSize.height, size.height) &&

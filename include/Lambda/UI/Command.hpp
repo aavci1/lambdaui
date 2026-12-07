@@ -10,7 +10,6 @@
 #include <Lambda/UI/Shortcut.hpp>
 #include <Lambda/UI/IconName.hpp>
 
-#include <functional>
 #include <optional>
 #include <string>
 

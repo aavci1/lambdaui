@@ -133,11 +133,6 @@ bool GlyphAtlas::pressureHighForHeadroom() const {
   return allocator_.pressureHighForHeadroom();
 }
 
-void GlyphAtlas::prepareForFrameBegin() {
-  // Intentionally empty. `grow()` can submit a texture-copy command buffer; keeping
-  // it after present avoids frame-begin hitches while preserving queue ordering.
-}
-
 void GlyphAtlas::afterPresent() {
   if (pendingGrow_ || pressureHighForHeadroom()) {
     (void)grow();

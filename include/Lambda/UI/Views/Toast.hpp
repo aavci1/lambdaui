@@ -11,7 +11,6 @@
 #include <Lambda/UI/Views/Button.hpp>
 
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -90,15 +89,6 @@ struct Toast {
            maxWidth == other.maxWidth &&
            static_cast<bool>(onDismiss) == static_cast<bool>(other.onDismiss);
   }
-};
-
-struct ToastOverlay : ViewModifiers<ToastOverlay> {
-  /// Visible toasts to render.
-  std::vector<Toast> toasts;
-  /// Called to dismiss a toast by id.
-  Reactive::SmallFn<void(std::uint64_t)> onDismiss;
-
-  Element body() const;
 };
 
 /// Hook: returns `(show, dismiss, clear, hasVisibleToasts)` for a non-modal toast overlay.

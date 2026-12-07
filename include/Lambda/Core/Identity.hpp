@@ -26,7 +26,7 @@ struct LocalId {
 
   static constexpr LocalId fromIndex(std::size_t index) { return LocalId{index}; }
 
-  static LocalId fromString(std::string_view key) {
+  static constexpr LocalId fromString(std::string_view key) noexcept {
     LocalId id;
     id.kind = Kind::Keyed;
     id.value = hashKeyString(key);
@@ -39,10 +39,10 @@ struct LocalId {
   std::uint64_t value = 0;
 
 private:
-  static std::uint64_t hashKeyString(std::string_view key) {
+  static constexpr std::uint64_t hashKeyString(std::string_view key) noexcept {
     std::uint64_t h = 14695981039346656037ull;
-    for (unsigned char ch : key) {
-      h ^= static_cast<std::uint64_t>(ch);
+    for (char ch : key) {
+      h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
       h *= 1099511628211ull;
     }
     return h == 0 ? 1ull : h;

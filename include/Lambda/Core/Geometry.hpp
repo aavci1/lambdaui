@@ -128,6 +128,30 @@ struct LayoutConstraints {
   float minHeight = 0.f;
 };
 
+inline bool sameLayoutScalar(float a, float b) noexcept {
+  if (a == b) {
+    return true;
+  }
+  if (!std::isfinite(a) || !std::isfinite(b)) {
+    return false;
+  }
+  return std::fabs(a - b) <= 0.01f;
+}
+
+inline bool sameLayoutConstraints(LayoutConstraints const& a,
+                                  LayoutConstraints const& b) noexcept {
+  return sameLayoutScalar(a.maxWidth, b.maxWidth) &&
+         sameLayoutScalar(a.maxHeight, b.maxHeight) &&
+         sameLayoutScalar(a.minWidth, b.minWidth) &&
+         sameLayoutScalar(a.minHeight, b.minHeight);
+}
+
+inline LayoutConstraints fixedLayoutConstraints(Size size) noexcept {
+  float const w = std::isfinite(size.width) ? std::max(0.f, size.width) : 0.f;
+  float const h = std::isfinite(size.height) ? std::max(0.f, size.height) : 0.f;
+  return LayoutConstraints{.maxWidth = w, .maxHeight = h, .minWidth = w, .minHeight = h};
+}
+
 struct Mat3 {
   float m[9]{};
 

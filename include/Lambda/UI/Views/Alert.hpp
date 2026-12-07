@@ -14,7 +14,6 @@
 #include <Lambda/Core/Color.hpp>
 #include <Lambda/UI/Theme.hpp>
 
-#include <functional>
 #include <string>
 #include <tuple>
 #include <vector>

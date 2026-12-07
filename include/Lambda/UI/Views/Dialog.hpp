@@ -14,7 +14,6 @@
 #include <Lambda/UI/Theme.hpp>
 #include <Lambda/UI/ViewModifiers.hpp>
 
-#include <functional>
 #include <string>
 #include <vector>
 
