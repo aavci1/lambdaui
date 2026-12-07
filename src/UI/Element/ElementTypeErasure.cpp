@@ -494,10 +494,26 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     }
     outerSize = Size{positive(outerSize.width), positive(outerSize.height)};
   }
-  auto wrapper = std::make_unique<scenegraph::RectNode>(
-      Rect{0.f, 0.f, positive(outerSize.width), positive(outerSize.height)});
+  bool const needsRectWrapper =
+      modifiers.fill.isReactive() || !modifiers.fill.value().isNone() ||
+      modifiers.stroke.isReactive() || modifiers.stroke.value().type != StrokeStyle::Type::None ||
+      modifiers.shadow.isReactive() || !modifiers.shadow.value().isNone() ||
+      shadowHasSemanticColor(modifiers.shadow.value()) ||
+      modifiers.cornerRadius.isReactive() || modifiers.cornerRadius.value() != CornerRadius{} ||
+      modifiers.opacity.isReactive() || modifiers.opacity.value() != 1.f ||
+      modifiers.flattenOpacity.has_value() || modifiers.clip;
+  Rect const wrapperBounds{0.f, 0.f, positive(outerSize.width), positive(outerSize.height)};
+  std::unique_ptr<scenegraph::SceneNode> wrapper;
+  scenegraph::RectNode* rawRectWrapper = nullptr;
+  if (needsRectWrapper) {
+    auto rectWrapper = std::make_unique<scenegraph::RectNode>(wrapperBounds);
+    rawRectWrapper = rectWrapper.get();
+    wrapper = std::move(rectWrapper);
+  } else {
+    wrapper = std::make_unique<scenegraph::SceneNode>(wrapperBounds);
+  }
 
-  auto* rawWrapper = wrapper.get();
+  scenegraph::SceneNode* rawWrapper = wrapper.get();
   if (modifiers.hasInteraction()) {
     auto interaction = std::make_unique<InteractionData>();
     if (ComponentKey const* scopeKey = detail::currentInteractionScopeKey()) {
@@ -527,115 +543,118 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     }
     rawWrapper->setInteraction(std::move(interaction));
   }
-  EnvironmentBinding const& bindingEnvironment = activeCtx.environmentBinding();
-  std::optional<Reactive::Signal<Theme>> themeSignal;
-  bool themeSignalChecked = false;
-  auto getThemeSignal = [&]() -> std::optional<Reactive::Signal<Theme>> const& {
-    if (!themeSignalChecked) {
-      themeSignal = bindingEnvironment.signal<ThemeKey>();
-      themeSignalChecked = true;
-    }
-    return themeSignal;
-  };
-
-  auto bindThemedStyle = [&]<typename Style, typename IsActiveFn, typename HasSemanticFn,
-                             typename ResolveFn, typename ApplyFn>(
-                             Reactive::Bindable<Style> const& binding,
-                             IsActiveFn&& isActive,
-                             HasSemanticFn&& hasSemantic,
-                             ResolveFn&& resolve,
-                             ApplyFn&& apply) {
-    if (!binding.isReactive()) {
-      Style const& val = binding.value();
-      if (!isActive(val)) {
-        return;
+  if (rawRectWrapper) {
+    EnvironmentBinding const& bindingEnvironment = activeCtx.environmentBinding();
+    std::optional<Reactive::Signal<Theme>> themeSignal;
+    bool themeSignalChecked = false;
+    auto getThemeSignal = [&]() -> std::optional<Reactive::Signal<Theme>> const& {
+      if (!themeSignalChecked) {
+        themeSignal = bindingEnvironment.signal<ThemeKey>();
+        themeSignalChecked = true;
       }
-      if (!hasSemantic(val)) {
-        apply(val);
-      } else if (auto const& ts = getThemeSignal(); ts.has_value()) {
-        Reactive::Signal<Theme> sig = *ts;
-        Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
-        Reactive::withOwner(
-            activeCtx.owner(),
-            [val, sig = std::move(sig), requestRedraw = std::move(requestRedraw),
-             resolve = std::forward<ResolveFn>(resolve),
-             apply = std::forward<ApplyFn>(apply)]() mutable {
-              Reactive::Effect(
-                  [val, sig = std::move(sig), requestRedraw = std::move(requestRedraw),
-                   resolve = std::move(resolve), apply = std::move(apply),
-                   initialRun = true]() mutable {
-                    bool const firstRun = initialRun;
-                    initialRun = false;
-                    apply(resolve(val, sig.get()));
-                    if (!firstRun && requestRedraw) {
-                      requestRedraw();
-                    }
-                  });
-            });
+      return themeSignal;
+    };
+
+    auto bindThemedStyle = [&]<typename Style, typename IsActiveFn, typename HasSemanticFn,
+                               typename ResolveFn, typename ApplyFn>(
+                               Reactive::Bindable<Style> const& binding,
+                               IsActiveFn&& isActive,
+                               HasSemanticFn&& hasSemantic,
+                               ResolveFn&& resolve,
+                               ApplyFn&& apply) {
+      if (!binding.isReactive()) {
+        Style const& val = binding.value();
+        if (!isActive(val)) {
+          return;
+        }
+        if (!hasSemantic(val)) {
+          apply(val);
+        } else if (auto const& ts = getThemeSignal(); ts.has_value()) {
+          Reactive::Signal<Theme> sig = *ts;
+          Reactive::SmallFn<void()> requestRedraw = activeCtx.redrawCallback();
+          Reactive::withOwner(
+              activeCtx.owner(),
+              [val, sig = std::move(sig), requestRedraw = std::move(requestRedraw),
+               resolve = std::forward<ResolveFn>(resolve),
+               apply = std::forward<ApplyFn>(apply)]() mutable {
+                Reactive::Effect(
+                    [val, sig = std::move(sig), requestRedraw = std::move(requestRedraw),
+                     resolve = std::move(resolve), apply = std::move(apply),
+                     initialRun = true]() mutable {
+                      bool const firstRun = initialRun;
+                      initialRun = false;
+                      apply(resolve(val, sig.get()));
+                      if (!firstRun && requestRedraw) {
+                        requestRedraw();
+                      }
+                    });
+              });
+        } else {
+          apply(resolve(val, bindingEnvironment.peekRef<ThemeKey>()));
+        }
       } else {
-        apply(resolve(val, bindingEnvironment.peekRef<ThemeKey>()));
+        installBinding<Style>(
+            activeCtx, binding,
+            [env = bindingEnvironment, hasSemantic = std::forward<HasSemanticFn>(hasSemantic),
+             resolve = std::forward<ResolveFn>(resolve),
+             apply = std::forward<ApplyFn>(apply)](Style val) mutable {
+              if (!hasSemantic(val)) {
+                apply(std::move(val));
+              } else {
+                apply(resolve(std::move(val), activeTheme(env)));
+              }
+            },
+            false);
+      }
+    };
+
+    bindThemedStyle(
+        modifiers.fill,
+        [](FillStyle const& f) { return !f.isNone(); },
+        fillHasSemanticColor,
+        resolveFillStyle,
+        [rawRectWrapper](FillStyle f) { rawRectWrapper->setFill(std::move(f)); });
+
+    bindThemedStyle(
+        modifiers.stroke,
+        [](StrokeStyle const& s) { return s.type != StrokeStyle::Type::None; },
+        strokeHasSemanticColor,
+        resolveStrokeStyle,
+        [rawRectWrapper](StrokeStyle s) { rawRectWrapper->setStroke(std::move(s)); });
+
+    bindThemedStyle(
+        modifiers.shadow,
+        [](ShadowStyle const& sh) { return !sh.isNone() || shadowHasSemanticColor(sh); },
+        shadowHasSemanticColor,
+        resolveShadowStyle,
+        [rawRectWrapper](ShadowStyle sh) { rawRectWrapper->setShadow(sh); });
+
+    if (!modifiers.cornerRadius.isReactive()) {
+      CornerRadius const& radius = modifiers.cornerRadius.value();
+      if (radius != CornerRadius{}) {
+        rawRectWrapper->setCornerRadius(radius);
       }
     } else {
-      installBinding<Style>(
-          activeCtx, binding,
-          [env = bindingEnvironment, hasSemantic = std::forward<HasSemanticFn>(hasSemantic),
-           resolve = std::forward<ResolveFn>(resolve),
-           apply = std::forward<ApplyFn>(apply)](Style val) mutable {
-            if (!hasSemantic(val)) {
-              apply(std::move(val));
-            } else {
-              apply(resolve(std::move(val), activeTheme(env)));
-            }
-          },
-          false);
+      installBinding<CornerRadius>(activeCtx, modifiers.cornerRadius,
+                                   [rawRectWrapper](CornerRadius radius) {
+                                     rawRectWrapper->setCornerRadius(radius);
+                                   });
     }
-  };
 
-  bindThemedStyle(
-      modifiers.fill,
-      [](FillStyle const& f) { return !f.isNone(); },
-      fillHasSemanticColor,
-      resolveFillStyle,
-      [rawWrapper](FillStyle f) { rawWrapper->setFill(std::move(f)); });
-
-  bindThemedStyle(
-      modifiers.stroke,
-      [](StrokeStyle const& s) { return s.type != StrokeStyle::Type::None; },
-      strokeHasSemanticColor,
-      resolveStrokeStyle,
-      [rawWrapper](StrokeStyle s) { rawWrapper->setStroke(std::move(s)); });
-
-  bindThemedStyle(
-      modifiers.shadow,
-      [](ShadowStyle const& sh) { return !sh.isNone() || shadowHasSemanticColor(sh); },
-      shadowHasSemanticColor,
-      resolveShadowStyle,
-      [rawWrapper](ShadowStyle sh) { rawWrapper->setShadow(sh); });
-
-  if (!modifiers.cornerRadius.isReactive()) {
-    CornerRadius const& radius = modifiers.cornerRadius.value();
-    if (radius != CornerRadius{}) {
-      rawWrapper->setCornerRadius(radius);
+    if (!modifiers.opacity.isReactive()) {
+      float const op = modifiers.opacity.value();
+      if (op != 1.f) {
+        rawRectWrapper->setOpacity(op);
+      }
+    } else {
+      installBinding<float>(activeCtx, modifiers.opacity, [rawRectWrapper](float opacity) {
+        rawRectWrapper->setOpacity(opacity);
+      });
     }
-  } else {
-    installBinding<CornerRadius>(activeCtx, modifiers.cornerRadius, [rawWrapper](CornerRadius radius) {
-      rawWrapper->setCornerRadius(radius);
-    });
+    rawRectWrapper->setFlattenOpacity(
+        modifiers.flattenOpacity.value_or(scenegraph::kFlattenOpacityByDefault));
+    rawRectWrapper->setClipsContents(modifiers.clip);
   }
-
-  if (!modifiers.opacity.isReactive()) {
-    float const op = modifiers.opacity.value();
-    if (op != 1.f) {
-      rawWrapper->setOpacity(op);
-    }
-  } else {
-    installBinding<float>(activeCtx, modifiers.opacity, [rawWrapper](float opacity) {
-      rawWrapper->setOpacity(opacity);
-    });
-  }
-  rawWrapper->setFlattenOpacity(
-      modifiers.flattenOpacity.value_or(scenegraph::kFlattenOpacityByDefault));
-  rawWrapper->setClipsContents(modifiers.clip);
 
   scenegraph::RasterCacheNode* rawRasterNode = nullptr;
   if (modifiers.rasterize) {
@@ -773,7 +792,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     }
   }
 
-  auto applyModifierRelayout = [](scenegraph::RectNode* wrapperNode,
+  auto applyModifierRelayout = [](scenegraph::SceneNode* wrapperNode,
                                   scenegraph::SceneNode* contentNode,
                                   LayoutConstraints const& constraints,
                                   LayoutHints const& hints,

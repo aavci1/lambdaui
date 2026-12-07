@@ -544,7 +544,8 @@ TEST_CASE("modifier envelopes honor fixed viewport constraints") {
 
   root.mount(sceneGraph);
 
-  REQUIRE(sceneGraph.root().kind() == lambdaui::scenegraph::SceneNodeKind::Rect);
+  REQUIRE(sceneGraph.root().kind() == lambdaui::scenegraph::SceneNodeKind::Group);
+  CHECK(sceneGraph.root().interaction() != nullptr);
   CHECK(sceneGraph.root().size() == lambdaui::Size{200.f, 100.f});
   REQUIRE(sceneGraph.root().children().size() == 1);
   CHECK(sceneGraph.root().children()[0]->size() == lambdaui::Size{24.f, 12.f});
