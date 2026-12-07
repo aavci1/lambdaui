@@ -210,6 +210,12 @@ void ScopeState::dispose() {
     }
   }
   owned.clear();
+
+  if (hookData && destroyHookData) {
+    destroyHookData(hookData);
+    hookData = nullptr;
+    destroyHookData = nullptr;
+  }
 }
 
 void ownNode(std::shared_ptr<Disposable> disposable) {

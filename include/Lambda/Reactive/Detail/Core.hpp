@@ -76,6 +76,8 @@ struct ScopeState {
   bool disposed = false;
   std::vector<std::shared_ptr<Disposable>> owned;
   std::vector<SmallFn<void()>> cleanups;
+  void* hookData = nullptr;
+  void (*destroyHookData)(void*) noexcept = nullptr;
 
   ~ScopeState();
 

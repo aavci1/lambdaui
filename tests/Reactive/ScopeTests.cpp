@@ -59,14 +59,14 @@ TEST_CASE("UI hook owner side tables are erased when scopes dispose") {
       return lambdaui::useHover();
     });
     auto* state = scope.state();
-    REQUIRE(lambdaui::detail::ownerInteractionSignals().find(state) !=
-            lambdaui::detail::ownerInteractionSignals().end());
+    auto const* hookData = lambdaui::detail::findScopeHookData(state);
+    REQUIRE(hookData != nullptr);
+    REQUIRE(hookData->interactionSignals.has_value());
 
     hover.set(true);
     CHECK(hover.peek());
     scope.dispose();
-    CHECK(lambdaui::detail::ownerInteractionSignals().find(state) ==
-          lambdaui::detail::ownerInteractionSignals().end());
+    CHECK(lambdaui::detail::findScopeHookData(state) == nullptr);
 
     Scope freshScope;
     Signal<bool> freshHover = withOwner(freshScope, [] {
