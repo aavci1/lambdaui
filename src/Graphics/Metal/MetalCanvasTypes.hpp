@@ -43,18 +43,6 @@ struct MetalGlyphVertex {
   vector_float4 color{};
 };
 
-struct MetalGlyphVertexSource {
-  enum Kind : std::uint8_t {
-    Owned,
-    Borrowed,
-  } kind = Owned;
-  std::uint32_t start = 0;
-  std::uint32_t count = 0;
-  MetalGlyphVertex const* borrowed = nullptr;
-  vector_float2 translation{};
-  float opacityScale = 1.f;
-};
-
 /// GPU instance for `image_sdf_vert` / `image_sdf_frag` (matches `ImageInstance` in `CanvasShaders.metal`).
 struct MetalImageInstance {
   MetalRectInstance sdf;
@@ -127,6 +115,10 @@ struct MetalPathOp {
   /// Non-owning MTLBuffer pointer for prepared static path vertices. Null means use the per-frame path arena.
   void* externalVertexBuffer = nullptr;
   vector_float2 translation{};
+  float boundsMinX = 0.f;
+  float boundsMinY = 0.f;
+  float boundsMaxX = 0.f;
+  float boundsMaxY = 0.f;
   BlendMode blendMode = BlendMode::Normal;
   /// 0 = no rounded clip; k >= 1 indexes `MetalFrameRecorder::roundedClips[k - 1]`.
   std::uint16_t roundedClipIndex = 0;
@@ -140,9 +132,18 @@ struct MetalPathOp {
 struct MetalGlyphOp {
   std::uint32_t glyphStart = 0;
   std::uint32_t glyphVertexCount = 0;
+  std::uint32_t ownedVertexStart = 0;
+  /// Non-owning pointer to prepared glyph vertices; null means read from `recorder.glyphVerts + ownedVertexStart`.
+  MetalGlyphVertex const* borrowedVertices = nullptr;
   /// Non-owning MTLBuffer pointer for prepared static glyph vertices. Null means use the per-frame glyph arena.
   void* externalVertexBuffer = nullptr;
   vector_float2 translation{};
+  vector_float2 bakeTranslation{};
+  float bakeOpacity = 1.f;
+  float boundsMinX = 0.f;
+  float boundsMinY = 0.f;
+  float boundsMaxX = 0.f;
+  float boundsMaxY = 0.f;
   BlendMode blendMode = BlendMode::Normal;
   /// 0 = no rounded clip; k >= 1 indexes `MetalFrameRecorder::roundedClips[k - 1]`.
   std::uint16_t roundedClipIndex = 0;

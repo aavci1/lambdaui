@@ -956,3 +956,63 @@ TEST_CASE("MetalCanvas renders glyphs after interleaved rects and images") {
   }
 #endif
 }
+
+TEST_CASE("MetalCanvas preserves painter order across overlapping interleaved rect and glyph ops") {
+#if !defined(__APPLE__)
+  SUCCEED();
+#else
+  @autoreleasepool {
+    CoreTextSystem textSystem;
+    HeadlessMetalTarget target{textSystem, 320, 240};
+    REQUIRE(target);
+
+    auto root = std::make_unique<SceneNode>(lambdaui::Rect{0.f, 0.f, 320.f, 240.f});
+    // Non-overlapping cards that should batch cleanly alongside overlapping layers below.
+    for (int i = 0; i < 4; ++i) {
+      float const y = 10.f + static_cast<float>(i) * 32.f;
+      root->appendChild(std::make_unique<RectNode>(
+          lambdaui::Rect{10.f, y, 120.f, 24.f}, FillStyle::solid(Color{0.f, 0.f, 0.8f, 1.f})));
+      root->appendChild(std::make_unique<TextNode>(
+          lambdaui::Rect{16.f, y + 2.f, 100.f, 20.f}, makeLabel(textSystem, "MMMM")));
+    }
+
+    // Overlapping stack: blue rect -> white text -> opaque red rect covering the right half of the text.
+    root->appendChild(std::make_unique<RectNode>(
+        lambdaui::Rect{160.f, 40.f, 140.f, 40.f}, FillStyle::solid(Color{0.f, 0.f, 1.f, 1.f})));
+    root->appendChild(std::make_unique<TextNode>(
+        lambdaui::Rect{168.f, 46.f, 120.f, 28.f}, makeLabel(textSystem, "MMMMMMMM")));
+    root->appendChild(std::make_unique<RectNode>(
+        lambdaui::Rect{220.f, 36.f, 80.f, 48.f}, FillStyle::solid(Color{1.f, 0.f, 0.f, 1.f})));
+
+    SceneGraph graph{std::move(root)};
+    target.render(graph, Colors::black);
+    std::vector<std::uint8_t> pixels = target.readPixels();
+    REQUIRE(!pixels.empty());
+
+    // Left half of overlapping stack (2x DPI: x in [336, 430], y in [90, 148]): white glyph pixels over blue.
+    int leftWhitePixels = 0;
+    for (std::uint32_t y = 92; y < 148; ++y) {
+      for (std::uint32_t x = 336; x < 430; ++x) {
+        std::size_t const off = (static_cast<std::size_t>(y) * target.pixelW + x) * 4u;
+        if (pixels[off] > 180 && pixels[off + 1] > 180 && pixels[off + 2] > 180) {
+          ++leftWhitePixels;
+        }
+      }
+    }
+    CHECK(leftWhitePixels > 15);
+
+    // Right half covered by the red rect (2x DPI: x in [450, 580], y in [92, 148]): must be pure red (BGRA),
+    // proving the overlapping red rect was NOT hoisted below the white text.
+    int nonRedPixelsUnderOverlay = 0;
+    for (std::uint32_t y = 92; y < 148; ++y) {
+      for (std::uint32_t x = 450; x < 580; ++x) {
+        std::size_t const off = (static_cast<std::size_t>(y) * target.pixelW + x) * 4u;
+        if (pixels[off + 2] < 240 || pixels[off + 1] > 15 || pixels[off] > 15) {
+          ++nonRedPixelsUnderOverlay;
+        }
+      }
+    }
+    CHECK(nonRedPixelsUnderOverlay == 0);
+  }
+#endif
+}

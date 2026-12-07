@@ -20,7 +20,6 @@ struct MetalFrameRecorder : RecordedOps {
   std::vector<MetalRoundedClipStack> roundedClips;
   std::vector<PathVertex> pathVerts;
   std::vector<MetalGlyphVertex> glyphVerts;
-  std::vector<MetalGlyphVertexSource> glyphVertexSources;
   std::uint32_t glyphVertexCount = 0;
   mutable void* preparedRectInstanceBuffer = nullptr;
   mutable std::uint32_t preparedRectInstanceCapacity = 0;

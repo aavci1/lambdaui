@@ -50,12 +50,12 @@ public:
   id<MTLBuffer> quadBuffer() const { return quadBuffer_; }
   void advanceFrame();
 
-  std::uint32_t uploadRectOps(std::vector<MetalRectOp>& ops);
-  std::uint32_t uploadImageOps(std::vector<MetalImageOp>& ops);
+  std::uint32_t uploadRectOps(std::vector<MetalRectOp>& ops, std::vector<MetalOpRef> const& opOrder);
+  std::uint32_t uploadImageOps(std::vector<MetalImageOp>& ops, std::vector<MetalOpRef> const& opOrder);
   /// Copy path vertices into the path arena (no-op if empty).
   void uploadPathVertices(const std::vector<PathVertex>& pathVerts);
 
-  void uploadGlyphVertices(MetalFrameRecorder const& recorder);
+  std::uint32_t uploadGlyphVertices(MetalFrameRecorder& recorder);
   void reserveDrawStateBuffers(std::uint32_t uniformCount, std::uint32_t roundedClipCount);
 
   id<MTLBuffer> instanceArenaBuffer() const { return instanceArena_.buffer(currentFrameIndex_); }

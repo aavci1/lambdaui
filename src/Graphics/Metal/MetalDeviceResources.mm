@@ -241,9 +241,10 @@ id<MTLRenderPipelineState> cachedPSO(
   return pso;
 }
 
-template <typename Op, typename Instance, typename Arena>
+template <typename Op, typename Instance, typename Arena, MetalOpRef::Kind Kind>
 std::uint32_t uploadInstanceOps(id<MTLDevice> device, std::size_t frameIdx,
-                                std::vector<Op>& ops, Arena& arena) {
+                                std::vector<Op>& ops, std::vector<MetalOpRef> const& opOrder,
+                                Arena& arena) {
   std::uint32_t uploadCount = 0;
   for (Op const& op : ops) {
     if (!op.externalInstanceBuffer) {
@@ -256,7 +257,11 @@ std::uint32_t uploadInstanceOps(id<MTLDevice> device, std::size_t frameIdx,
   }
   auto* dst = static_cast<Instance*>([arena.buffer(frameIdx) contents]);
   std::uint32_t cursor = 0;
-  for (Op& op : ops) {
+  for (MetalOpRef const& ref : opOrder) {
+    if (ref.kind != Kind) {
+      continue;
+    }
+    Op& op = ops[ref.index];
     if (op.externalInstanceBuffer) {
       continue;
     }
@@ -264,7 +269,7 @@ std::uint32_t uploadInstanceOps(id<MTLDevice> device, std::size_t frameIdx,
     dst[cursor] = op.inst;
     ++cursor;
   }
-  return uploadCount;
+  return cursor;
 }
 
 } // namespace
@@ -370,8 +375,10 @@ void MetalDeviceResources::MetalRingArena::ensureCapacity(id<MTLDevice> device,
   capacities[frameIdx] = newCap;
 }
 
-std::uint32_t MetalDeviceResources::uploadRectOps(std::vector<MetalRectOp>& ops) {
-  return uploadInstanceOps<MetalRectOp, MetalRectInstance>(device_, currentFrameIndex_, ops, instanceArena_);
+std::uint32_t MetalDeviceResources::uploadRectOps(std::vector<MetalRectOp>& ops,
+                                                  std::vector<MetalOpRef> const& opOrder) {
+  return uploadInstanceOps<MetalRectOp, MetalRectInstance, MetalRingArena, MetalOpRef::Rect>(
+      device_, currentFrameIndex_, ops, opOrder, instanceArena_);
 }
 
 void MetalDeviceResources::uploadPathVertices(const std::vector<PathVertex>& pathVerts) {
@@ -383,53 +390,64 @@ void MetalDeviceResources::uploadPathVertices(const std::vector<PathVertex>& pat
   std::memcpy([pathVertexArena_.buffer(currentFrameIndex_) contents], pathVerts.data(), pathVertBytes);
 }
 
-void MetalDeviceResources::uploadGlyphVertices(MetalFrameRecorder const& recorder) {
-  const std::size_t bytes = static_cast<std::size_t>(recorder.glyphVertexCount) * sizeof(MetalGlyphVertex);
+std::uint32_t MetalDeviceResources::uploadGlyphVertices(MetalFrameRecorder& recorder) {
+  std::uint32_t uploadVerts = 0;
+  for (MetalGlyphOp const& op : recorder.glyphOps) {
+    if (!op.externalVertexBuffer) {
+      uploadVerts += op.glyphVertexCount;
+    }
+  }
+  const std::size_t bytes = static_cast<std::size_t>(uploadVerts) * sizeof(MetalGlyphVertex);
   glyphVertexArena_.ensureCapacity(device_, currentFrameIndex_, bytes);
   if (bytes == 0) {
-    return;
+    return 0;
   }
   auto* dst = static_cast<MetalGlyphVertex*>([glyphVertexArena_.buffer(currentFrameIndex_) contents]);
   std::uint32_t cursor = 0;
-  for (MetalGlyphVertexSource const& source : recorder.glyphVertexSources) {
-    if (source.count == 0) {
+  for (MetalOpRef const& ref : recorder.opOrder) {
+    if (ref.kind != MetalOpRef::Glyph) {
       continue;
     }
-    MetalGlyphVertex const* src = source.borrowed;
-    if (source.kind == MetalGlyphVertexSource::Owned) {
-      src = recorder.glyphVerts.data() + source.start;
+    MetalGlyphOp& op = recorder.glyphOps[ref.index];
+    if (op.externalVertexBuffer || op.glyphVertexCount == 0) {
+      continue;
     }
+    MetalGlyphVertex const* src =
+        op.borrowedVertices ? op.borrowedVertices : (recorder.glyphVerts.data() + op.ownedVertexStart);
     assert(src != nullptr);
-    bool const hasTranslation = source.translation.x != 0.f || source.translation.y != 0.f;
-    bool const hasOpacity = source.opacityScale < 0.9999f;
+    op.glyphStart = cursor;
+    bool const hasTranslation = op.bakeTranslation.x != 0.f || op.bakeTranslation.y != 0.f;
+    bool const hasOpacity = op.bakeOpacity < 0.9999f;
     if (!hasTranslation && !hasOpacity) {
-      std::memcpy(dst + cursor, src, static_cast<std::size_t>(source.count) * sizeof(MetalGlyphVertex));
+      std::memcpy(dst + cursor, src, static_cast<std::size_t>(op.glyphVertexCount) * sizeof(MetalGlyphVertex));
     } else if (!hasOpacity) {
-      vector_float2 const t = source.translation;
+      vector_float2 const t = op.bakeTranslation;
       MetalGlyphVertex* out = dst + cursor;
-      for (std::uint32_t i = 0; i < source.count; ++i) {
+      for (std::uint32_t i = 0; i < op.glyphVertexCount; ++i) {
         MetalGlyphVertex v = src[i];
         v.pos += t;
         out[i] = v;
       }
     } else {
-      vector_float2 const t = source.translation;
-      float const op = source.opacityScale;
+      vector_float2 const t = op.bakeTranslation;
+      float const opacity = op.bakeOpacity;
       MetalGlyphVertex* out = dst + cursor;
-      for (std::uint32_t i = 0; i < source.count; ++i) {
+      for (std::uint32_t i = 0; i < op.glyphVertexCount; ++i) {
         MetalGlyphVertex v = src[i];
         v.pos += t;
-        v.color *= op;
+        v.color *= opacity;
         out[i] = v;
       }
     }
-    cursor += source.count;
+    cursor += op.glyphVertexCount;
   }
-  assert(cursor == recorder.glyphVertexCount);
+  return cursor;
 }
 
-std::uint32_t MetalDeviceResources::uploadImageOps(std::vector<MetalImageOp>& ops) {
-  return uploadInstanceOps<MetalImageOp, MetalImageInstance>(device_, currentFrameIndex_, ops, imageInstanceArena_);
+std::uint32_t MetalDeviceResources::uploadImageOps(std::vector<MetalImageOp>& ops,
+                                                   std::vector<MetalOpRef> const& opOrder) {
+  return uploadInstanceOps<MetalImageOp, MetalImageInstance, MetalRingArena, MetalOpRef::Image>(
+      device_, currentFrameIndex_, ops, opOrder, imageInstanceArena_);
 }
 
 void MetalDeviceResources::reserveDrawStateBuffers(std::uint32_t uniformCount, std::uint32_t roundedClipCount) {

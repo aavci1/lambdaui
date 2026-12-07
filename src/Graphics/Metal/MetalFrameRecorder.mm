@@ -17,7 +17,6 @@ MetalFrameRecorder::MetalFrameRecorder(MetalFrameRecorder&& other) noexcept
       roundedClips(std::move(other.roundedClips)),
       pathVerts(std::move(other.pathVerts)),
       glyphVerts(std::move(other.glyphVerts)),
-      glyphVertexSources(std::move(other.glyphVertexSources)),
       glyphVertexCount(other.glyphVertexCount),
       preparedRectInstanceBuffer(other.preparedRectInstanceBuffer),
       preparedRectInstanceCapacity(other.preparedRectInstanceCapacity),
@@ -36,7 +35,6 @@ MetalFrameRecorder::MetalFrameRecorder(MetalFrameRecorder&& other) noexcept
   other.roundedClips.clear();
   other.pathVerts.clear();
   other.glyphVerts.clear();
-  other.glyphVertexSources.clear();
   other.glyphVertexCount = 0;
   other.preparedRectInstanceBuffer = nullptr;
   other.preparedRectInstanceCapacity = 0;
@@ -62,7 +60,6 @@ MetalFrameRecorder& MetalFrameRecorder::operator=(MetalFrameRecorder&& other) no
   roundedClips = std::move(other.roundedClips);
   pathVerts = std::move(other.pathVerts);
   glyphVerts = std::move(other.glyphVerts);
-  glyphVertexSources = std::move(other.glyphVertexSources);
   glyphVertexCount = other.glyphVertexCount;
   preparedRectInstanceBuffer = other.preparedRectInstanceBuffer;
   preparedRectInstanceCapacity = other.preparedRectInstanceCapacity;
@@ -81,7 +78,6 @@ MetalFrameRecorder& MetalFrameRecorder::operator=(MetalFrameRecorder&& other) no
   other.roundedClips.clear();
   other.pathVerts.clear();
   other.glyphVerts.clear();
-  other.glyphVertexSources.clear();
   other.glyphVertexCount = 0;
   other.preparedRectInstanceBuffer = nullptr;
   other.preparedRectInstanceCapacity = 0;
@@ -130,7 +126,6 @@ void MetalFrameRecorder::clear() {
   roundedClips.clear();
   pathVerts.clear();
   glyphVerts.clear();
-  glyphVertexSources.clear();
   glyphVertexCount = 0;
   glyphAtlasGeneration = 0;
 }
