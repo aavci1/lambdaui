@@ -307,8 +307,12 @@ void controlPropagateLayoutChange(scenegraph::SceneNode& node, Size oldSize) {
 
   while (scenegraph::SceneNode* parent = child->parent()) {
     if (controlClipsContents(*parent)) {
-      parent->invalidateSubtreeLayout();
-      (void)parent->relayoutStoredConstraints();
+      for (scenegraph::SceneNode* owner = parent; owner; owner = owner->parent()) {
+        owner->invalidateSubtreeLayout();
+        if (owner->relayoutStoredConstraints()) {
+          break;
+        }
+      }
       break;
     }
 

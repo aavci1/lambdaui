@@ -200,10 +200,11 @@ void SceneNode::setLayoutSpacing(float spacing) noexcept {
 void SceneNode::setLayoutConstraints(LayoutConstraints constraints) noexcept {
     layoutConstraints_ = constraints;
     hasLayoutConstraints_ = true;
+    dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ & ~kTransientLayoutDirty);
 }
 
 bool SceneNode::hasLayoutConstraints() const noexcept {
-    return hasLayoutConstraints_;
+    return hasLayoutConstraints_ && (dirtyFlags_ & kTransientLayoutDirty) == 0;
 }
 
 LayoutConstraints SceneNode::layoutConstraints() const noexcept {
@@ -223,7 +224,7 @@ void SceneNode::setRelayout(RelayoutFn relayout) {
 }
 
 bool SceneNode::relayoutStoredConstraints() {
-    if (!hasLayoutConstraints_) {
+    if (!hasLayoutConstraints()) {
         return false;
     }
     return relayout(layoutConstraints_);
@@ -241,7 +242,7 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
     bool const effectiveStoreConstraints = storeConstraints && gTransientRelayoutDepth == 0;
     if (effectiveStoreConstraints && hasLayoutConstraints_ &&
         sameLayoutConstraints(layoutConstraints_, constraints) &&
-        (dirtyFlags_ & kSubtreeLayoutDirty) == 0) {
+        (dirtyFlags_ & (kSubtreeLayoutDirty | kTransientLayoutDirty)) == 0) {
         return true;
     }
     if (effectiveStoreConstraints) {
@@ -253,11 +254,14 @@ bool SceneNode::relayout(LayoutConstraints const& constraints, bool storeConstra
         (*relayout_)(constraints);
     }
     if (effectiveStoreConstraints) {
-        dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ & ~kSubtreeLayoutDirty);
+        dirtyFlags_ = static_cast<std::uint8_t>(
+            dirtyFlags_ & ~(kSubtreeLayoutDirty | kTransientLayoutDirty));
     } else {
-        // Transient relayout mutated this node without updating stored constraints; mark it dirty
-        // locally so the subsequent final relayout never falsely early-outs on sameLayoutConstraints.
-        dirtyFlags_ = static_cast<std::uint8_t>(dirtyFlags_ | kSubtreeLayoutDirty);
+        // Transient relayout ran with probe constraints without updating stored layoutConstraints_;
+        // clear kSubtreeLayoutDirty (geometry is fresh for the probe) and set kTransientLayoutDirty
+        // so a subsequent final relayout to the previous stored constraints will not falsely skip.
+        dirtyFlags_ = static_cast<std::uint8_t>(
+            (dirtyFlags_ & ~kSubtreeLayoutDirty) | kTransientLayoutDirty);
     }
     return true;
 }

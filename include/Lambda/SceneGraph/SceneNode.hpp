@@ -135,6 +135,7 @@ class SceneNode {
       kSubtreeDirty = 1u << 1,
       kStructuralDirty = 1u << 2,
       kSubtreeLayoutDirty = 1u << 3,
+      kTransientLayoutDirty = 1u << 4,
     };
 
     SceneNodeKind kind_;

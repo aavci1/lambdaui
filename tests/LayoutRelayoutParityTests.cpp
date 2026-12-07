@@ -848,3 +848,83 @@ TEST_CASE("Element::withComponent preserves existing modifiers and key") {
   REQUIRE(replaced.modifiers() != nullptr);
   CHECK(replaced.modifiers()->padding.evaluate().left == doctest::Approx(6.f));
 }
+
+TEST_CASE("transient probe relayout does not cause subsequent final relayout to skip") {
+  lambdaui::scenegraph::SceneNode node{lambdaui::Rect{0.f, 0.f, 100.f, 50.f}};
+  int calls = 0;
+  node.setLayoutConstraints(fixedConstraints({100.f, 50.f}));
+  node.setRelayout([&](lambdaui::LayoutConstraints const& c) {
+    ++calls;
+    node.setSize({std::isfinite(c.maxWidth) ? c.maxWidth : 200.f,
+                  std::isfinite(c.maxHeight) ? c.maxHeight : 50.f});
+  });
+
+  // Initial stored relayout clears dirty bits.
+  REQUIRE(node.relayout(fixedConstraints({100.f, 50.f}), true));
+  CHECK(node.size().width == doctest::Approx(100.f));
+  int const callsAfterInitial = calls;
+
+  // Transient probe changes geometry to 200 without updating stored constraints.
+  REQUIRE(node.relayout(lambdaui::LayoutConstraints{.maxWidth = 200.f, .maxHeight = 50.f}, false));
+  CHECK(node.size().width == doctest::Approx(200.f));
+  CHECK_FALSE(node.hasLayoutConstraints());
+
+  // Final relayout back to the previous stored constraints (100x50) MUST NOT early-out.
+  REQUIRE(node.relayout(fixedConstraints({100.f, 50.f}), true));
+  CHECK(calls == callsAfterInitial + 2);
+  CHECK(node.size().width == doctest::Approx(100.f));
+  CHECK(node.hasLayoutConstraints());
+}
+
+TEST_CASE("reactive text inside nested flex card uses resized width after outer VStack resize") {
+  lambdaui::Reactive::Signal<std::string> title{"a"};
+  struct Root {
+    lambdaui::Reactive::Signal<std::string> title;
+
+    lambdaui::Element body() const {
+      return lambdaui::VStack{
+          .spacing = 4.f,
+          .alignment = lambdaui::Alignment::Stretch,
+          .children = lambdaui::children(
+              lambdaui::HStack{
+                  .spacing = 8.f,
+                  .alignment = lambdaui::Alignment::Center,
+                  .children = lambdaui::children(
+                      lambdaui::Rectangle{}.size(20.f, 20.f),
+                      lambdaui::VStack{
+                          .spacing = 2.f,
+                          .alignment = lambdaui::Alignment::Stretch,
+                          .children = lambdaui::children(
+                              lambdaui::Text{
+                                  .text = [title = title] { return title.get(); },
+                              }),
+                      }.flex(1.f)),
+              }),
+      };
+    }
+  };
+
+  MeasuringTextSystem textSystem;
+  lambdaui::scenegraph::SceneGraph sceneGraph;
+  lambdaui::MountRoot root{
+      std::make_unique<lambdaui::TypedRootHolder<Root>>(std::in_place, Root{title}),
+      textSystem,
+      testEnvironment(),
+      lambdaui::Size{300.f, 120.f},
+  };
+
+  root.mount(sceneGraph);
+  // Resize window narrower from 300 -> 140.
+  root.resize(lambdaui::Size{140.f, 120.f}, sceneGraph);
+  REQUIRE(sceneGraph.root().children().size() == 1);
+  auto* cardHStack = sceneGraph.root().children()[0].get();
+  CHECK(cardHStack->size().width == doctest::Approx(140.f));
+  REQUIRE(cardHStack->children().size() == 2);
+  auto* innerVStack = cardHStack->children()[1].get();
+  CHECK(innerVStack->size().width == doctest::Approx(112.f));
+
+  // Reactive text update inside innerVStack must NOT revert innerVStack to stale mount width (272px).
+  title.set("longer reactive title");
+  CHECK(cardHStack->size().width == doctest::Approx(140.f));
+  CHECK(innerVStack->size().width == doctest::Approx(112.f));
+}
