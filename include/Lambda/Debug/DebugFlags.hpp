@@ -17,51 +17,39 @@ inline bool envTruthy(char const* value) {
 }
 
 inline bool inputEnabled() {
-  static int cached = -1;
-  if (cached < 0) {
-    cached = envTruthy(std::getenv("LAMBDA_DEBUG_INPUT")) ? 1 : 0;
-  }
-  return cached != 0;
+  static bool const cached = envTruthy(std::getenv("LAMBDA_DEBUG_INPUT"));
+  return cached;
 }
 
 inline bool inputVerbose() {
-  static int cached = -1;
-  if (cached < 0) {
-    cached = envTruthy(std::getenv("LAMBDA_DEBUG_INPUT_VERBOSE")) ? 1 : 0;
-  }
-  return cached != 0;
+  static bool const cached = envTruthy(std::getenv("LAMBDA_DEBUG_INPUT_VERBOSE"));
+  return cached;
 }
 
 inline bool layoutEnabled() {
-  static int cached = -1;
-  if (cached < 0) {
-    cached = envTruthy(std::getenv("LAMBDA_DEBUG_LAYOUT")) ? 1 : 0;
-  }
-  return cached != 0;
+  static bool const cached = envTruthy(std::getenv("LAMBDA_DEBUG_LAYOUT"));
+  return cached;
 }
 
 inline bool perfEnabled() {
-  static int cached = -1;
-  if (cached < 0) {
-    cached = envTruthy(std::getenv("LAMBDA_DEBUG_PERF")) ? 1 : 0;
-  }
-  return cached != 0;
+  static bool const cached = envTruthy(std::getenv("LAMBDA_DEBUG_PERF"));
+  return cached;
 }
 
 inline int perfLevel() {
-  static int cached = -2;
-  if (cached == -2) {
+  static int const cached = []() -> int {
     char const* value = std::getenv("LAMBDA_DEBUG_PERF");
     if (!envTruthy(value)) {
-      cached = 0;
-    } else if (std::strcmp(value, "2") == 0 || std::strcmp(value, "verbose") == 0) {
-      cached = 2;
-    } else if (std::strcmp(value, "anomaly") == 0 || std::strcmp(value, "quiet") == 0) {
-      cached = -1;
-    } else {
-      cached = 1;
+      return 0;
     }
-  }
+    if (std::strcmp(value, "2") == 0 || std::strcmp(value, "verbose") == 0) {
+      return 2;
+    }
+    if (std::strcmp(value, "anomaly") == 0 || std::strcmp(value, "quiet") == 0) {
+      return -1;
+    }
+    return 1;
+  }();
   return cached;
 }
 

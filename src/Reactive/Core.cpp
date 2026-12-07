@@ -2,9 +2,8 @@
 
 #include <algorithm>
 #include <array>
-#if LAMBDAUI_PROFILE_REACTIVE
 #include <atomic>
-#endif
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <limits>
@@ -49,25 +48,28 @@ std::size_t effectFlushIterationLimit() noexcept {
   return kDefaultMaxEffectFlushIterations;
 }
 
-struct LinkSlabPool {
-  static constexpr std::size_t kChunkLinks = 256;
+struct LinkSlabState {
+  static constexpr std::size_t kChunkAlign = 16384;
+  static constexpr std::size_t kChunkLinks = (kChunkAlign - 16) / sizeof(Link);
 
-  struct Chunk {
-    std::array<Link, kChunkLinks> slots{};
+  struct alignas(kChunkAlign) Chunk {
+    LinkSlabState* owner = nullptr;
     Chunk* next = nullptr;
+    std::array<Link, kChunkLinks> slots{};
   };
+
+  static_assert(sizeof(Chunk) <= kChunkAlign);
 
   Chunk* chunks = nullptr;
   Link* freeList = nullptr;
   std::size_t bumpIndex = kChunkLinks;
-  std::size_t liveCount = 0;
-  bool destroyed = false;
+  std::size_t ownerAllocCount = 0;
+  std::size_t ownerFreeCount = 0;
+  std::atomic<Link*> remoteFree{nullptr};
+  std::atomic<std::size_t> remoteFreeCount{0};
+  std::atomic<bool> threadAlive{true};
 
-  ~LinkSlabPool() {
-    destroyed = true;
-    if (liveCount != 0) {
-      return;
-    }
+  ~LinkSlabState() {
     Chunk* cur = chunks;
     while (cur) {
       Chunk* next = cur->next;
@@ -78,43 +80,72 @@ struct LinkSlabPool {
     freeList = nullptr;
   }
 
-  Link* allocate() {
+  Link* allocateOnOwnerThread() {
     Link* link = nullptr;
     if (freeList) {
       link = freeList;
       freeList = link->nextSource;
       *link = Link{};
+    } else if (Link* remote = remoteFree.exchange(nullptr, std::memory_order_acquire)) {
+      link = remote;
+      freeList = link->nextSource;
+      *link = Link{};
     } else {
       if (bumpIndex == kChunkLinks) {
         Chunk* nextChunk = new Chunk{};
+        nextChunk->owner = this;
         nextChunk->next = chunks;
         chunks = nextChunk;
         bumpIndex = 0;
       }
       link = &chunks->slots[bumpIndex++];
     }
-    ++liveCount;
+    ++ownerAllocCount;
     return link;
   }
 
-  void deallocate(Link* link) noexcept {
-    if (!link || destroyed) {
-      return;
-    }
-    link->nextSource = freeList;
-    freeList = link;
-    --liveCount;
+  static Chunk* chunkFor(Link* link) noexcept {
+    auto const addr = reinterpret_cast<std::uintptr_t>(link) & ~(kChunkAlign - 1u);
+    return reinterpret_cast<Chunk*>(addr);
   }
 };
 
-thread_local LinkSlabPool sLinkPool;
+struct LinkSlabHandle {
+  LinkSlabState* state = nullptr;
+  bool destroyed = false;
+
+  LinkSlabState* ensureState() {
+    if (!state) {
+      state = new LinkSlabState{};
+      if (destroyed) {
+        state->threadAlive.store(false, std::memory_order_relaxed);
+      }
+    }
+    return state;
+  }
+
+  ~LinkSlabHandle() {
+    destroyed = true;
+    if (!state) {
+      return;
+    }
+    LinkSlabState* s = state;
+    state = nullptr;
+    s->threadAlive.store(false, std::memory_order_release);
+    if (s->ownerFreeCount + s->remoteFreeCount.load(std::memory_order_acquire) == s->ownerAllocCount) {
+      delete s;
+    }
+  }
+};
+
+thread_local LinkSlabHandle sLinkPool;
 
 Link* allocateLink() {
 #if LAMBDAUI_PROFILE_REACTIVE
   gLiveLinks.fetch_add(1, std::memory_order_relaxed);
   gTotalLinks.fetch_add(1, std::memory_order_relaxed);
 #endif
-  return sLinkPool.allocate();
+  return sLinkPool.ensureState()->allocateOnOwnerThread();
 }
 
 void freeLink(Link* link) {
@@ -124,13 +155,37 @@ void freeLink(Link* link) {
 #if LAMBDAUI_PROFILE_REACTIVE
   gLiveLinks.fetch_sub(1, std::memory_order_relaxed);
 #endif
-  sLinkPool.deallocate(link);
+  LinkSlabState::Chunk* chunk = LinkSlabState::chunkFor(link);
+  LinkSlabState* owner = chunk->owner;
+  if (owner == sLinkPool.state && !sLinkPool.destroyed) {
+    link->nextSource = owner->freeList;
+    owner->freeList = link;
+    ++owner->ownerFreeCount;
+    return;
+  }
+  // Cross-thread or post-TLS-teardown deallocation.
+  Link* head = owner->remoteFree.load(std::memory_order_relaxed);
+  do {
+    link->nextSource = head;
+  } while (!owner->remoteFree.compare_exchange_weak(
+      head, link, std::memory_order_release, std::memory_order_relaxed));
+  std::size_t const remoteCount = owner->remoteFreeCount.fetch_add(1, std::memory_order_acq_rel) + 1u;
+  if (!owner->threadAlive.load(std::memory_order_acquire) &&
+      owner->ownerFreeCount + remoteCount == owner->ownerAllocCount) {
+    if (owner == sLinkPool.state) {
+      sLinkPool.state = nullptr;
+    }
+    delete owner;
+  }
 }
 
 void unlinkFromSourceList(Link* link) noexcept {
   auto* observer = link->observer;
   if (!observer) {
     return;
+  }
+  if (observer->sourceReuseCursor == link) {
+    observer->sourceReuseCursor = link->prevSource;
   }
   if (link->prevSource) {
     link->prevSource->nextSource = link->nextSource;
@@ -242,7 +297,12 @@ void debugResetEffectFlushIterationLimitForTesting() noexcept {
 }
 #endif
 
-ScopeState::~ScopeState() { dispose(); }
+ScopeState::~ScopeState() {
+  try {
+    dispose();
+  } catch (...) {
+  }
+}
 
 void ScopeState::own(std::shared_ptr<Disposable> disposable) {
   assert(!disposed && "cannot add reactive owner to a disposed scope");
@@ -260,22 +320,42 @@ void ScopeState::dispose() {
   }
   disposed = true;
 
-  for (auto it = cleanups.rbegin(); it != cleanups.rend(); ++it) {
-    (*it)();
-  }
+  auto localCleanups = std::move(cleanups);
   cleanups.clear();
+  auto localOwned = std::move(owned);
+  owned.clear();
+  void* localHookData = std::exchange(hookData, nullptr);
+  auto localDestroyHookData = std::exchange(destroyHookData, nullptr);
 
-  for (auto it = owned.rbegin(); it != owned.rend(); ++it) {
-    if (*it) {
-      (*it)->dispose();
+  struct FinishDispose {
+    std::vector<std::shared_ptr<Disposable>>& ownedList;
+    void* hookPtr;
+    void (*hookDestroy)(void*) noexcept;
+    ~FinishDispose() {
+      for (auto it = ownedList.rbegin(); it != ownedList.rend(); ++it) {
+        if (*it) {
+          (*it)->dispose();
+        }
+      }
+      ownedList.clear();
+      if (hookPtr && hookDestroy) {
+        hookDestroy(hookPtr);
+      }
+    }
+  } finish{localOwned, localHookData, localDestroyHookData};
+
+  std::exception_ptr firstException;
+  for (auto it = localCleanups.rbegin(); it != localCleanups.rend(); ++it) {
+    try {
+      (*it)();
+    } catch (...) {
+      if (!firstException) {
+        firstException = std::current_exception();
+      }
     }
   }
-  owned.clear();
-
-  if (hookData && destroyHookData) {
-    destroyHookData(hookData);
-    hookData = nullptr;
-    destroyHookData = nullptr;
+  if (firstException) {
+    std::rethrow_exception(firstException);
   }
 }
 
@@ -352,7 +432,7 @@ void Observable::subscribe(Computation& observer) {
     return;
   }
 
-  auto* link = observer.acquireLink();
+  auto* link = allocateLink();
   link->source = this;
   link->observer = &observer;
   link->sourceVersion = version;
@@ -385,22 +465,16 @@ void Observable::propagateDirty() {
 void Observable::detachSubscribers() {
   while (subscribers) {
     auto* link = subscribers;
-    auto* observer = link->observer;
     unlinkFromSubscriberList(link);
     unlinkFromSourceList(link);
     link->source = nullptr;
     link->observer = nullptr;
-    if (observer) {
-      observer->retireLink(link);
-    } else {
-      freeLink(link);
-    }
+    freeLink(link);
   }
 }
 
 Computation::~Computation() {
   dispose();
-  deleteSpareLinks();
 }
 
 void Computation::dispose() {
@@ -463,7 +537,7 @@ void Computation::clearSourcesForReuse() {
     unlinkFromSourceList(link);
     link->source = nullptr;
     link->observer = nullptr;
-    retireLink(link);
+    freeLink(link);
   }
 }
 
@@ -486,21 +560,12 @@ void Computation::sweepStaleSources() {
       unlinkFromSourceList(link);
       link->source = nullptr;
       link->observer = nullptr;
-      retireLink(link);
+      freeLink(link);
     }
     link = next;
   }
   sourceReuseCursor = nullptr;
   clearFlag(flags, Running);
-}
-
-void Computation::deleteSpareLinks() {
-  while (spareLinks) {
-    auto* link = spareLinks;
-    spareLinks = spareLinks->nextSource;
-    link->nextSource = nullptr;
-    freeLink(link);
-  }
 }
 
 Link* Computation::reuseNextSource(Observable const* source) {
@@ -526,26 +591,11 @@ Link* Computation::findSource(Observable const* source) const {
   return nullptr;
 }
 
-Link* Computation::acquireLink() {
-  if (!spareLinks) {
-    return allocateLink();
-  }
-  auto* link = spareLinks;
-  spareLinks = spareLinks->nextSource;
-  return link;
-}
-
-void Computation::retireLink(Link* link) {
-  *link = Link{};
-  link->nextSource = spareLinks;
-  spareLinks = link;
-}
-
-BatchGuard::BatchGuard() noexcept { ++sBatchDepth; }
+BatchGuard::BatchGuard() noexcept : uncaughtAtEntry(std::uncaught_exceptions()) { ++sBatchDepth; }
 
 BatchGuard::~BatchGuard() noexcept(false) {
   --sBatchDepth;
-  if (sBatchDepth == 0 && std::uncaught_exceptions() == 0) {
+  if (sBatchDepth == 0 && std::uncaught_exceptions() == uncaughtAtEntry) {
     flushEffects();
   }
 }
@@ -567,7 +617,17 @@ void flushEffects() {
   }
   sFlushingEffects = true;
   struct FlushScope {
-    ~FlushScope() { sFlushingEffects = false; }
+    ~FlushScope() {
+      for (EffectQueueEntry const& entry : sEffectFlushQueue) {
+        if (std::shared_ptr<EffectState> effect = entry.effect.lock()) {
+          effect->scheduled = false;
+          clearFlag(effect->flags, Dirty);
+          clearFlag(effect->flags, Pending);
+        }
+      }
+      sEffectFlushQueue.clear();
+      sFlushingEffects = false;
+    }
   } flushScope;
   [[maybe_unused]] profile::ScopedTimer timer{profile::Bucket::FlushEffects};
   std::size_t flushIterations = 0;

@@ -79,6 +79,11 @@ struct ScopeState {
   void* hookData = nullptr;
   void (*destroyHookData)(void*) noexcept = nullptr;
 
+  ScopeState() = default;
+  ScopeState(ScopeState const&) = delete;
+  ScopeState& operator=(ScopeState const&) = delete;
+  ScopeState(ScopeState&&) = delete;
+  ScopeState& operator=(ScopeState&&) = delete;
   ~ScopeState();
 
   void own(std::shared_ptr<Disposable> disposable);
@@ -138,7 +143,6 @@ struct Computation : Observable {
   Link* sources = nullptr;
   Link* sourcesTail = nullptr;
   Link* sourceReuseCursor = nullptr;
-  Link* spareLinks = nullptr;
   bool scheduled = false;
   std::uint32_t runVersion = 0;
   std::uint16_t depth = 0;
@@ -154,11 +158,8 @@ struct Computation : Observable {
   void clearSourcesForReuse();
   void beginTrackingRun();
   void sweepStaleSources();
-  void deleteSpareLinks();
   Link* reuseNextSource(Observable const* source);
   Link* findSource(Observable const* source) const;
-  Link* acquireLink();
-  void retireLink(Link* link);
   virtual void run() = 0;
   virtual void onDirty() = 0;
   virtual void onPending() = 0;
@@ -176,6 +177,7 @@ void flushEffects();
 void scheduleEffect(EffectState* effect);
 
 struct BatchGuard {
+  int uncaughtAtEntry = 0;
   BatchGuard() noexcept;
   ~BatchGuard() noexcept(false);
   BatchGuard(BatchGuard const&) = delete;

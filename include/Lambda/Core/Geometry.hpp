@@ -86,7 +86,7 @@ struct Rect {
 
   constexpr Point center() const { return {x + width * 0.5f, y + height * 0.5f}; }
 
-  bool intersects(Rect o) const {
+  constexpr bool intersects(Rect o) const {
     return x < o.x + o.width && x + width > o.x && y < o.y + o.height && y + height > o.y;
   }
 
@@ -102,7 +102,7 @@ struct Rect {
 };
 
 constexpr CornerRadius CornerRadius::pill(Rect const& bounds) {
-  const float r = std::min(bounds.width, bounds.height) * 0.5f;
+  const float r = std::max(0.f, std::min(bounds.width, bounds.height) * 0.5f);
   return CornerRadius(r, r, r, r);
 }
 

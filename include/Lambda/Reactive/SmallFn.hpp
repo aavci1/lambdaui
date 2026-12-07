@@ -2,9 +2,7 @@
 
 #include <cassert>
 #include <cstddef>
-#include <cstring>
 #include <functional>
-#include <memory>
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -48,7 +46,8 @@ public:
              std::is_invocable_r_v<R, std::decay_t<Fn>&, Args...>)
   SmallFn(Fn&& fn) {
     using FnType = std::decay_t<Fn>;
-    if constexpr (detail::IsStdFunction<FnType>::value) {
+    if constexpr (detail::IsStdFunction<FnType>::value || std::is_pointer_v<FnType> ||
+                  std::is_member_pointer_v<FnType>) {
       if (!fn) {
         return;
       }
@@ -103,13 +102,13 @@ public:
     if (!table_) {
       return;
     }
-    bool const isHeap = table_->heap;
-    table_->destroy(ptr());
-    if (isHeap) {
-      ::operator delete(storage_.heap, std::align_val_t{table_->align});
+    VTable const* oldTable = std::exchange(table_, nullptr);
+    void* oldPtr = oldTable->heap ? std::exchange(storage_.heap, nullptr)
+                                  : static_cast<void*>(storage_.inlineBytes);
+    oldTable->destroy(oldPtr);
+    if (oldTable->heap) {
+      ::operator delete(oldPtr, std::align_val_t{oldTable->align});
     }
-    table_ = nullptr;
-    storage_.heap = nullptr;
   }
 
   bool usesHeapStorage() const {
@@ -140,7 +139,11 @@ private:
 
     static VTable const table = {
       [](void* object, Args&&... args) -> R {
-        return (*static_cast<Fn*>(object))(std::forward<Args>(args)...);
+        if constexpr (std::is_void_v<R>) {
+          (void)(*static_cast<Fn*>(object))(std::forward<Args>(args)...);
+        } else {
+          return (*static_cast<Fn*>(object))(std::forward<Args>(args)...);
+        }
       },
       [](void* object) {
         static_cast<Fn*>(object)->~Fn();

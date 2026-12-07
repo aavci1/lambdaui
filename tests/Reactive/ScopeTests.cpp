@@ -4,6 +4,8 @@
 #include <Lambda/UI/Hooks.hpp>
 
 #include <doctest/doctest.h>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 using namespace lambdaui::Reactive;
@@ -75,4 +77,76 @@ TEST_CASE("UI hook owner side tables are erased when scopes dispose") {
     CHECK_FALSE(freshHover.peek());
     freshScope.dispose();
   }
+}
+
+TEST_CASE("Scope dispose still disposes owned nodes and hookData when a cleanup throws") {
+  Scope scope;
+  Signal<bool> hover = withOwner(scope, [&] {
+    onCleanup([] { throw std::runtime_error("cleanup boom"); });
+    return lambdaui::useHover();
+  });
+  auto* state = scope.state();
+  REQUIRE(lambdaui::detail::findScopeHookData(state) != nullptr);
+  CHECK_THROWS_AS(scope.dispose(), std::runtime_error);
+  CHECK(hover.disposed());
+  CHECK(lambdaui::detail::findScopeHookData(state) == nullptr);
+}
+
+TEST_CASE("Throwing effect does not permanently stall sibling effects") {
+  Signal<int> source(0);
+  bool shouldThrow = false;
+  int siblingRuns = 0;
+
+  Scope scope;
+  withOwner(scope, [&] {
+    // Registered first -> placed after the second effect in LIFO subscriber propagation.
+    Effect([&] {
+      (void)source.get();
+      ++siblingRuns;
+    });
+    Effect([&] {
+      int v = source.get();
+      if (shouldThrow && v == 1) {
+        throw std::runtime_error("effect boom");
+      }
+    });
+  });
+
+  CHECK(siblingRuns == 1);
+  shouldThrow = true;
+  CHECK_THROWS_AS(source.set(1), std::runtime_error);
+  CHECK(siblingRuns == 1);
+  shouldThrow = false;
+  source.set(2);
+  CHECK(siblingRuns == 2);
+}
+
+TEST_CASE("LinkSlabPool handles cross-thread link deallocation safely") {
+  auto scope = std::make_shared<Scope>();
+  auto source = std::make_shared<Signal<int>>(0);
+  withOwner(*scope, [&] {
+    Effect([s = *source] { (void)s.get(); });
+  });
+  std::thread t([scope = std::move(scope), source = std::move(source)]() mutable {
+    scope->dispose();
+    scope.reset();
+    source.reset();
+  });
+  t.join();
+  CHECK(true);
+}
+
+TEST_CASE("SmallFn handles void return adaptation and null function pointers") {
+  void (*nullFn)() = nullptr;
+  SmallFn<void()> emptyFromNull(nullFn);
+  CHECK_FALSE(static_cast<bool>(emptyFromNull));
+
+  int counter = 0;
+  SmallFn<void()> adapted([&]() -> int {
+    ++counter;
+    return 42;
+  });
+  REQUIRE(static_cast<bool>(adapted));
+  adapted();
+  CHECK(counter == 1);
 }

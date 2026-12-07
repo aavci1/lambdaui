@@ -111,15 +111,32 @@ public:
   T& emplace_back(Args&&... args) {
     if (size_ == capacity_) {
       std::size_t const nextCap = std::max<std::size_t>(capacity_ * 2, N * 2);
-      if constexpr (std::is_same_v<std::tuple<std::remove_cvref_t<Args>...>, std::tuple<T>>) {
-        // Handle potential aliasing if arg references an element inside *this.
-        T temp(std::forward<Args>(args)...);
-        grow(nextCap);
-        std::construct_at(data_ + size_, std::move(temp));
-        return data_[size_++];
-      } else {
-        grow(nextCap);
+      T* newData = static_cast<T*>(
+          ::operator new(sizeof(T) * nextCap, std::align_val_t{alignof(T)}));
+      std::size_t moved = 0;
+      try {
+        // Construct the new element BEFORE moving/destroying old storage so args referencing *this stay valid.
+        std::construct_at(newData + size_, std::forward<Args>(args)...);
+        try {
+          for (; moved < size_; ++moved) {
+            std::construct_at(newData + moved, std::move_if_noexcept(data_[moved]));
+          }
+        } catch (...) {
+          std::destroy_at(newData + size_);
+          throw;
+        }
+      } catch (...) {
+        std::destroy_n(newData, moved);
+        ::operator delete(newData, std::align_val_t{alignof(T)});
+        throw;
       }
+      std::destroy_n(data_, size_);
+      if (!isInline()) {
+        ::operator delete(data_, std::align_val_t{alignof(T)});
+      }
+      data_ = newData;
+      capacity_ = nextCap;
+      return data_[size_++];
     }
     std::construct_at(data_ + size_, std::forward<Args>(args)...);
     return data_[size_++];
@@ -135,7 +152,7 @@ public:
 
 private:
   T* inlinePtr() noexcept {
-    return std::launder(reinterpret_cast<T*>(inlineStorage_));
+    return reinterpret_cast<T*>(inlineStorage_);
   }
 
   bool isInline() const noexcept {
@@ -182,8 +199,8 @@ private:
     } else {
       for (std::size_t i = 0; i < other.size_; ++i) {
         std::construct_at(data_ + i, std::move(other.data_[i]));
+        ++size_;
       }
-      size_ = other.size_;
       other.clear();
     }
   }

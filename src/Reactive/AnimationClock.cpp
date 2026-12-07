@@ -151,6 +151,10 @@ void AnimationClock::onTick(std::int64_t deadlineNanos) {
   bool requestRedraw = false;
 
   static thread_local std::vector<AnimationBase*> snapshotBuffer;
+  struct ClearSnapshotGuard {
+    std::vector<AnimationBase*>& buf;
+    ~ClearSnapshotGuard() { buf.clear(); }
+  } clearSnapshot{snapshotBuffer};
   snapshotBuffer.assign(active_.begin(), active_.end());
   // Raw active entries are signal-backed animations; their ticks must stay synchronous-callback-free.
   for (AnimationBase* p : snapshotBuffer) {
@@ -164,6 +168,16 @@ void AnimationClock::onTick(std::int64_t deadlineNanos) {
   snapshotBuffer.clear();
 
   dispatchingSubscribers_ = true;
+  struct SubscriberDispatchGuard {
+    AnimationClock& self;
+    ~SubscriberDispatchGuard() {
+      self.dispatchingSubscribers_ = false;
+      if (self.subscribersNeedCompaction_) {
+        std::erase_if(self.subscribers_, [](Subscriber const& s) { return !s.active; });
+        self.subscribersNeedCompaction_ = false;
+      }
+    }
+  } dispatchGuard{*this};
   std::size_t const subscriberCount = subscribers_.size();
   for (std::size_t i = 0; i < subscriberCount && i < subscribers_.size(); ++i) {
     std::uint64_t const id = subscribers_[i].id;
@@ -214,6 +228,7 @@ void AnimationClock::startFramePump() {
 }
 
 void AnimationClock::stopFramePump() {
+  framePending_ = false;
   if (!running_) {
     return;
   }
