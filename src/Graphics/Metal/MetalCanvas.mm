@@ -245,7 +245,8 @@ void appendOwnedGlyphSource(MetalFrameRecorder& recorder, std::uint32_t start, s
 }
 
 void appendBorrowedGlyphSource(MetalFrameRecorder& recorder, MetalGlyphVertex const* vertices,
-                               std::uint32_t count) {
+                               std::uint32_t count, vector_float2 translation = {},
+                               float opacityScale = 1.f) {
   if (count == 0) {
     return;
   }
@@ -255,6 +256,8 @@ void appendBorrowedGlyphSource(MetalFrameRecorder& recorder, MetalGlyphVertex co
       .start = 0,
       .count = count,
       .borrowed = vertices,
+      .translation = translation,
+      .opacityScale = opacityScale,
   });
   recordVectorCapacityIncrease(sourceCapacity, recorder.glyphVertexSources);
   recorder.glyphVertexCount += count;
@@ -2576,27 +2579,11 @@ public:
       }
     }
 
-    if (slice.glyphVertexCount > 0) {
+    if (slice.glyphVertexCount > 0 && !externalGlyphBuffer) {
       std::size_t const start = static_cast<std::size_t>(slice.glyphVertexStart);
-      std::size_t const count = static_cast<std::size_t>(slice.glyphVertexCount);
-      if (opacityScale < 0.9999f || (bakeGlyphTranslation && (dx != 0.f || dy != 0.f))) {
-        std::uint32_t const ownedGlyphStart = static_cast<std::uint32_t>(frame.glyphVerts.size());
-        frame.glyphVerts.insert(frame.glyphVerts.end(),
-                                recorded.glyphVerts.begin() + static_cast<std::ptrdiff_t>(start),
-                                recorded.glyphVerts.begin() + static_cast<std::ptrdiff_t>(start + count));
-        appendOwnedGlyphSource(frame, ownedGlyphStart, slice.glyphVertexCount);
-        for (std::size_t i = 0; i < count; ++i) {
-          MetalGlyphVertex& vertex = frame.glyphVerts[static_cast<std::size_t>(ownedGlyphStart) + i];
-          if (bakeGlyphTranslation) {
-            vertex.pos += translation;
-          }
-          if (opacityScale < 0.9999f) {
-            vertex.color *= opacityScale;
-          }
-        }
-      } else if (!externalGlyphBuffer) {
-        appendBorrowedGlyphSource(frame, recorded.glyphVerts.data() + start, slice.glyphVertexCount);
-      }
+      appendBorrowedGlyphSource(frame, recorded.glyphVerts.data() + start, slice.glyphVertexCount,
+                                bakeGlyphTranslation ? translation : simd_make_float2(0.f, 0.f),
+                                opacityScale);
     }
 
     std::uint16_t const activeClipIdx = internRoundedClip(frame, clipRoundedStack_);

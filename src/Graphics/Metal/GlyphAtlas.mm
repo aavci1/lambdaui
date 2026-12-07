@@ -77,20 +77,44 @@ void GlyphAtlas::queueUpload(std::uint32_t x, std::uint32_t y, std::uint32_t wid
   if (!texture_ || width == 0 || height == 0 || r8.empty()) {
     return;
   }
-  id<MTLBuffer> buffer =
-      [device_ newBufferWithLength:static_cast<NSUInteger>(r8.size()) options:MTLResourceStorageModeShared];
-  if (!buffer) {
-    throw std::runtime_error("GlyphAtlas: failed to allocate glyph upload buffer");
-  }
-  std::memcpy([buffer contents], r8.data(), r8.size());
+  std::size_t const alignedOffset = (stagingBytes_.size() + 3u) & ~std::size_t{3u};
+  stagingBytes_.resize(alignedOffset + r8.size());
+  std::memcpy(stagingBytes_.data() + alignedOffset, r8.data(), r8.size());
   pendingUploads_.push_back(PendingUpload{
-      .buffer = buffer,
-      .texture = texture_,
+      .offset = static_cast<std::uint32_t>(alignedOffset),
       .x = x,
       .y = y,
       .width = width,
       .height = height,
   });
+}
+
+void GlyphAtlas::encodePendingUploads(id<MTLBlitCommandEncoder> blit, id<MTLTexture> targetTexture) {
+  if (!blit || !targetTexture || pendingUploads_.empty() || stagingBytes_.empty()) {
+    return;
+  }
+  id<MTLBuffer> staging = [device_ newBufferWithBytes:stagingBytes_.data()
+                                               length:static_cast<NSUInteger>(stagingBytes_.size())
+                                              options:MTLResourceStorageModeShared];
+  if (!staging) {
+    throw std::runtime_error("GlyphAtlas: failed to allocate batched glyph staging buffer");
+  }
+  for (PendingUpload const& upload : pendingUploads_) {
+    if (upload.width == 0 || upload.height == 0) {
+      continue;
+    }
+    [blit copyFromBuffer:staging
+            sourceOffset:static_cast<NSUInteger>(upload.offset)
+       sourceBytesPerRow:upload.width
+     sourceBytesPerImage:upload.width * upload.height
+              sourceSize:MTLSizeMake(upload.width, upload.height, 1)
+               toTexture:targetTexture
+        destinationSlice:0
+        destinationLevel:0
+       destinationOrigin:MTLOriginMake(upload.x, upload.y, 0)];
+  }
+  pendingUploads_.clear();
+  stagingBytes_.clear();
 }
 
 void GlyphAtlas::flushUploads(id<MTLCommandBuffer> commandBuffer) {
@@ -101,22 +125,8 @@ void GlyphAtlas::flushUploads(id<MTLCommandBuffer> commandBuffer) {
   if (!blit) {
     return;
   }
-  for (PendingUpload const& upload : pendingUploads_) {
-    if (!upload.buffer || !upload.texture || upload.width == 0 || upload.height == 0) {
-      continue;
-    }
-    [blit copyFromBuffer:upload.buffer
-            sourceOffset:0
-       sourceBytesPerRow:upload.width
-     sourceBytesPerImage:upload.width * upload.height
-              sourceSize:MTLSizeMake(upload.width, upload.height, 1)
-               toTexture:upload.texture
-        destinationSlice:0
-        destinationLevel:0
-       destinationOrigin:MTLOriginMake(upload.x, upload.y, 0)];
-  }
+  encodePendingUploads(blit, texture_);
   [blit endEncoding];
-  pendingUploads_.clear();
 }
 
 bool GlyphAtlas::pressureHighForHeadroom() const {
@@ -174,28 +184,13 @@ bool GlyphAtlas::grow() {
          destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
   }
-  for (PendingUpload& upload : pendingUploads_) {
-    upload.texture = newTex;
-    if (!upload.buffer || upload.width == 0 || upload.height == 0) {
-      continue;
-    }
-    [blit copyFromBuffer:upload.buffer
-            sourceOffset:0
-       sourceBytesPerRow:upload.width
-     sourceBytesPerImage:upload.width * upload.height
-              sourceSize:MTLSizeMake(upload.width, upload.height, 1)
-               toTexture:newTex
-        destinationSlice:0
-        destinationLevel:0
-       destinationOrigin:MTLOriginMake(upload.x, upload.y, 0)];
-  }
+  encodePendingUploads(blit, newTex);
   [blit endEncoding];
   [commandBuffer commit];
 
   allocator_.resize(newWidth, newHeight);
   texture_ = newTex;
   ++generation_;
-  pendingUploads_.clear();
   pendingGrow_ = false;
   debug::perf::recordGlyphAtlasGrowth(static_cast<std::uint64_t>(oldWidth) * oldHeight,
                                       static_cast<std::uint64_t>(newWidth) * newHeight);

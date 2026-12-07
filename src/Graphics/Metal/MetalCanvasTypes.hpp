@@ -51,6 +51,8 @@ struct MetalGlyphVertexSource {
   std::uint32_t start = 0;
   std::uint32_t count = 0;
   MetalGlyphVertex const* borrowed = nullptr;
+  vector_float2 translation{};
+  float opacityScale = 1.f;
 };
 
 /// GPU instance for `image_sdf_vert` / `image_sdf_frag` (matches `ImageInstance` in `CanvasShaders.metal`).

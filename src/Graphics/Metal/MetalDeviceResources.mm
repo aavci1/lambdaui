@@ -400,7 +400,29 @@ void MetalDeviceResources::uploadGlyphVertices(MetalFrameRecorder const& recorde
       src = recorder.glyphVerts.data() + source.start;
     }
     assert(src != nullptr);
-    std::memcpy(dst + cursor, src, static_cast<std::size_t>(source.count) * sizeof(MetalGlyphVertex));
+    bool const hasTranslation = source.translation.x != 0.f || source.translation.y != 0.f;
+    bool const hasOpacity = source.opacityScale < 0.9999f;
+    if (!hasTranslation && !hasOpacity) {
+      std::memcpy(dst + cursor, src, static_cast<std::size_t>(source.count) * sizeof(MetalGlyphVertex));
+    } else if (!hasOpacity) {
+      vector_float2 const t = source.translation;
+      MetalGlyphVertex* out = dst + cursor;
+      for (std::uint32_t i = 0; i < source.count; ++i) {
+        MetalGlyphVertex v = src[i];
+        v.pos += t;
+        out[i] = v;
+      }
+    } else {
+      vector_float2 const t = source.translation;
+      float const op = source.opacityScale;
+      MetalGlyphVertex* out = dst + cursor;
+      for (std::uint32_t i = 0; i < source.count; ++i) {
+        MetalGlyphVertex v = src[i];
+        v.pos += t;
+        v.color *= op;
+        out[i] = v;
+      }
+    }
     cursor += source.count;
   }
   assert(cursor == recorder.glyphVertexCount);

@@ -46,8 +46,7 @@ public:
 
 private:
   struct PendingUpload {
-    id<MTLBuffer> buffer{nil};
-    id<MTLTexture> texture{nil};
+    std::uint32_t offset{0};
     std::uint32_t x{0};
     std::uint32_t y{0};
     std::uint32_t width{0};
@@ -63,6 +62,7 @@ private:
                           std::uint32_t width,
                           std::uint32_t height) const;
   bool clearTexture(id<MTLTexture> texture, std::uint32_t width, std::uint32_t height) const;
+  void encodePendingUploads(id<MTLBlitCommandEncoder> blit, id<MTLTexture> targetTexture);
   void queueUpload(std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height,
                    std::vector<std::uint8_t> const& r8);
 
@@ -73,6 +73,7 @@ private:
 
   GlyphAtlasAllocator allocator_{1024, 1024};
   std::vector<PendingUpload> pendingUploads_;
+  std::vector<std::uint8_t> stagingBytes_;
   AtlasEntry transientEmptyEntry_{};
 
   std::uint64_t generation_ = 1;
