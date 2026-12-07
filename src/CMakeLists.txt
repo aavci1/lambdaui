@@ -72,6 +72,7 @@ set(LAMBDA_UI_SOURCES
   UI/MountContext.cpp
   UI/MountRoot.cpp
   UI/Runtime.cpp
+  UI/SceneInputController.cpp
   UI/TransientPopoverHost.cpp
   UI/Overlay.cpp
   UI/PopupMenu.cpp

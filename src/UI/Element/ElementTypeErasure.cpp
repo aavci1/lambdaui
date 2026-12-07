@@ -282,14 +282,6 @@ Size measuredOuterSize(Element const& element, MountContext& ctx) {
 
 } // namespace
 
-namespace detail {
-
-void ElementDeleter::operator()(Element* element) const noexcept {
-  delete element;
-}
-
-} // namespace detail
-
 Element::Element(Element const& other)
     : impl_(other.impl_)
     , options_(other.options_)
@@ -507,23 +499,7 @@ std::unique_ptr<scenegraph::SceneNode> Element::mount(MountContext& ctx) const {
     } else {
       interaction->stableTargetKey_ = ctx.measureContext().currentElementKey();
     }
-    interaction->onTap = modifiers.onTap;
-    interaction->onPointerEnter = modifiers.onPointerEnter;
-    interaction->onPointerExit = modifiers.onPointerExit;
-    interaction->onFocus = modifiers.onFocus;
-    interaction->onBlur = modifiers.onBlur;
-    interaction->onPointerDown = modifiers.onPointerDown;
-    interaction->onPointerUp = modifiers.onPointerUp;
-    interaction->onPointerMove = modifiers.onPointerMove;
-    interaction->onScroll = modifiers.onScroll;
-    interaction->onKeyDown = modifiers.onKeyDown;
-    interaction->onKeyUp = modifiers.onKeyUp;
-    interaction->onTextInput = modifiers.onTextInput;
-    interaction->onTapWithModifiers = modifiers.onTapWithModifiers;
-    interaction->focusable_ = modifiers.focusable;
-    interaction->cursor = modifiers.cursor;
-    interaction->windowDragRegion = modifiers.windowDragRegion;
-    interaction->windowResizeEdge = modifiers.windowResizeEdge;
+    static_cast<InteractionSpec&>(*interaction) = modifiers;
     auto signalChain = detail::currentInteractionSignalChain();
     if (!signalChain.empty()) {
       for (detail::InteractionSignalBundle const* signals : signalChain) {

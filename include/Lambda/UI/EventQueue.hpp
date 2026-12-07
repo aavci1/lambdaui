@@ -51,11 +51,6 @@ inline constexpr std::size_t eventQueueFrameworkBucketV = []() constexpr -> std:
   }
 }();
 
-template<typename T>
-inline std::uint32_t eventQueueCustomTypeId() {
-  return static_cast<std::uint32_t>(std::type_index(typeid(T)).hash_code());
-}
-
 struct EventQueueImplAccess;
 
 } // namespace detail
@@ -82,12 +77,12 @@ private:
   };
 
   EventSubscription(EventQueue* queue, Kind kind, std::size_t frameworkBucket,
-                    std::uint32_t customType, std::uint64_t id) noexcept;
+                    std::type_index customType, std::uint64_t id) noexcept;
 
   EventQueue* queue_ = nullptr;
   Kind kind_ = Kind::None;
   std::size_t frameworkBucket_ = 0;
-  std::uint32_t customType_ = 0;
+  std::type_index customType_{typeid(void)};
   std::uint64_t id_ = 0;
 
   friend struct detail::EventQueueImplAccess;
@@ -111,9 +106,10 @@ public:
     requires(!detail::isEventAlternativeV<std::remove_cvref_t<T>> &&
              !std::is_same_v<std::remove_cvref_t<T>, Event>)
   void post(T&& value) {
-    CustomEvent ce;
-    ce.type = detail::eventQueueCustomTypeId<std::remove_cvref_t<T>>();
-    ce.payload = std::forward<T>(value);
+    CustomEvent ce{
+        .type = std::type_index(typeid(std::remove_cvref_t<T>)),
+        .payload = std::forward<T>(value),
+    };
     post(Event(std::move(ce)));
   }
 
@@ -147,10 +143,10 @@ struct EventQueueImplAccess {
   static void postInner(EventQueue& q, Event&& event);
   static EventSubscription addFrameworkHandler(EventQueue& q, std::size_t bucket,
                                                Reactive::SmallFn<void(void const*)> handler);
-  static EventSubscription addCustomHandler(EventQueue& q, std::uint32_t tid,
+  static EventSubscription addCustomHandler(EventQueue& q, std::type_index tid,
                                             Reactive::SmallFn<void(std::any const&)> handler);
   static void removeHandler(EventQueue& q, EventSubscription::Kind kind, std::size_t frameworkBucket,
-                            std::uint32_t customType, std::uint64_t id) noexcept;
+                            std::type_index customType, std::uint64_t id) noexcept;
   static void dispatchOne(EventQueue& q, Event& event);
   static std::size_t liveHandlerCountForTesting(EventQueue const& q);
 };
@@ -164,9 +160,8 @@ EventSubscription EventQueue::on(Reactive::SmallFn<void(T const&)> handler) {
     return detail::EventQueueImplAccess::addFrameworkHandler(
         *this, detail::eventQueueFrameworkBucketV<T>, std::move(wrapped));
   } else {
-    std::uint32_t tid = detail::eventQueueCustomTypeId<T>();
     return detail::EventQueueImplAccess::addCustomHandler(
-        *this, tid, [h = std::move(handler)](std::any const& a) {
+        *this, std::type_index(typeid(T)), [h = std::move(handler)](std::any const& a) {
           h(std::any_cast<T const&>(a));
         });
   }

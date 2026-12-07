@@ -11,6 +11,7 @@
 #include <any>
 #include <cstdint>
 #include <string>
+#include <typeindex>
 #include <variant>
 
 namespace lambdaui {
@@ -92,7 +93,7 @@ struct FrameEvent {
 };
 
 struct CustomEvent {
-  std::uint32_t type = 0;
+  std::type_index type{typeid(void)};
   std::any payload{};
 };
 

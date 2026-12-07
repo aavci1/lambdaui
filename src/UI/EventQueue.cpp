@@ -69,7 +69,7 @@ struct EventQueue::Impl {
   std::mutex mutex_{};
   std::array<std::deque<Event>, kBucketCount> buckets_{};
   std::array<std::vector<FrameworkEntry>, kBucketCount> frameworkHandlers_{};
-  std::unordered_map<std::uint32_t, std::vector<CustomEntry>> customPayloadHandlers_;
+  std::unordered_map<std::type_index, std::vector<CustomEntry>> customPayloadHandlers_;
   std::uint64_t nextHandlerId_ = 1;
 
   bool dispatching_ = false;
@@ -120,7 +120,7 @@ struct EventQueue::Impl {
     entries.erase(entryIt);
   }
 
-  void removeCustom(std::uint32_t tid, std::uint64_t id) noexcept {
+  void removeCustom(std::type_index tid, std::uint64_t id) noexcept {
     auto it = customPayloadHandlers_.find(tid);
     if (it == customPayloadHandlers_.end()) {
       return;
@@ -188,7 +188,7 @@ EventQueue::EventQueue() : d(std::make_unique<Impl>()) {}
 EventQueue::~EventQueue() = default;
 
 EventSubscription::EventSubscription(EventQueue* queue, Kind kind, std::size_t frameworkBucket,
-                                     std::uint32_t customType, std::uint64_t id) noexcept
+                                     std::type_index customType, std::uint64_t id) noexcept
     : queue_(queue)
     , kind_(kind)
     , frameworkBucket_(frameworkBucket)
@@ -203,7 +203,7 @@ EventSubscription::EventSubscription(EventSubscription&& other) noexcept
     : queue_(std::exchange(other.queue_, nullptr))
     , kind_(std::exchange(other.kind_, Kind::None))
     , frameworkBucket_(std::exchange(other.frameworkBucket_, 0))
-    , customType_(std::exchange(other.customType_, 0))
+    , customType_(std::exchange(other.customType_, std::type_index(typeid(void))))
     , id_(std::exchange(other.id_, 0)) {}
 
 EventSubscription& EventSubscription::operator=(EventSubscription&& other) noexcept {
@@ -212,7 +212,7 @@ EventSubscription& EventSubscription::operator=(EventSubscription&& other) noexc
     queue_ = std::exchange(other.queue_, nullptr);
     kind_ = std::exchange(other.kind_, Kind::None);
     frameworkBucket_ = std::exchange(other.frameworkBucket_, 0);
-    customType_ = std::exchange(other.customType_, 0);
+    customType_ = std::exchange(other.customType_, std::type_index(typeid(void)));
     id_ = std::exchange(other.id_, 0);
   }
   return *this;
@@ -226,7 +226,7 @@ void EventSubscription::reset() noexcept {
   queue_ = nullptr;
   kind_ = Kind::None;
   frameworkBucket_ = 0;
-  customType_ = 0;
+  customType_ = std::type_index(typeid(void));
   id_ = 0;
 }
 
@@ -316,11 +316,12 @@ EventSubscription detail::EventQueueImplAccess::addFrameworkHandler(
       .handler = std::move(handler),
       .removed = false,
   });
-  return EventSubscription{&q, EventSubscription::Kind::Framework, bucket, 0, id};
+  return EventSubscription{&q, EventSubscription::Kind::Framework, bucket,
+                           std::type_index(typeid(void)), id};
 }
 
 EventSubscription detail::EventQueueImplAccess::addCustomHandler(
-    EventQueue& q, std::uint32_t tid, Reactive::SmallFn<void(std::any const&)> handler) {
+    EventQueue& q, std::type_index tid, Reactive::SmallFn<void(std::any const&)> handler) {
   std::uint64_t const id = q.d->nextHandlerId();
   q.d->customPayloadHandlers_[tid].push_back(EventQueue::Impl::CustomEntry{
       .id = id,
@@ -332,7 +333,7 @@ EventSubscription detail::EventQueueImplAccess::addCustomHandler(
 
 void detail::EventQueueImplAccess::removeHandler(EventQueue& q, EventSubscription::Kind kind,
                                                  std::size_t frameworkBucket,
-                                                 std::uint32_t customType,
+                                                 std::type_index customType,
                                                  std::uint64_t id) noexcept {
   if (id == 0) {
     return;

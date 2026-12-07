@@ -77,86 +77,6 @@ Reactive::Bindable<Mat3> scaleTransform(Reactive::Bindable<Vec2> factors) {
 
 } // namespace
 
-detail::ElementModifiers::ElementModifiers(detail::ElementModifiers const& o)
-    : padding(o.padding)
-    , fill(o.fill)
-    , stroke(o.stroke)
-    , shadow(o.shadow)
-    , cornerRadius(o.cornerRadius)
-    , opacity(o.opacity)
-    , flattenOpacity(o.flattenOpacity)
-    , transform(o.transform)
-    , clip(o.clip)
-    , positionX(o.positionX)
-    , positionY(o.positionY)
-    , sizeWidth(o.sizeWidth)
-    , sizeHeight(o.sizeHeight)
-    , hasSizeWidth(o.hasSizeWidth)
-    , hasSizeHeight(o.hasSizeHeight)
-    , rasterize(o.rasterize)
-    , rasterizeInvalidators(o.rasterizeInvalidators)
-    , overlay(o.overlay ? std::make_unique<Element>(*o.overlay) : nullptr)
-    , onTap(o.onTap)
-    , onPointerEnter(o.onPointerEnter)
-    , onPointerExit(o.onPointerExit)
-    , onFocus(o.onFocus)
-    , onBlur(o.onBlur)
-    , onPointerDown(o.onPointerDown)
-    , onPointerUp(o.onPointerUp)
-    , onPointerMove(o.onPointerMove)
-    , onScroll(o.onScroll)
-    , onKeyDown(o.onKeyDown)
-    , onKeyUp(o.onKeyUp)
-    , onTextInput(o.onTextInput)
-    , onTapWithModifiers(o.onTapWithModifiers)
-    , focusable(o.focusable)
-    , cursor(o.cursor)
-    , windowDragRegion(o.windowDragRegion)
-    , windowResizeEdge(o.windowResizeEdge) {}
-
-detail::ElementModifiers& detail::ElementModifiers::operator=(detail::ElementModifiers const& o) {
-  if (this != &o) {
-    padding = o.padding;
-    fill = o.fill;
-    stroke = o.stroke;
-    shadow = o.shadow;
-    cornerRadius = o.cornerRadius;
-    opacity = o.opacity;
-    flattenOpacity = o.flattenOpacity;
-    transform = o.transform;
-    clip = o.clip;
-    positionX = o.positionX;
-    positionY = o.positionY;
-    sizeWidth = o.sizeWidth;
-    sizeHeight = o.sizeHeight;
-    hasSizeWidth = o.hasSizeWidth;
-    hasSizeHeight = o.hasSizeHeight;
-    rasterize = o.rasterize;
-    rasterizeInvalidators = o.rasterizeInvalidators;
-    overlay = o.overlay ? std::make_unique<Element>(*o.overlay) : nullptr;
-    onTap = o.onTap;
-    onPointerEnter = o.onPointerEnter;
-    onPointerExit = o.onPointerExit;
-    onFocus = o.onFocus;
-    onBlur = o.onBlur;
-    onPointerDown = o.onPointerDown;
-    onPointerUp = o.onPointerUp;
-    onPointerMove = o.onPointerMove;
-    onScroll = o.onScroll;
-    onKeyDown = o.onKeyDown;
-    onKeyUp = o.onKeyUp;
-    onTextInput = o.onTextInput;
-    onTapWithModifiers = o.onTapWithModifiers;
-    focusable = o.focusable;
-    cursor = o.cursor;
-    windowDragRegion = o.windowDragRegion;
-    windowResizeEdge = o.windowResizeEdge;
-  }
-  return *this;
-}
-
-detail::ElementModifiers::~ElementModifiers() = default;
-
 Element Element::padding(Reactive::Bindable<EdgeInsets> insets) && {
   writableModifiers().padding = std::move(insets);
   return std::move(*this);
@@ -380,7 +300,7 @@ Element Element::rasterize() && {
 }
 
 Element Element::overlay(Element over) && {
-  writableModifiers().overlay = std::make_unique<Element>(std::move(over));
+  writableModifiers().overlay = std::make_shared<Element const>(std::move(over));
   return std::move(*this);
 }
 
@@ -489,12 +409,12 @@ Element Element::onTextInput(Reactive::SmallFn<void(std::string const&)> handler
 }
 
 Element Element::focusable(bool enabled) && {
-  writableModifiers().focusable = enabled;
+  writableModifiers().focusable_ = enabled;
   return std::move(*this);
 }
 
 Element Element::focusable(Reactive::Bindable<bool> enabled) && {
-  writableModifiers().focusable = std::move(enabled);
+  writableModifiers().focusable_ = std::move(enabled);
   return std::move(*this);
 }
 
