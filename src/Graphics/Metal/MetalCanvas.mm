@@ -1082,9 +1082,22 @@ public:
     }
 
     dispatch_semaphore_t sem = frameSem_;
-    [cmdBuf_ addCompletedHandler:^(id<MTLCommandBuffer> /*cb*/) {
+    bool const perfOn = debug::perf::enabled();
+    [cmdBuf_ addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+      if (perfOn) {
+        CFTimeInterval const gpuStart = cb.GPUStartTime;
+        CFTimeInterval const gpuEnd = cb.GPUEndTime;
+        if (gpuEnd > gpuStart) {
+          debug::perf::recordGpuExecutionNanos(
+              static_cast<std::uint64_t>((gpuEnd - gpuStart) * 1e9));
+        }
+      }
       dispatch_semaphore_signal(sem);
     }];
+    if (perfOn) {
+      debug::perf::recordGpuAllocatedBytes(
+          static_cast<std::uint64_t>([metal_.device() currentAllocatedSize]));
+    }
     if (syncPresent_) {
       lastSubmittedCmdBuf_ = cmdBuf_;
       [cmdBuf_ commit];

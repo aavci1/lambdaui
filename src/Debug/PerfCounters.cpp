@@ -2,9 +2,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/resource.h>
+#endif
 
 namespace lambdaui::debug::perf {
 
@@ -40,6 +46,62 @@ struct IntervalCounters {
     startedAt = now;
   }
 };
+
+struct ResourceTelemetry {
+  std::atomic<std::uint64_t> gpuExecNanos{0};
+  std::atomic<std::uint64_t> gpuExecFrames{0};
+  std::atomic<std::uint64_t> gpuAllocatedBytes{0};
+  double lastCpuSeconds = 0.0;
+  bool hasLastCpuSeconds = false;
+};
+
+ResourceTelemetry& telemetry() {
+  static ResourceTelemetry value{};
+  return value;
+}
+
+struct ResourceSnapshot {
+  double gpuMsPerFrame = 0.0;
+  double gpuAllocatedMb = 0.0;
+  double physFootprintMb = 0.0;
+  double cpuPercent = 0.0;
+};
+
+ResourceSnapshot sampleAndResetTelemetry(double elapsedSeconds) {
+  ResourceTelemetry& t = telemetry();
+  std::uint64_t const gpuNs = t.gpuExecNanos.exchange(0, std::memory_order_relaxed);
+  std::uint64_t const gpuFrames = t.gpuExecFrames.exchange(0, std::memory_order_relaxed);
+  std::uint64_t const gpuBytes = t.gpuAllocatedBytes.load(std::memory_order_relaxed);
+  ResourceSnapshot snap{};
+  if (gpuFrames > 0) {
+    snap.gpuMsPerFrame = (static_cast<double>(gpuNs) / 1'000'000.0) / static_cast<double>(gpuFrames);
+  }
+  snap.gpuAllocatedMb = static_cast<double>(gpuBytes) / (1024.0 * 1024.0);
+#if defined(__APPLE__)
+  task_vm_info_data_t vmInfo{};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vmInfo), &count) ==
+      KERN_SUCCESS) {
+    snap.physFootprintMb = static_cast<double>(vmInfo.phys_footprint) / (1024.0 * 1024.0);
+  }
+  rusage usage{};
+  if (getrusage(RUSAGE_SELF, &usage) == 0) {
+    double const cpuSec =
+        static_cast<double>(usage.ru_utime.tv_sec) +
+        static_cast<double>(usage.ru_utime.tv_usec) * 1e-6 +
+        static_cast<double>(usage.ru_stime.tv_sec) +
+        static_cast<double>(usage.ru_stime.tv_usec) * 1e-6;
+    if (t.hasLastCpuSeconds && elapsedSeconds > 0.0) {
+      snap.cpuPercent = std::max(0.0, (cpuSec - t.lastCpuSeconds) / elapsedSeconds * 100.0);
+    }
+    t.lastCpuSeconds = cpuSec;
+    t.hasLastCpuSeconds = true;
+  }
+#else
+  (void)elapsedSeconds;
+#endif
+  return snap;
+}
 
 IntervalCounters& counters() {
   static IntervalCounters value{};
@@ -100,13 +162,17 @@ void printCompactCount(FILE* out, double value) {
 }
 
 void printSummaryLine(IntervalCounters const& interval, FrameBudgetPercentiles const& budget,
-                      double seconds) {
+                      ResourceSnapshot const& res, double seconds) {
   double const fps = seconds > 0.0 ? static_cast<double>(interval.frames) / seconds : 0.0;
-  std::fprintf(stderr, "[lambda:perf] %.0ffps  budget %.2fms  render %.2fms  draw",
+  std::fprintf(stderr, "[lambda:perf] %.0ffps  budget %.2fms  render %.2fms  gpu %.2fms  cpu %.1f%%  mem %.1fMB(gpu %.1fMB)  draw",
                fps,
                budget.p50Ms,
                perFrameMillis(interval.durationsNs[static_cast<std::size_t>(TimedMetric::SceneRender)],
-                              interval.frames));
+                              interval.frames),
+               res.gpuMsPerFrame,
+               res.cpuPercent,
+               res.physFootprintMb,
+               res.gpuAllocatedMb);
   auto const printKind = [&](char label, RenderCounterKind kind) {
     double const value = perFrame(interval.drawCalls[static_cast<std::size_t>(kind)], interval.frames);
     if (value > 0.0) {
@@ -186,8 +252,9 @@ void logIfReady() {
   }
   double const seconds = std::chrono::duration_cast<std::chrono::duration<double>>(elapsed).count();
   FrameBudgetPercentiles const budget = computeFrameBudgetPercentiles(interval);
+  ResourceSnapshot const res = sampleAndResetTelemetry(seconds);
   if (!perfAnomalyOnly() || shouldPrintAnomalyLine(interval, budget, completedWindows)) {
-    printSummaryLine(interval, budget, seconds);
+    printSummaryLine(interval, budget, res, seconds);
     if (perfVerbose()) {
       printVerboseLine(interval, budget, seconds);
     }
@@ -268,6 +335,18 @@ void recordDuration(TimedMetric metric, std::chrono::nanoseconds elapsed) {
       interval.frameBudgetSampleCount < IntervalCounters::kMaxFrameBudgetSamples) {
     interval.frameBudgetSamplesNs[interval.frameBudgetSampleCount++] = nanos;
   }
+}
+
+void recordGpuExecutionNanos(std::uint64_t nanos) {
+  if (!enabled()) return;
+  ResourceTelemetry& t = telemetry();
+  t.gpuExecNanos.fetch_add(nanos, std::memory_order_relaxed);
+  t.gpuExecFrames.fetch_add(1, std::memory_order_relaxed);
+}
+
+void recordGpuAllocatedBytes(std::uint64_t bytes) {
+  if (!enabled()) return;
+  telemetry().gpuAllocatedBytes.store(bytes, std::memory_order_relaxed);
 }
 
 void recordPresentedFrame() {

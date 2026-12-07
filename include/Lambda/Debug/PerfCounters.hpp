@@ -42,6 +42,8 @@ void recordTextLayoutCall();
 void recordTextLayoutCacheHit();
 void recordTextLayoutCacheMiss();
 void recordDuration(TimedMetric metric, std::chrono::nanoseconds elapsed);
+void recordGpuExecutionNanos(std::uint64_t nanos);
+void recordGpuAllocatedBytes(std::uint64_t bytes);
 void recordPresentedFrame();
 
 class ScopedTimer {
